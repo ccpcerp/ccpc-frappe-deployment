@@ -26,7 +26,14 @@
     "node": "24.13.0",
     "debian": "bookworm",
     "base_digest": null,
-    "bench_version": null
+    "bench_version": "5.31.0",
+    "candidate_recipe": {
+      "path": "docs/ccpc-project/build/Containerfile.phase1-20261202",
+      "commit": "c6f078f125e1c2049e399cd434d6d71607f63753",
+      "git_blob": "b4b084869eed868a5a2a291419e85e63afae2596",
+      "note": "Derived from pinned PR30 Containerfile; explicit BASE_IMAGE digest input required, Bench and Yarn pinned. Build against original pinned builder context. No image build or execution test yet."
+    },
+    "yarn_version": "1.22.22"
   },
   "erpnext_overlay": {
     "patch": "resources/patches/erpnext-v16.34.2-ccpc.patch",
@@ -38,7 +45,12 @@
       "erpnext/stock/doctype/item/item.json",
       "erpnext/stock/doctype/item/item.py"
     ],
-    "note": "Expected SHA256 values from checked-in historical builder config; fresh parity check and actual build validation pending."
+    "note": "Operator read-only DEVELOPMENT inspection on 2026-12-02 confirms combined state equals expected historical overlay SHA256. Build-time patch and output verification still required.",
+    "development_file_sha256": {
+      "banking/yarn.lock": "267d9f2306b991e414608760b78929512f4b98ac14be9880e28aac5eac958433",
+      "erpnext/stock/doctype/item/item.json": "df22435e3bc652d5cfa8a981e58ef1d1451128c2f3034a07d022f3957e455b38",
+      "erpnext/stock/doctype/item/item.py": "0a470e78a97cbee0d72700cb7348abc0f7edaffc98eb0aec49a1094e9b1dff5e"
+    }
   },
   "candidate_apps": [
     {
@@ -55,11 +67,20 @@
   "build_authorized": false,
   "deployment_authorized": false,
   "requirements": [
-    "Verify DEVELOPMENT overlay state, runtime toolchain and platform; preserve local changes.",
+    "Preserve verified DEVELOPMENT source and overlay; recheck available capacity before approved build.",
     "Use isolated trusted build environment and scoped read-only source authentication, no production credentials or data.",
     "Resolve and record base image digest, Bench version and dependency resolution; do not claim reproducible build from source pins alone.",
     "Build only after separate approval; no registry publish or deployment; verify final source fingerprints, provenance labels and assets.",
     "Offline private restoration with original encryption key and guest-only DB credentials; compare pre/post migration and validate unique Item names, Finance permissions, all-company master/ledger invariants, patches and workflow.",
     "Preserve current production image and verified backup; independent cutover and rollback approval."
-  ]
+  ],
+  "development_preflight": {
+    "date": "2026-12-02",
+    "source_parity": "PASS (operator evidence)",
+    "architecture": "x86_64",
+    "ram_available_gib": 23,
+    "root_disk_available_gib": 662,
+    "buildx": "0.30.1",
+    "note": "Frappe and CCPC clean, ERPNext three expected modified files; no server changes. Resource snapshot only, not a build guarantee."
+  }
 }
