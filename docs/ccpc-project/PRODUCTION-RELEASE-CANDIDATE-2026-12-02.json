@@ -1,5 +1,5 @@
 {
-  "status": "BUILT_SMOKE_AND_ARCHIVE_VERIFIED_OFFLINE_RESTORE_PENDING_NOT_APPROVED_FOR_DEPLOYMENT",
+  "status": "BUILT_SMOKE_ARCHIVE_AND_OFFLINE_LOAD_VERIFIED_RESTORE_PENDING_NOT_APPROVED_FOR_DEPLOYMENT",
   "scope": "CCPC initial operations; RMC deferred; preserve all companies",
   "source": {
     "frappe": {
@@ -107,7 +107,7 @@
     "migration_verified": false
   },
   "image_archive": {
-    "status": "PASS (operator evidence): gzip, archive SHA256, original OCI index digest and linked linux/amd64 manifest, config and 15 layer blob hashes/sizes verified; offline load pending",
+    "status": "PASS: archived OCI platform chain and exact offline loaded config digest/architecture/five provenance labels verified; guest database readiness, restoration and migration pending",
     "date": "2026-12-02",
     "format": "docker image save | gzip -1",
     "docker_server": "29.1.3",
@@ -121,6 +121,16 @@
     "additional_unknown_platform_manifest": "sha256:ec7684873d8b1e3229c66e4398e0df51a149f884a1749733e9396a56e6cea9c6",
     "legacy_manifest_config_digest": "sha256:be17f0ab26d5dd288a87e0a0d6eaf53d6a736e624195df8802f456f58e9705f3",
     "note": "Docker 29.1.3 containerd image store reports OCI index digest, not configuration digest. Corrected audit hashes every archived sha256 blob and checks the index-to-linux/amd64 manifest/config/layer descriptor chain. Preserve archive; offline load and runtime parity pending. No rebuild or re-export.",
-    "layer_count": 15
+    "layer_count": 15,
+    "offline_load": {
+      "status": "PASS (operator evidence)",
+      "guest_serial": "CCPC-PROD-REHEARSAL-20261202",
+      "image_id": "sha256:be17f0ab26d5dd288a87e0a0d6eaf53d6a736e624195df8802f456f58e9705f3",
+      "architecture": "amd64",
+      "os": "linux",
+      "provenance_labels_pass": 5,
+      "media_both_sha256": "PASS",
+      "guest_docker_root": "/var/lib/ccpc-recovery-docker"
+    }
   }
 }
