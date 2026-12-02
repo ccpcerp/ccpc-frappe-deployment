@@ -1,5 +1,5 @@
 {
-  "status": "BUILT_SMOKE_VERIFIED_ARCHIVE_INDEX_VERIFIED_PLATFORM_CHAIN_PENDING_NOT_APPROVED_FOR_DEPLOYMENT",
+  "status": "BUILT_SMOKE_AND_ARCHIVE_VERIFIED_OFFLINE_RESTORE_PENDING_NOT_APPROVED_FOR_DEPLOYMENT",
   "scope": "CCPC initial operations; RMC deferred; preserve all companies",
   "source": {
     "frappe": {
@@ -102,12 +102,12 @@
     "overlay": "PASS",
     "compiled_asset_manifest": "PASS",
     "development_container_identity_and_start_time": "unchanged",
-    "image_archive_verified": false,
+    "image_archive_verified": true,
     "isolated_production_restore_verified": false,
     "migration_verified": false
   },
   "image_archive": {
-    "status": "Exported; gzip and SHA256 verified; original OCI index blob digest verified; full linux/amd64 manifest/config/layer chain and offline load pending",
+    "status": "PASS (operator evidence): gzip, archive SHA256, original OCI index digest and linked linux/amd64 manifest, config and 15 layer blob hashes/sizes verified; offline load pending",
     "date": "2026-12-02",
     "format": "docker image save | gzip -1",
     "docker_server": "29.1.3",
@@ -120,6 +120,7 @@
     "linux_amd64_manifest": "sha256:300a05069f25a8ced16a338b6a6961287459098fb4f2917894b59541008e0b63",
     "additional_unknown_platform_manifest": "sha256:ec7684873d8b1e3229c66e4398e0df51a149f884a1749733e9396a56e6cea9c6",
     "legacy_manifest_config_digest": "sha256:be17f0ab26d5dd288a87e0a0d6eaf53d6a736e624195df8802f456f58e9705f3",
-    "note": "Prior assistant audit incorrectly equated OCI index digest with config digest. The verified index explains mismatch. Need independently verify index -> platform manifest -> config and layers. No rebuild/re-export."
+    "note": "Docker 29.1.3 containerd image store reports OCI index digest, not configuration digest. Corrected audit hashes every archived sha256 blob and checks the index-to-linux/amd64 manifest/config/layer descriptor chain. Preserve archive; offline load and runtime parity pending. No rebuild or re-export.",
+    "layer_count": 15
   }
 }
