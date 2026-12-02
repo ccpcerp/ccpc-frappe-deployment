@@ -29,8 +29,8 @@ CCPC=8b05ebe6d71e57eea7e4c401b93dc9ab57e417e2
 PATCH=b543d14453d4370c6ddaf53bee8f8b786bf9199d5ce33182eb80aa5080e85ba1
 OVERLAY=13bfff41433c9ac380b9ed632911674b9b87f7e7cb728388912ed50c79c63d0e
 CONTEXT=fd751ab7c39c252e469e1d59d6ebbb1408381061
-RECIPE=5a92d938addc8db127eb59585b06cb73d3a2c3f0
-RECIPE_BLOB=c5fc82610a063050f15922f4e20b5548069d992b
+RECIPE=581854984b2f9a5f824a4c209f28e0abdf017020
+RECIPE_BLOB=301a9e409fa07b8e62ca772da70132fd045cab06
 WORK="$(mktemp -d "$HOME/.ccpc-phase1-build-20261202-XXXXXXXX")"
 echo "Build workspace: $WORK"
 trap 'echo "STOP: build or verification failed; preserve workspace and diagnostic log: $WORK" >&2' ERR
@@ -71,26 +71,15 @@ stage_source ccpcerp https://github.com/ccpcerp/ccpcerp.git refs/heads/release/w
 
 cat > context/candidate-apps.json <<'JSON'
 [
-  {"url":"file:///opt/ccpc-sources/erpnext","branch":"ccpc-pinned"},
-  {"url":"file:///opt/ccpc-sources/ccpcerp","branch":"ccpc-pinned"}
+  {"url":"https://github.com/frappe/erpnext.git","branch":"ccpc-pinned"},
+  {"url":"https://github.com/ccpcerp/ccpcerp.git","branch":"ccpc-pinned"}
 ]
 JSON
 
 echo "=== PYTHON BASE IMAGE ==="
-docker buildx imagetools inspect --raw docker.io/library/python:3.14.2-slim-bookworm > base-index.json
-BASE_DIGEST="$(python3 - <<'PY'
-import json, re
-with open("base-index.json") as f:
-    index = json.load(f)
-digests = [m["digest"] for m in index["manifests"]
-           if m.get("platform", {}).get("os") == "linux"
-           and m.get("platform", {}).get("architecture") == "amd64"
-           and m.get("platform", {}).get("variant", "") in ("", "v1")]
-assert len(digests) == 1 and re.fullmatch(r"sha256:[0-9a-f]{64}", digests[0])
-print(digests[0])
-PY
-)"
-BASE="docker.io/library/python@$BASE_DIGEST"
+# Reuse the exact already resolved linux/amd64 base; do not resolve the moving tag again.
+BASE="docker.io/library/python@sha256:34bb71a7de6dbecc839d8d6f8aaff8c4bf67ce01634764eaf929cb64d3ae315e"
+docker buildx imagetools inspect --raw "$BASE" > base-manifest.json
 echo "BASE_IMAGE=$BASE"
 printf '%s\n' "$BASE" > base-image.txt
 test "$(docker inspect --format '{{.Id}}|{{.Image}}|{{.State.StartedAt}}|{{.State.Running}}' "$DEV")" = "$DEV_STATE"
@@ -99,7 +88,7 @@ if docker image inspect "$TAG" >/dev/null 2>&1; then fail "Candidate tag now exi
 echo "=== BUILD CANDIDATE (source only; no live volumes or SSH) ==="
 echo "Private build log: $WORK/build.log"
 docker buildx build --builder default --platform linux/amd64 --load \
-  --progress plain --no-cache \
+  --progress plain \
   --build-arg BASE_IMAGE="$BASE" \
   --build-arg BENCH_VERSION=5.31.0 \
   --build-arg YARN_VERSION=1.22.22 \
