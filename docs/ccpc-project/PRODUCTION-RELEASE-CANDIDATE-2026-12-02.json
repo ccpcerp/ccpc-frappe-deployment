@@ -1,5 +1,5 @@
 {
-  "status": "BUILD_INVOKED_RESULT_PENDING_NOT_APPROVED_FOR_DEPLOYMENT",
+  "status": "BUILD_ATTEMPT_FAILED_DIAGNOSIS_PENDING_NOT_APPROVED_FOR_DEPLOYMENT",
   "scope": "CCPC initial operations; RMC deferred; preserve all companies",
   "source": {
     "frappe": {
@@ -88,6 +88,6 @@
     "commit": "2b1d7344b4623fc25e01e57bc4c0f8793d03db53",
     "git_blob": "f5ae8228812abf45b28af7ca1d95c27835955dbf",
     "scope": "One explicit operator run on ccpcerpserver, exact public source refs checked before build, no secret mounts, no live volumes, no registry push, no deployment, preserve failed candidate and logs; no automatic retry.",
-    "status": "Operator verified script and Bash syntax; exact three source commits fetched; linux/amd64 base digest resolved; reached Docker build invocation. Build result and smoke tests pending."
+    "status": "Operator reports STOP from build invocation/error trap after successful pinned source fetch and base digest resolution. Exact failing command and cause pending private build log inspection; preserve workspace, no automatic retry. No image ID or smoke acceptance reported."
   }
 }
