@@ -1,5 +1,5 @@
 {
-  "status": "BUILT_AND_SMOKE_VERIFIED_RESTORE_MIGRATION_PENDING_NOT_APPROVED_FOR_DEPLOYMENT",
+  "status": "BUILT_SMOKE_VERIFIED_ARCHIVE_INDEX_VERIFIED_PLATFORM_CHAIN_PENDING_NOT_APPROVED_FOR_DEPLOYMENT",
   "scope": "CCPC initial operations; RMC deferred; preserve all companies",
   "source": {
     "frappe": {
@@ -105,5 +105,21 @@
     "image_archive_verified": false,
     "isolated_production_restore_verified": false,
     "migration_verified": false
+  },
+  "image_archive": {
+    "status": "Exported; gzip and SHA256 verified; original OCI index blob digest verified; full linux/amd64 manifest/config/layer chain and offline load pending",
+    "date": "2026-12-02",
+    "format": "docker image save | gzip -1",
+    "docker_server": "29.1.3",
+    "store": "overlayfs io.containerd.snapshotter.v1",
+    "path": "/home/gani/ccpc-restore-labs/ccpc-prod-candidate-media-20261202-TOen4oZT/candidate-image.tar.gz",
+    "sha256": "67d1488126e878a996dcfb79cf237737c78fa8fa8750785ab3c8047a7ad8eebe",
+    "size_display": "869M",
+    "mode": "0600",
+    "index_digest": "sha256:734b2ab96ad594a270a5878bd1b5d4df63325bd5ef4c6066b834661dd925209c",
+    "linux_amd64_manifest": "sha256:300a05069f25a8ced16a338b6a6961287459098fb4f2917894b59541008e0b63",
+    "additional_unknown_platform_manifest": "sha256:ec7684873d8b1e3229c66e4398e0df51a149f884a1749733e9396a56e6cea9c6",
+    "legacy_manifest_config_digest": "sha256:be17f0ab26d5dd288a87e0a0d6eaf53d6a736e624195df8802f456f58e9705f3",
+    "note": "Prior assistant audit incorrectly equated OCI index digest with config digest. The verified index explains mismatch. Need independently verify index -> platform manifest -> config and layers. No rebuild/re-export."
   }
 }
