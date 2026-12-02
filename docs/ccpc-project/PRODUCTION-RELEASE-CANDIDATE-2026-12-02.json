@@ -1,5 +1,5 @@
 {
-  "status": "CORRECTED_RETRY_AUTHORIZED_RESULT_PENDING_NOT_APPROVED_FOR_DEPLOYMENT",
+  "status": "BUILT_AND_SMOKE_VERIFIED_RESTORE_MIGRATION_PENDING_NOT_APPROVED_FOR_DEPLOYMENT",
   "scope": "CCPC initial operations; RMC deferred; preserve all companies",
   "source": {
     "frappe": {
@@ -63,8 +63,8 @@
     }
   ],
   "suggested_tag": "ccpcerp:phase1-8b05ebe-candidate",
-  "output_image_id": null,
-  "build_authorized": true,
+  "output_image_id": "sha256:734b2ab96ad594a270a5878bd1b5d4df63325bd5ef4c6066b834661dd925209c",
+  "build_authorized": false,
   "deployment_authorized": false,
   "requirements": [
     "Preserve verified DEVELOPMENT source and overlay; recheck available capacity before approved build.",
@@ -88,6 +88,22 @@
     "commit": "f730a86f8e9beb2a4ae18f8754e312deebc01363",
     "git_blob": "1e76e332d59d21c0c2c9305cd652c8bff837b986",
     "scope": "Owner approved one corrected retry on DEVELOPMENT only; same immutable base, new private workspace, eligible existing cache, no live volumes, credentials, registry push or deployment. Preserve failed attempt; stop on failure, no blind retry.",
-    "status": "First build failed at bench init with TypeError _path_normpath NoneType. Exact Bench 5.31.0 AppMeta.setup_details uses normpath(git_repo.working_tree_dir) for mounted repo; bare source mirrors lack working tree. Likely causal line from source inspection; full traceback not supplied. Synthetic test of all three HTTPS alias rewrites, ls-remote and shallow working clones PASS. Corrected full Docker build untested."
+    "status": "Corrected owner-approved retry completed successfully on DEVELOPMENT per operator terminal evidence. Exact source pins and base digest passed; 5 provenance labels, 8 Git blob checks, 4 runtime versions, ERPNext overlay, nonempty asset manifest and asset directories passed in isolated container; original DEVELOPMENT container identity/start time unchanged. Approval consumed. Preserve exact image; no rebuild needed. No restored production DB or migration test yet."
+  },
+  "build_evidence": {
+    "date": "2026-12-02",
+    "status": "PASS (operator terminal evidence)",
+    "workspace": "/home/gani/.ccpc-phase1-build-20261202-O5W4Rq9g",
+    "tag": "ccpcerp:phase1-8b05ebe-candidate",
+    "source_commits_pass": 3,
+    "provenance_labels_pass": 5,
+    "source_sample_blobs_pass": 8,
+    "runtime_version_checks_pass": 4,
+    "overlay": "PASS",
+    "compiled_asset_manifest": "PASS",
+    "development_container_identity_and_start_time": "unchanged",
+    "image_archive_verified": false,
+    "isolated_production_restore_verified": false,
+    "migration_verified": false
   }
 }
