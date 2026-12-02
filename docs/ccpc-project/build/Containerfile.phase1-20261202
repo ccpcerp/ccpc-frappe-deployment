@@ -125,7 +125,7 @@ RUN apt-get update \
 USER frappe
 
 ARG FRAPPE_BRANCH=ccpc-pinned
-ARG FRAPPE_PATH=file:///opt/ccpc-sources/frappe
+ARG FRAPPE_PATH=https://github.com/frappe/frappe.git
 ARG EXPECTED_FRAPPE_SHA
 ARG EXPECTED_ERPNEXT_SHA
 ARG EXPECTED_ERPNEXT_PATCH_SHA
@@ -141,6 +141,16 @@ COPY --chown=frappe:frappe source-repos /opt/ccpc-sources
 COPY --chown=frappe:frappe candidate-apps.json /opt/frappe/apps.json
 
 RUN : "${CACHE_BUST}" && \
+  # Bench 5.31.0 assumes mounted Git repos have a working tree. Present normal HTTPS
+  # URLs to Bench and redirect only these exact clone URLs to pinned local bare repos.
+  export GIT_CONFIG_COUNT=3 && \
+  export GIT_CONFIG_KEY_0=url.file:///opt/ccpc-sources/frappe.insteadOf GIT_CONFIG_VALUE_0=https://github.com/frappe/frappe.git && \
+  export GIT_CONFIG_KEY_1=url.file:///opt/ccpc-sources/erpnext.insteadOf GIT_CONFIG_VALUE_1=https://github.com/frappe/erpnext.git && \
+  export GIT_CONFIG_KEY_2=url.file:///opt/ccpc-sources/ccpcerp.insteadOf GIT_CONFIG_VALUE_2=https://github.com/ccpcerp/ccpcerp.git && \
+  test "${FRAPPE_PATH}" = "https://github.com/frappe/frappe.git" && \
+  test "$(git ls-remote --heads "${FRAPPE_PATH}" ccpc-pinned | cut -f1)" = "${EXPECTED_FRAPPE_SHA}" && \
+  test "$(git ls-remote --heads https://github.com/frappe/erpnext.git ccpc-pinned | cut -f1)" = "${EXPECTED_ERPNEXT_SHA}" && \
+  test "$(git ls-remote --heads https://github.com/ccpcerp/ccpcerp.git ccpc-pinned | cut -f1)" = "${EXPECTED_CCPC_SHA}" && \
   export APP_INSTALL_ARGS="" && \
   if [ -f /opt/frappe/apps.json ] && [ -s /opt/frappe/apps.json ]; then \
     export APP_INSTALL_ARGS="--apps_path=/opt/frappe/apps.json"; \
