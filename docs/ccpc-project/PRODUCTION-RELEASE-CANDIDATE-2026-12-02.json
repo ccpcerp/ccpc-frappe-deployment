@@ -1,5 +1,5 @@
 {
-  "status": "PREPARATION_ONLY_NOT_BUILT_NOT_APPROVED_FOR_DEPLOYMENT",
+  "status": "ONE_SHOT_BUILD_AUTHORIZED_NOT_BUILT_NOT_APPROVED_FOR_DEPLOYMENT",
   "scope": "CCPC initial operations; RMC deferred; preserve all companies",
   "source": {
     "frappe": {
@@ -29,9 +29,9 @@
     "bench_version": "5.31.0",
     "candidate_recipe": {
       "path": "docs/ccpc-project/build/Containerfile.phase1-20261202",
-      "commit": "c6f078f125e1c2049e399cd434d6d71607f63753",
-      "git_blob": "b4b084869eed868a5a2a291419e85e63afae2596",
-      "note": "Derived from pinned PR30 Containerfile; explicit BASE_IMAGE digest input required, Bench and Yarn pinned. Build against original pinned builder context. No image build or execution test yet."
+      "commit": "5a92d938addc8db127eb59585b06cb73d3a2c3f0",
+      "git_blob": "c5fc82610a063050f15922f4e20b5548069d992b",
+      "note": "Derived from pinned PR30 recipe; mandatory BASE_IMAGE digest, Bench/Yarn pins, local preverified source-only shallow bare repositories via file URLs, no SSH forwarding or credential mounts; post-build source checks. Candidate-only context assembled from exact original recipe commit resource files. Not Docker-tested."
     },
     "yarn_version": "1.22.22"
   },
@@ -54,23 +54,23 @@
   },
   "candidate_apps": [
     {
-      "url": "https://github.com/frappe/erpnext.git",
-      "branch": "v16.34.2"
+      "url": "file:///opt/ccpc-sources/erpnext",
+      "branch": "ccpc-pinned"
     },
     {
-      "url": "git@github.com:ccpcerp/ccpcerp.git",
-      "branch": "release/withdrawal-department-phase1-2026-11-17"
+      "url": "file:///opt/ccpc-sources/ccpcerp",
+      "branch": "ccpc-pinned"
     }
   ],
   "suggested_tag": "ccpcerp:phase1-8b05ebe-candidate",
   "output_image_id": null,
-  "build_authorized": false,
+  "build_authorized": true,
   "deployment_authorized": false,
   "requirements": [
     "Preserve verified DEVELOPMENT source and overlay; recheck available capacity before approved build.",
-    "Use isolated trusted build environment and scoped read-only source authentication, no production credentials or data.",
+    "Separate protected build workspace, local Docker daemon, anonymous public source-only fetch; no SSH agent, credentials, production data or live volume mounts.",
     "Resolve and record base image digest, Bench version and dependency resolution; do not claim reproducible build from source pins alone.",
-    "Build only after separate approval; no registry publish or deployment; verify final source fingerprints, provenance labels and assets.",
+    "Owner approved one build only; no registry publish or deployment. Verify final sample source fingerprints, provenance labels and assets; dependency resolution and isolated runtime tests pending.",
     "Offline private restoration with original encryption key and guest-only DB credentials; compare pre/post migration and validate unique Item names, Finance permissions, all-company master/ledger invariants, patches and workflow.",
     "Preserve current production image and verified backup; independent cutover and rollback approval."
   ],
@@ -82,5 +82,12 @@
     "root_disk_available_gib": 662,
     "buildx": "0.30.1",
     "note": "Frappe and CCPC clean, ERPNext three expected modified files; no server changes. Resource snapshot only, not a build guarantee."
+  },
+  "build_procedure": {
+    "path": "docs/ccpc-project/build/build-phase1-candidate-20261202.sh",
+    "commit": "2b1d7344b4623fc25e01e57bc4c0f8793d03db53",
+    "git_blob": "f5ae8228812abf45b28af7ca1d95c27835955dbf",
+    "scope": "One explicit operator run on ccpcerpserver, exact public source refs checked before build, no secret mounts, no live volumes, no registry push, no deployment, preserve failed candidate and logs; no automatic retry.",
+    "status": "source reviewed, synthetic shallow-bare clone verified, full build pending"
   }
 }
