@@ -92,8 +92,7 @@ FROM base AS builder
 
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y \
-    # For private app cloning
-    openssh-client \
+        # Git source is staged locally; no SSH client required here.
     # For frappe framework
     wget \
     #for building arm64 binaries
@@ -125,8 +124,8 @@ RUN apt-get update \
 
 USER frappe
 
-ARG FRAPPE_BRANCH=version-16
-ARG FRAPPE_PATH=https://github.com/frappe/frappe
+ARG FRAPPE_BRANCH=ccpc-pinned
+ARG FRAPPE_PATH=file:///opt/ccpc-sources/frappe
 ARG EXPECTED_FRAPPE_SHA
 ARG EXPECTED_ERPNEXT_SHA
 ARG EXPECTED_ERPNEXT_PATCH_SHA
@@ -138,11 +137,10 @@ COPY --chown=frappe:frappe \
   resources/patches/erpnext-v16.34.2-ccpc.patch \
   /opt/frappe/erpnext-v16.34.2-ccpc.patch
 
-RUN --mount=type=ssh,required=true,uid=1000,gid=1000 \
-  --mount=type=secret,id=github_known_hosts,target=/run/secrets/github_known_hosts,uid=1000,gid=1000,mode=0400 \
-  --mount=type=secret,id=apps_json,target=/opt/frappe/apps.json,uid=1000,gid=1000 \
-  : "${CACHE_BUST}" && \
-  export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/run/secrets/github_known_hosts" && \
+COPY --chown=frappe:frappe source-repos /opt/ccpc-sources
+COPY --chown=frappe:frappe candidate-apps.json /opt/frappe/apps.json
+
+RUN : "${CACHE_BUST}" && \
   export APP_INSTALL_ARGS="" && \
   if [ -f /opt/frappe/apps.json ] && [ -s /opt/frappe/apps.json ]; then \
     export APP_INSTALL_ARGS="--apps_path=/opt/frappe/apps.json"; \
@@ -231,6 +229,16 @@ RUN --mount=type=ssh,required=true,uid=1000,gid=1000 \
     echo "ERROR: frontend setup changed the approved ERPNext overlay content" >&2; \
     exit 1; \
   fi && \
+  test "$(git -C apps/frappe rev-parse HEAD)" = "${EXPECTED_FRAPPE_SHA}" && \
+  test "$(git -C apps/ccpcerp rev-parse HEAD)" = "${EXPECTED_CCPC_SHA}" && \
+  git -C apps/ccpcerp diff --quiet HEAD -- && \
+  frappe_changes="$(git -C apps/frappe diff --name-only HEAD -- | LC_ALL=C sort)" && \
+  for changed_file in ${frappe_changes}; do \
+    case "${changed_file}" in \
+      islands/yarn.lock) sha256sum "apps/frappe/${changed_file}" ;; \
+      *) echo "Unexpected Frappe tracked modification: ${changed_file}" >&2; exit 1 ;; \
+    esac; \
+  done && \
   echo "{}" > sites/common_site_config.json && \
   find apps -mindepth 1 -path "*/.git" | xargs rm -fr
 
