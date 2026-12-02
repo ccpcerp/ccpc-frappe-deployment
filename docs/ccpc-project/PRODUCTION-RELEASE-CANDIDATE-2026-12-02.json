@@ -1,5 +1,5 @@
 {
-  "status": "FIRST_BUILD_FAILED_CORRECTED_RETRY_PENDING_APPROVAL_NOT_APPROVED_FOR_DEPLOYMENT",
+  "status": "CORRECTED_RETRY_AUTHORIZED_RESULT_PENDING_NOT_APPROVED_FOR_DEPLOYMENT",
   "scope": "CCPC initial operations; RMC deferred; preserve all companies",
   "source": {
     "frappe": {
@@ -64,7 +64,7 @@
   ],
   "suggested_tag": "ccpcerp:phase1-8b05ebe-candidate",
   "output_image_id": null,
-  "build_authorized": false,
+  "build_authorized": true,
   "deployment_authorized": false,
   "requirements": [
     "Preserve verified DEVELOPMENT source and overlay; recheck available capacity before approved build.",
@@ -87,7 +87,7 @@
     "path": "docs/ccpc-project/build/build-phase1-candidate-20261202.sh",
     "commit": "f730a86f8e9beb2a4ae18f8754e312deebc01363",
     "git_blob": "1e76e332d59d21c0c2c9305cd652c8bff837b986",
-    "scope": "Corrected retry requires separate owner approval; same verified base digest, new workspace, cache permitted, no live volumes/credentials/push/deploy, preserve failed attempt.",
+    "scope": "Owner approved one corrected retry on DEVELOPMENT only; same immutable base, new private workspace, eligible existing cache, no live volumes, credentials, registry push or deployment. Preserve failed attempt; stop on failure, no blind retry.",
     "status": "First build failed at bench init with TypeError _path_normpath NoneType. Exact Bench 5.31.0 AppMeta.setup_details uses normpath(git_repo.working_tree_dir) for mounted repo; bare source mirrors lack working tree. Likely causal line from source inspection; full traceback not supplied. Synthetic test of all three HTTPS alias rewrites, ls-remote and shallow working clones PASS. Corrected full Docker build untested."
   }
 }
