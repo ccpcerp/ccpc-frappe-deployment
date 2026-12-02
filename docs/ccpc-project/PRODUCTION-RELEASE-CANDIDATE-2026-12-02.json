@@ -1,5 +1,5 @@
 {
-  "status": "BUILD_ATTEMPT_FAILED_DIAGNOSIS_PENDING_NOT_APPROVED_FOR_DEPLOYMENT",
+  "status": "FIRST_BUILD_FAILED_CORRECTED_RETRY_PENDING_APPROVAL_NOT_APPROVED_FOR_DEPLOYMENT",
   "scope": "CCPC initial operations; RMC deferred; preserve all companies",
   "source": {
     "frappe": {
@@ -29,9 +29,9 @@
     "bench_version": "5.31.0",
     "candidate_recipe": {
       "path": "docs/ccpc-project/build/Containerfile.phase1-20261202",
-      "commit": "5a92d938addc8db127eb59585b06cb73d3a2c3f0",
-      "git_blob": "c5fc82610a063050f15922f4e20b5548069d992b",
-      "note": "Derived from pinned PR30 recipe; mandatory BASE_IMAGE digest, Bench/Yarn pins, local preverified source-only shallow bare repositories via file URLs, no SSH forwarding or credential mounts; post-build source checks. Candidate-only context assembled from exact original recipe commit resource files. Not Docker-tested."
+      "commit": "581854984b2f9a5f824a4c209f28e0abdf017020",
+      "git_blob": "301a9e409fa07b8e62ca772da70132fd045cab06",
+      "note": "Bench-compatible HTTPS aliases with exact Git insteadOf mappings to staged bare mirrors; verify aliases via ls-remote before init. No SSH or credentials; preserve all source/overlay checks. Synthetic Git test PASS; full build pending."
     },
     "yarn_version": "1.22.22"
   },
@@ -54,17 +54,17 @@
   },
   "candidate_apps": [
     {
-      "url": "file:///opt/ccpc-sources/erpnext",
+      "url": "https://github.com/frappe/erpnext.git",
       "branch": "ccpc-pinned"
     },
     {
-      "url": "file:///opt/ccpc-sources/ccpcerp",
+      "url": "https://github.com/ccpcerp/ccpcerp.git",
       "branch": "ccpc-pinned"
     }
   ],
   "suggested_tag": "ccpcerp:phase1-8b05ebe-candidate",
   "output_image_id": null,
-  "build_authorized": true,
+  "build_authorized": false,
   "deployment_authorized": false,
   "requirements": [
     "Preserve verified DEVELOPMENT source and overlay; recheck available capacity before approved build.",
@@ -85,9 +85,9 @@
   },
   "build_procedure": {
     "path": "docs/ccpc-project/build/build-phase1-candidate-20261202.sh",
-    "commit": "2b1d7344b4623fc25e01e57bc4c0f8793d03db53",
-    "git_blob": "f5ae8228812abf45b28af7ca1d95c27835955dbf",
-    "scope": "One explicit operator run on ccpcerpserver, exact public source refs checked before build, no secret mounts, no live volumes, no registry push, no deployment, preserve failed candidate and logs; no automatic retry.",
-    "status": "Operator reports STOP from build invocation/error trap after successful pinned source fetch and base digest resolution. Exact failing command and cause pending private build log inspection; preserve workspace, no automatic retry. No image ID or smoke acceptance reported."
+    "commit": "f730a86f8e9beb2a4ae18f8754e312deebc01363",
+    "git_blob": "1e76e332d59d21c0c2c9305cd652c8bff837b986",
+    "scope": "Corrected retry requires separate owner approval; same verified base digest, new workspace, cache permitted, no live volumes/credentials/push/deploy, preserve failed attempt.",
+    "status": "First build failed at bench init with TypeError _path_normpath NoneType. Exact Bench 5.31.0 AppMeta.setup_details uses normpath(git_repo.working_tree_dir) for mounted repo; bare source mirrors lack working tree. Likely causal line from source inspection; full traceback not supplied. Synthetic test of all three HTTPS alias rewrites, ls-remote and shallow working clones PASS. Corrected full Docker build untested."
   }
 }
