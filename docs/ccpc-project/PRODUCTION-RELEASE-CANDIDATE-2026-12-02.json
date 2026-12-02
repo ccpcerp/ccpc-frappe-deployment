@@ -1,5 +1,5 @@
 {
-  "status": "ONE_SHOT_BUILD_AUTHORIZED_NOT_BUILT_NOT_APPROVED_FOR_DEPLOYMENT",
+  "status": "BUILD_INVOKED_RESULT_PENDING_NOT_APPROVED_FOR_DEPLOYMENT",
   "scope": "CCPC initial operations; RMC deferred; preserve all companies",
   "source": {
     "frappe": {
@@ -25,7 +25,7 @@
     "python": "3.14.2",
     "node": "24.13.0",
     "debian": "bookworm",
-    "base_digest": null,
+    "base_digest": "sha256:34bb71a7de6dbecc839d8d6f8aaff8c4bf67ce01634764eaf929cb64d3ae315e",
     "bench_version": "5.31.0",
     "candidate_recipe": {
       "path": "docs/ccpc-project/build/Containerfile.phase1-20261202",
@@ -88,6 +88,6 @@
     "commit": "2b1d7344b4623fc25e01e57bc4c0f8793d03db53",
     "git_blob": "f5ae8228812abf45b28af7ca1d95c27835955dbf",
     "scope": "One explicit operator run on ccpcerpserver, exact public source refs checked before build, no secret mounts, no live volumes, no registry push, no deployment, preserve failed candidate and logs; no automatic retry.",
-    "status": "source reviewed, synthetic shallow-bare clone verified, full build pending"
+    "status": "Operator verified script and Bash syntax; exact three source commits fetched; linux/amd64 base digest resolved; reached Docker build invocation. Build result and smoke tests pending."
   }
 }
