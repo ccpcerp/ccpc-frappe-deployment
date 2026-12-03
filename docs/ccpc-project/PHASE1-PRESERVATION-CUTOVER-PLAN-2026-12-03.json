@@ -62,11 +62,15 @@
         "alias": "phase1-cache",
         "mounts": [],
         "command": [
-          "redis-server"
+          "redis-server",
+          "--port",
+          "6379",
+          "--appendonly",
+          "no"
         ],
         "restart": "no",
         "published_ports": [],
-        "command_status": "VERIFY_EXISTING_POLICY_AND_IMAGE_DEFAULTS"
+        "command_status": "PORT_AND_APPENDONLY_MATCH_OPERATOR_VERIFIED_ORIGINAL; OTHER_SETTINGS_AND_IMAGE_ENTRYPOINT_PENDING"
       },
       {
         "name": "ccpc_phase1_20261203-redis-queue",
@@ -80,11 +84,15 @@
           }
         ],
         "command": [
-          "redis-server"
+          "redis-server",
+          "--port",
+          "6379",
+          "--appendonly",
+          "yes"
         ],
         "restart": "no",
         "published_ports": [],
-        "command_status": "VERIFY_EXISTING_QUEUE_PERSISTENCE_POLICY_AND_IMAGE_DEFAULTS"
+        "command_status": "PORT_AND_APPENDONLY_MATCH_OPERATOR_VERIFIED_ORIGINAL; OTHER_SETTINGS_AND_IMAGE_ENTRYPOINT_PENDING"
       },
       {
         "name": "ccpc_phase1_20261203-backend",
@@ -241,7 +249,7 @@
   "limitations": [
     "Design refinement: only candidate frontend dual-homed; backend/websocket no access to original app network. Frontend still shares original network, not a complete security boundary; verify no database connections or routing from frontend, host access, no published ports. Frontend mounts only candidate sites/logs.",
     "No service name collision with original containers. Old names retained without rename if actual Docker endpoint behavior permits; validate all three original IPs before reopening.",
-    "Candidate Redis 6379 is provisional pending exact configuration; do not reuse original credentials or queue jobs.",
+    "Original Redis port 6379 and cache appendonly no / queue appendonly yes confirmed by operator; candidate command pins these settings, remaining settings and runtime validation pending. Do not reuse original credentials or queue jobs.",
     "No executable backup, restore, migrate or cutover script yet; no live authorization or runtime validation."
   ]
 }
