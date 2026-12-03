@@ -387,7 +387,7 @@
     "startup_blob": "7a1c616b81edfaa9876a3f9324369b8ef329032c",
     "proxy_blob": "ff9dbaaa526eb99e1510d034f0c5ead8eada23a1",
     "recovery_blob": "fd3190a40a0f7f5e8490bcf49c0221d8ed748de2",
-    "status": "CORRECTED_BUNDLE_ALL_TEN_HASHES_AND_SEVEN_SYNTHETIC_TESTS_PASS_OPERATOR_REPORTED",
+    "status": "SYNTHETIC_AND_SECURE_PRODUCTION_STAGING_SCOPED_PREFLIGHT_PASS_OPERATOR_REPORTED",
     "previous_bundle": "edcddd9f0b37187dd5a0c4a702cbb67da561f60b",
     "previous_test": "All ten hashes verified; startup synthetic PASS; proxy STOP NameError; recovery not reached. Missing __file__ in nested exec context corrected in seven scripts; retest pending.",
     "corrected_test": {
@@ -406,6 +406,14 @@
       "result": "7/7 PASS",
       "runtime": "NOT_TESTED",
       "next": "PRODUCTION private root-owned staging and read-only preflight; no maintenance approval"
+    },
+    "production_stage": {
+      "date": "2026-12-03",
+      "directory": "/var/lib/ccpc-phase1-private/final-stage-twCEFQ45",
+      "root_copies": "10/10 PASS_OPERATOR_REPORTED",
+      "preflight": "PASS_OPERATOR_REPORTED_EXACT_INVENTORY_PROXY_IDLE_DB_QUEUE",
+      "maintenance": "NOT_STARTED",
+      "next": "Complete remaining pre-maintenance readiness checks and obtain explicit maintenance authorization"
     }
   }
 }
