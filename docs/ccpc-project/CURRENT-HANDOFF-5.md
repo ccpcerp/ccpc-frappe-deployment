@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-03 — Step 5C-4 restored schema count baseline recorded
+
+Operator reported read-only information_schema counts on dedicated restored database ccpc_restore_prod_20261202: 741 base tables, 16454 columns (all schema columns). Preserve aggregate counts for post-migration comparison; counts alone do not establish schema parity or integrity. File classification query output not yet supplied; three File records previously counted. Next obtain classification, then independently audit archive-to-restored attachment bytes and candidate-runtime application connectivity and credential decryption without disclosure. No migration or live environment changes. Operator evidence only.
+
 ## 2026-12-03 — Step 5C-3 additional master and encrypted credential baseline recorded
 
 Operator read-only query on dedicated restored database ccpc_restore_prod_20261202 returned User 7, Supplier 352, Customer 0, Cost Center 17, Employee 0, File 3, encrypted __Auth rows 1. Credential count matches earlier live PRODUCTION inspection; decryption not yet verified. Preserve all baseline counts for post-migration comparison; File rows do not establish recovered attachment bytes. Next read-only File classification and schema inventory, then independent archive-to-restored attachment byte audit and in-memory credential recovery/application connectivity using exact candidate runtime. No credential contents or raw backup data to chat/GitHub. No migration or live environment changes. Operator evidence only.
