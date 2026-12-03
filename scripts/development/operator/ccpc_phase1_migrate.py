@@ -12,7 +12,7 @@ import re
 import subprocess
 import tarfile
 
-CLONE_BLOB = "0001a6b6038f32563745573b2fb19d4ad3dd7aaa"
+CLONE_BLOB = "77197b52c92e9daea4083742457c390a823b5c8c"
 SPECS = {
     "tabCompany": "company_name abbr default_currency country parent_company is_group cost_center default_receivable_account default_payable_account default_expense_account default_income_account default_inventory_account stock_adjustment_account stock_received_but_not_billed enable_perpetual_inventory",
     "tabAccount": "account_name account_number company parent_account root_type report_type account_type account_currency is_group disabled freeze_account balance_must_be tax_rate",
@@ -34,7 +34,7 @@ def load():
     p = Path(__file__).resolve().with_name("ccpc_phase1_clone.py")
     b = p.read_bytes()
     require(hashlib.sha1(f"blob {len(b)}\0".encode() + b).hexdigest() == CLONE_BLOB, "Clone helper identity mismatch")
-    ns = {"__name__": "verified_clone"}
+    ns = {"__name__": "verified_clone", "__file__": str(p)}
     exec(compile(b, str(p), "exec"), ns)
     return ns
 
@@ -194,6 +194,8 @@ def run():
 
 def self_test():
     cl=load()
+    cl["load"]("ccpc_phase1_capture_backup.py")
+    cl["load"]("ccpc_phase1_config.py")
     import ast
     ast.parse(PROBE)
     rows=parse_rows("41\t"+"a"*64)
@@ -220,5 +222,7 @@ if __name__=="__main__":
             require(a.approval=="MIGRATE-CANDIDATE-ONLY","Separate migration approval required")
             run()
     except Exception as exc:
+        if a.mode=="self-test":
+            raise
         print("STOP:",str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__,"; preserve state, no retry")
         raise SystemExit(1)
