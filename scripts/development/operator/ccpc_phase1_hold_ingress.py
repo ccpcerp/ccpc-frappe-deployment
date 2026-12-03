@@ -31,7 +31,7 @@ def load():
     b = p.read_bytes()
     require(hashlib.sha1(f"blob {len(b)}\0".encode() + b).hexdigest() == CAPTURE_BLOB,
             "Capture script identity mismatch")
-    ns = {"__name__": "verified_capture"}
+    ns = {"__name__": "verified_capture", "__file__": str(p)}
     exec(compile(b, str(p), "exec"), ns)
     return ns
 
