@@ -1,5 +1,5 @@
 {
-  "status": "OWNER_APPROVED_ARCHITECTURE_PREPARATION_ONLY_NOT_EXECUTABLE",
+  "status": "OWNER_APPROVED_REVISED_ARCHITECTURE_PREPARATION_ONLY_NOT_EXECUTABLE",
   "host": "ccpcerp-prod",
   "site": "ccpcerp.local",
   "old": {
@@ -165,11 +165,7 @@
           "SOCKETIO": "phase1-websocket:9000",
           "FRAPPE_SITE_NAME_HEADER": "ccpcerp.local"
         },
-        "additional_network_after_old_endpoint_release": {
-          "name": "ccpc_prod_erpnext_default",
-          "ip": "172.20.0.7",
-          "alias": "phase1-frontend-ingress"
-        }
+        "static_ipv4": "172.22.0.7"
       }
     ],
     "app_entrypoint": "/usr/local/bin/entrypoint.sh",
@@ -329,28 +325,28 @@
     {
       "id": "cutover",
       "requires": [
-        "Original app containers stopped and retained",
-        "Start candidate backend and websocket sequentially on candidate network only",
-        "Frontend joins candidate network and additionally original network .7 only after old frontend endpoint released; no original .5/.6 aliases assigned",
-        "Verify upstream DNS, HTTP, WebSocket, assets, old data paths inaccessible to backend and websocket, no direct ingress",
-        "Owner operational acceptance before public access or business writes"
+        "Original app containers stopped and retained; all six candidate services on candidate-only network",
+        "Start candidate apps sequentially; verify stable frontend IP and original data endpoint denial from all three",
+        "Separate owner-approved restricted local UAT with no business writes, public socket held, workers and scheduler held",
+        "Actual HTTP, assets, WebSocket, named-user permission and company-scope acceptance",
+        "Stage reversible proxy override while held; verify effective target; separate public admission approval and durable marker before opening"
       ]
     },
     {
       "id": "rollback",
       "requires": [
-        "Block ingress and stop candidate writers; preserve all candidate state",
-        "If any business writes admitted or uncertain, HOLD and reconcile; never automatically switch to stale original database",
-        "Before new writes, verify original DB/site preserved; stop candidate frontend and release .7, restart original app containers by recorded identities sequentially; verify actual original .5/.6/.7 and original DB/site",
-        "Owner acceptance before reopening ingress; no cleanup or destructive restore"
+        "Block ingress and stop candidate writers; preserve both states",
+        "If public admission attempted, any new business writes or uncertainty: HOLD and reconcile; no automatic return to original database",
+        "Before public admission and only with verified no-business-writes owner attestation, restore exact original proxy override while held; stop only recorded candidate apps, restart exact original app IDs sequentially",
+        "Verify original .5/.6/.7, original config, counts, local HTTP and separate owner acceptance before reopening original socket; no cleanup or destructive restore"
       ]
     }
   ],
   "limitations": [
-    "Design refinement: only candidate frontend dual-homed; backend/websocket no access to original app network. Frontend still shares original network, not a complete security boundary; verify no database connections or routing from frontend, host access, no published ports. Frontend mounts only candidate sites/logs.",
+    "Owner-approved replacement of dual-homing: no candidate service attaches to original network. Scoped host TCP reachability tested to candidate cache; candidate frontend HTTP/proxy and complete isolation remain runtime gates.",
     "No service name collision with original containers. Old names retained without rename if actual Docker endpoint behavior permits; validate all three original IPs before reopening.",
     "Original Redis port 6379 and cache appendonly no / queue appendonly yes confirmed by operator; candidate command pins these settings, remaining settings and runtime validation pending. Do not reuse original credentials or queue jobs.",
-    "Empty candidate data services started with explicit approval; executable backup, restore, migrate and cutover scripts remain pending. No business data migration or application deployment authorized."
+    "Empty candidate data services started under consumed approval; backup, clone, migrate, acceptance, startup and proxy/recovery scripts drafted; new scripts require synthetic and runtime validation. No live execution authorized."
   ],
   "backup_readiness": {
     "status": "PASS_OPERATOR_REPORTED_POINT_IN_TIME",
@@ -372,5 +368,25 @@
       "blob": "5d5cfe9f24a77776c8b57defbb398c3322c4384e",
       "status": "DRAFT_EXACT_READBACK_NOT_YET_TESTED"
     }
+  },
+  "proxy": {
+    "original": "172.20.0.7:8080",
+    "candidate": "172.22.0.7:8080",
+    "socket": "127.0.0.1:8080",
+    "public_url": "unchanged",
+    "method": "scoped systemd ExecStart override; no change to Caddy",
+    "public_admission": "durable attempt marker before opening; no automatic rollback thereafter"
+  },
+  "boot_recovery": {
+    "observed": "All 21 restart=no; Docker enabled, Caddy/socket disabled; other mechanisms not ruled out",
+    "policy": "Controlled manual startup of verified active six services only with ingress held, data before apps, health and effective target validation before separately authorized reopening; no automatic boot policy change in this phase without separate review and live approval",
+    "status": "MANUAL_PROCEDURE_DRAFT_REBOOT_NOT_TESTED"
+  },
+  "scripts": {
+    "source_commit": "edcddd9f0b37187dd5a0c4a702cbb67da561f60b",
+    "startup_blob": "7338897a4658b78dda8364d14b4539837eb68311",
+    "proxy_blob": "657c6d72464aaf737026529e27ac848d2bc3a751",
+    "recovery_blob": "1132f5435029da4ae6a02f7057ac1ded12db8dd7",
+    "status": "DRAFT_EXACT_READBACK_SYNTHETIC_PENDING"
   }
 }
