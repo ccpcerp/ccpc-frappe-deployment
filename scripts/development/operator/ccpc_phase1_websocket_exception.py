@@ -38,6 +38,22 @@ def stopped(obj,name,codes):
     return (obj["Name"]==name and not state["Running"] and state["Pid"]==0
             and not state["OOMKilled"] and state["ExitCode"] in codes)
 
+def websocket_identity(c,cid):
+    obj=c["inspect"](cid)
+    require(obj["Id"]==cid and obj["Name"]==WS and obj["State"]["Running"]
+            and obj["State"]["Pid"]==1383884 and not obj["State"]["OOMKilled"],
+            "Original websocket identity changed")
+    status=dict(line.split(":",1) for line in Path("/proc/1383884/status").read_text().splitlines() if ":" in line)
+    require(status["NSpid"].split()[-1]=="1","Original websocket is not namespace PID1")
+    # Neither caught nor ignored signal masks are relevant to SIGKILL.
+    return obj
+
+def backend_handler(s,c,cid):
+    try:
+        return s["observed"](c,cid,"backend",1383764,signal.SIGTERM)
+    except RuntimeError as exc:
+        raise RuntimeError("Backend graceful TERM guard: "+str(exc)) from exc
+
 def force_ws(c,cid):
     obj=c["inspect"](cid)
     require(obj["Id"]==cid and obj["Name"]==WS and obj["State"]["Running"]
@@ -69,12 +85,16 @@ def resume(s,r,h,p,c,cl):
                 {"previous":"maintenance-resume-attempt.json","apps":apps[1:],
                  "signals":["SIGINT","SIGTERM"],"approval":s["APPROVAL"]},"Prior INT attempt mismatch")
         empty_candidate(cl,c)
-        for i,(name,pid,sig) in enumerate(s["PLAN"],1):
-            s["observed"](c,apps[i],name,pid,sig)
+        # SIGKILL is not catchable: do not require the websocket's old
+        # SIGINT handler to persist after the failed graceful attempt.
+        websocket_identity(c,apps[1])
+        backend_handler(s,c,apps[2])
         r["receipt"](RUN/"maintenance-websocket-force-attempt.json",
                      {"websocket":apps[1],"backend":apps[2],"signals":["SIGKILL","SIGTERM"],
                       "previous":"maintenance-signal-attempt.json","approval":APPROVAL})
         require(r["guard"](h,p,c,1)==apps,"Inventory changed")
+        websocket_identity(c,apps[1])
+        backend_handler(s,c,apps[2])
         finished=force_ws(c,apps[1])
         r["receipt"](RUN/"maintenance-websocket-force-result.json",
                      {"id":apps[1],"exit":137,"oom":False,"finished":finished})
@@ -88,7 +108,7 @@ def resume(s,r,h,p,c,cl):
         r["graceful"]=incident_exit
         require(r["guard"](h,p,c,2)==apps,"Inventory changed after websocket stop")
         empty_candidate(cl,c)
-        s["observed"](c,apps[2],"backend",1383764,signal.SIGTERM)
+        backend_handler(s,c,apps[2])
         code=r["term_only"](c,apps[2])
         print("PASS: Original backend TERM exit "+str(code),flush=True)
         require(r["guard"](h,p,c,3)==apps,"Inventory changed after backend stop")
@@ -122,7 +142,17 @@ def self_test():
             raise RuntimeError("Wrong target accepted")
     require(len(sent)==1 and not stopped(dict(dead,Name=BE),BE,(0,143)),"Unexpected escalation accepted")
     require(not stopped(dict(dead,State=dict(dead["State"],OOMKilled=True)),WS,(137,)),"OOM exit accepted")
-    print("PASS: Pinned chain, websocket-only SIGKILL, wrong-target and backend forced-exit rejection (synthetic)")
+    # Verify explicit backend failure is surfaced separately. A SIGKILL
+    # target does not pass through this graceful-handler check.
+    def missing(*args):
+        raise RuntimeError("Expected unblocked PID1 handler absent")
+    try:
+        backend_handler({"observed":missing},{},"be")
+    except RuntimeError as exc:
+        require(str(exc)=="Backend graceful TERM guard: Expected unblocked PID1 handler absent","Wrong guard message")
+    else:
+        raise RuntimeError("Missing backend handler accepted")
+    print("PASS: Pinned chain, websocket-only SIGKILL without graceful-handler dependency, backend TERM guard and wrong-target rejection (synthetic)")
 
 if __name__=="__main__":
     os.umask(0o077)
