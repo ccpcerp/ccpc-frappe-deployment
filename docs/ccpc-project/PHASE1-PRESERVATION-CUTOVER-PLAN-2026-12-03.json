@@ -53,7 +53,7 @@
           "new private root secret file",
           "new scoped application database credential"
         ],
-        "image_entrypoint": "VERIFY_EXACT_IMAGE_BEFORE_USE"
+        "image_entrypoint": "OPERATOR_VERIFIED_DOCKER_ENTRYPOINT_SH_MARIADBD"
       },
       {
         "name": "ccpc_phase1_20261203-redis-cache",
@@ -72,7 +72,7 @@
         ],
         "restart": "no",
         "published_ports": [],
-        "command_status": "PROPOSED_EPHEMERAL_CACHE_POLICY_PENDING_REVIEW_OF_ORIGINAL_RDB_AND_RESOURCE_SETTINGS",
+        "command_status": "RDB_AND_AOF_DISABLED_MATCH_ORIGINAL; TMPFS_PROPOSED; RUNTIME_AND_MEMORY_BUDGET_PENDING",
         "tmpfs": "/data:rw,nosuid,nodev"
       },
       {
@@ -95,7 +95,7 @@
         ],
         "restart": "no",
         "published_ports": [],
-        "command_status": "PORT_AND_APPENDONLY_MATCH_OPERATOR_VERIFIED_ORIGINAL; OTHER_SETTINGS_AND_IMAGE_ENTRYPOINT_PENDING"
+        "command_status": "PORT_AOF_AND_IMAGE_METADATA_VERIFIED; OTHER_SETTINGS_AND_RUNTIME_PENDING"
       },
       {
         "name": "ccpc_phase1_20261203-backend",
@@ -233,7 +233,35 @@
       "commit": "beb0a0f8a63c32eeb1be29ed6dd65fd830d0ecc9",
       "blob": "d0251f7065d355a6865a5bf2a802bdca3a570f9a",
       "status": "PURE_LOCAL_SELF_TEST_PASS_NOT_DOCKER_EXECUTION",
-      "design_notes": "Fresh candidate volumes with volume-nocopy, internal bridge, no published ports, root password file and localhost-only root account, event scheduler OFF, cache tmpfs with no RDB or AOF persistence, queue AOF enabled. Cache tmpfs/RDB disable is a proposed policy refinement pending original cache policy and runtime verification. Must verify secret path ownership and modes, exact images/entrypoint, network and fresh resource absence before any authorized execution."
+      "design_notes": "Fresh candidate volumes with volume-nocopy, internal bridge, no published ports, root password file and localhost-only root account, event scheduler OFF, cache tmpfs with no RDB or AOF persistence, queue AOF enabled. Cache tmpfs/RDB disable is a proposed policy refinement pending original cache policy and runtime verification. Must verify secret path ownership and modes, exact images/entrypoint, network and fresh resource absence before any authorized execution. Original cache RDB disabled, maxmemory 0, noeviction now confirmed; tmpfs still a proposed candidate-only mount. Empty service startup can be moved before maintenance under separate explicit authorization; no original volume mount, backup or business data import. Revalidate identities and empty target before subsequent restore."
+    },
+    "data_image_inspection": {
+      "status": "PASS_OPERATOR_REPORTED_IMAGE_METADATA_NOT_RUNTIME",
+      "mariadb": {
+        "entrypoint": [
+          "docker-entrypoint.sh"
+        ],
+        "cmd": [
+          "mariadbd"
+        ],
+        "declared_volume": "/var/lib/mysql"
+      },
+      "redis": {
+        "entrypoint": [
+          "docker-entrypoint.sh"
+        ],
+        "cmd": [
+          "redis-server"
+        ],
+        "declared_volume": "not returned by inspect template"
+      },
+      "original_cache": {
+        "port": 6379,
+        "appendonly": "no",
+        "save": "",
+        "maxmemory": 0,
+        "maxmemory_policy": "noeviction"
+      }
     }
   },
   "gates": [
@@ -243,6 +271,15 @@
         "Exact current images, mount bindings, service identities and network inventory",
         "Verified DB/Redis commands, effective config keys, site schema identity and backup CLI",
         "Verify no integration routes or direct writers; verify network IPAM and proxy boundary"
+      ]
+    },
+    {
+      "id": "empty_data_startup",
+      "requires": [
+        "Separate explicit production authorization for new empty resources only",
+        "Verify current host/daemon, resource names absent, all original and rehearsal containers unchanged, private credentials, actual nonoverlapping internal network",
+        "Create fresh candidate data services only; verify MariaDB health, event scheduler off, no application schema, Redis PONG and persistence, no published ports, isolation and capacity",
+        "Do not mount old volumes, stop original services, copy business data, or open ingress; preserve partial resources on failure; separate approval for consistent backup and restore"
       ]
     },
     {
