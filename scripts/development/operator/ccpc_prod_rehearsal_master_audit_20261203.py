@@ -6,6 +6,7 @@ import io
 import os
 import re
 import subprocess
+import traceback
 from pathlib import Path
 
 ROOT = Path("/var/lib/ccpc-recovery-frappe-restore-prod-20261202/pre-migrate-20261203")
@@ -27,26 +28,35 @@ INSERT = re.compile(rb"^INSERT INTO \x60([^\x60]+)\x60 VALUES\s*")
 
 def rows(line, pos, width):
     while True:
-        assert line[pos:pos+1] == b"("
+        while pos < len(line) and line[pos] in b" \t\r\n":
+            pos += 1
+        assert line[pos:pos+1] == b"(", "expected row opening"
         pos += 1
         row = []
         for i in range(width):
+            while pos < len(line) and line[pos] in b" \t\r\n":
+                pos += 1
             m = TOKEN.match(line, pos)
-            assert m is not None
+            assert m is not None, "expected SQL literal"
             row.append(m.group())
             pos = m.end()
-            assert line[pos:pos+1] == (b"," if i+1 < width else b")")
+            while pos < len(line) and line[pos] in b" \t\r\n":
+                pos += 1
+            assert line[pos:pos+1] == (b"," if i+1 < width else b")"), "unexpected field delimiter"
             pos += 1
         yield row
-        if line[pos:] == b";":
+        while pos < len(line) and line[pos] in b" \t\r\n":
+            pos += 1
+        if line[pos:].strip() == b";":
             return
-        assert line[pos:pos+1] == b","
+        assert line[pos:pos+1] == b",", "expected row separator"
         pos += 1
 
 def extract(stream):
     columns = {}
     out = {t: {} for t in SPECS}
     active = None
+    stream = iter(stream)
     for raw in stream:
         line = raw.rstrip(b"\r\n")
         if m := CREATE.match(line):
@@ -65,14 +75,23 @@ def extract(stream):
         table = m.group(1).decode()
         if table not in SPECS:
             continue
+        # MariaDB may put the first row or subsequent rows on new lines.
+        parts = [line]
+        size = len(line)
+        while not parts[-1].rstrip().endswith(b";"):
+            part = next(stream)
+            size += len(part)
+            assert size <= 64 * 1024 * 1024, "oversized INSERT"
+            parts.append(part.rstrip(b"\r\n"))
+        statement = b"\n".join(parts)
         cols = columns[table]
         selected = ["name"] + SPECS[table][2].split()
         indices = [cols.index(f) for f in selected]
-        for row in rows(line, m.end(), len(cols)):
+        for row in rows(statement, m.end(), len(cols)):
             values = tuple(row[i] for i in indices)
-            assert values[0] not in out[table]
+            assert values[0] not in out[table], "duplicate record identity"
             out[table][values[0]] = values[1:]
-    assert set(columns) == set(SPECS)
+    assert set(columns) == set(SPECS), "missing master table definition"
     return out
 
 def run(*args):
@@ -129,6 +148,8 @@ def main():
         return 0 if passed else 1
     except Exception as exc:
         print(f"STOP: {stage} ({type(exc).__name__})")
+        for frame in traceback.extract_tb(exc.__traceback__)[-4:]:
+            print(f"TRACE: {frame.lineno} {frame.name}")
         return 1
 
 if __name__ == "__main__":
