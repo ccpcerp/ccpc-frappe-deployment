@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import socket
 
-PROXY_BLOB="657c6d72464aaf737026529e27ac848d2bc3a751"
+PROXY_BLOB="ff9dbaaa526eb99e1510d034f0c5ead8eada23a1"
 ORDER=("backend","websocket","frontend")
 PORTS=(8000,9000,8080)
 IPS=("172.20.0.5","172.20.0.6","172.20.0.7")
@@ -25,7 +25,7 @@ def load():
     b=p.read_bytes()
     require(hashlib.sha1(f"blob {len(b)}\0".encode()+b).hexdigest()==PROXY_BLOB,
             "Proxy helper mismatch")
-    ns={"__name__":"verified_proxy"}
+    ns={"__name__":"verified_proxy", "__file__": str(p)}
     exec(compile(b,str(p),"exec"),ns)
     return ns
 
@@ -132,7 +132,8 @@ finally:
 
 def self_test():
     p=load()
-    p["load"]()
+    _,cl,_=p["load"]()
+    cl["load"]("ccpc_phase1_config.py")
     fake={str(i)*64:["/ccpc_prod_erpnext-"+name+"-1","image","time",True]
           for i,name in enumerate(ORDER,1)}
     require(list(originals(fake))==list(ORDER),"Wrong original order")
@@ -161,6 +162,8 @@ if __name__=="__main__":
                 recovery(p,ns,cl,c)
             finally: os.close(fd)
     except Exception as exc:
+        if args.mode=="self-test":
+            raise
         print("STOP:",str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__,
               "; preserve partial state and keep ingress held; no retry")
         raise SystemExit(1)
