@@ -160,6 +160,7 @@ def run():
     c = load("ccpc_phase1_capture_backup.py")
     prepare = load("ccpc_phase1_config.py")["prepare"]
     c["check_quiet"]()
+    require((RUN / "maintenance-held.pass").is_file(), "Maintenance hold marker missing")
     receipt(c)
     cid = candidate(c)
     require(query(cid, "SELECT @@event_scheduler; SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME NOT IN ('information_schema','mysql','performance_schema','sys');") == "OFF\n0",
@@ -247,7 +248,36 @@ def self_test():
         require(selected(path), "Expected runtime path rejected")
     for path in ("assets", SITE + "/private/backups/a", SITE + "/private/ccpc-predeploy/a", SITE + "/locks/x"):
         require(not selected(path), "Historical or generated path selected")
-    print("PASS: Candidate runtime selection and historical-backup exclusions (synthetic only)")
+    with tempfile.TemporaryDirectory() as d:
+        src, dest = Path(d)/"source.tar", Path(d)/"candidate.tar"
+        common = dict(db_host="db", db_port=3306, maintenance_mode=0, pause_scheduler=1,
+                      redis_cache="redis://redis-cache:6379", redis_queue="redis://redis-queue:6379",
+                      redis_socketio="redis://redis-queue:6379")
+        site = dict(db_host="db", db_port=3306, maintenance_mode=0, pause_scheduler=1,
+                    db_name="synthetic_db", db_password="synthetic-old", encryption_key="synthetic-key")
+        with tarfile.open(src, "w") as tf:
+            for name in (SITE, SITE+"/public", SITE+"/private", SITE+"/public/files", SITE+"/private/files", SITE+"/private/backups"):
+                m=tarfile.TarInfo(name)
+                m.type=tarfile.DIRTYPE
+                m.uid=m.gid=1000
+                m.mode=0o700
+                tf.addfile(m)
+            for name, data in (("common_site_config.json", json.dumps(common).encode()),
+                               (SITE+"/site_config.json", json.dumps(site).encode()),
+                               ("apps.txt", b"frappe\nerpnext\nccpcerp\n"),
+                               (SITE+"/private/files/sample", b"private-attachment"),
+                               (SITE+"/private/backups/old", b"synthetic-old")):
+                m=tarfile.TarInfo(name)
+                m.size=len(data)
+                tf.addfile(m, io.BytesIO(data))
+        require(build_sites(src, dest, c, p["prepare"], "a"*64) == ("synthetic_db", "synthetic-key"), "Clone identity changed")
+        with tarfile.open(dest, "r:") as tf:
+            require(SITE+"/private/backups/old" not in tf.getnames(), "Historical backup leaked")
+            new=json.load(tf.extractfile(SITE+"/site_config.json"))
+            require(new["db_password"]=="a"*64 and new["encryption_key"]=="synthetic-key", "Clone config mismatch")
+            require(tf.extractfile(SITE+"/private/files/sample").read()==b"private-attachment", "Attachment bytes changed")
+            require(tf.getmember(SITE+"/site_config.json").mode==0o600, "Config permissions changed")
+    print("PASS: Synthetic candidate archive, config rewrite, attachment bytes and historical-backup exclusions")
 
 
 if __name__ == "__main__":
