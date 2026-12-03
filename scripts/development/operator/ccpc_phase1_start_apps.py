@@ -16,6 +16,7 @@ MIGRATE_BLOB = "58099d6dd33570bda482ba95f868606692b7ca1d"
 ORDER = ("backend", "websocket", "frontend")
 PREFIX = "ccpc_phase1_20261203"
 NET = PREFIX + "_data"
+FRONTEND_IP = "172.22.0.7"
 BENCH = "/home/frappe/frappe-bench"
 IMAGE = "sha256:734b2ab96ad594a270a5878bd1b5d4df63325bd5ef4c6066b834661dd925209c"
 CONFIG_ID = "sha256:be17f0ab26d5dd288a87e0a0d6eaf53d6a736e624195df8802f456f58e9705f3"
@@ -55,6 +56,8 @@ def plan(run_name):
               "--mount",f"type=volume,src={PREFIX}_sites,dst={BENCH}/sites,volume-nocopy",
               "--mount",f"type=volume,src={PREFIX}_logs,dst={BENCH}/logs,volume-nocopy",
               "--entrypoint","/usr/local/bin/entrypoint.sh"]
+        if service == "frontend":
+            args.extend(("--ip", FRONTEND_IP))
         for env in envs[service]:
             args.extend(("--env",env))
         out.append(tuple(args+[IMAGE,*cmds[service]]))
@@ -66,6 +69,12 @@ def check_app(obj, service, run_name):
             "Candidate app identity mismatch")
     require(obj["Config"]["Labels"].get("ccpc.run")==run_name,"Candidate app label mismatch")
     require(set(obj["NetworkSettings"]["Networks"])=={NET},"Unexpected app network")
+    if service == "frontend":
+        n = obj["NetworkSettings"]["Networks"][NET]
+        require((n.get("IPAMConfig") or {}).get("IPv4Address") == FRONTEND_IP,
+                "Frontend static address missing")
+        if obj["State"]["Running"]:
+            require(n["IPAddress"] == FRONTEND_IP, "Frontend runtime IP mismatch")
     require(not obj["HostConfig"].get("PortBindings") and not obj["HostConfig"]["Privileged"]
             and obj["HostConfig"]["RestartPolicy"]["Name"]=="no","Unexpected app access/lifecycle")
     require({(m.get("Name"),m["Destination"],m["RW"],m["Type"]) for m in obj["Mounts"]}==
@@ -93,6 +102,11 @@ def run():
     require(docker("image","inspect","--format","{{.Id}}",IMAGE)==IMAGE,"Pinned image missing")
     require(not any(PREFIX+"-"+s in docker("ps","-a","--format","{{.Names}}").splitlines() for s in ORDER),
             "Existing candidate app; do not reuse")
+    net=json.loads(docker("network","inspect",NET))[0]
+    require(net["Internal"] and len(net["IPAM"]["Config"]) == 1
+            and net["IPAM"]["Config"][0]["Subnet"] == "172.22.0.0/16", "Candidate network changed")
+    require(FRONTEND_IP not in {v["IPv4Address"].split("/")[0] for v in net["Containers"].values()},
+            "Frontend IP already occupied")
     attempt=run/"startup-attempt"
     attempt.mkdir(mode=0o700)
     log=attempt/"startup.log"
@@ -108,6 +122,10 @@ def run():
     require(p.returncode==0,"Candidate recovery/config probe failed")
     ids={}
     for service,args in zip(ORDER,plan(run.name)):
+        if service == "frontend":
+            net=json.loads(docker("network","inspect",NET))[0]
+            require(FRONTEND_IP not in {v["IPv4Address"].split("/")[0] for v in net["Containers"].values()},
+                    "Frontend IP occupied during startup; HOLD")
         ident=docker(*args)
         obj=inspect(ident)
         check_app(obj,service,run.name)
@@ -130,7 +148,7 @@ def run():
             time.sleep(2)
         require(ready,"Listener unavailable: "+service)
         print("PASS: Candidate listener "+service,flush=True)
-    # No frontend second network until separate endpoint acceptance.
+    # All six candidate services remain on their own network, including after cutover.
     for service,ident in ids.items():
         check_app(inspect(ident),service,run.name)
     expected_data=json.loads((run/"candidate-ids.json").read_text())
@@ -164,6 +182,8 @@ def self_test():
         require(args[args.index("--network")+1]==NET and "--publish" not in args and
                 not any("ccpc_prod_erpnext" in x for x in args),"Original network/mount or published port")
         require(args.count("--mount")==2 and IMAGE in args,"Wrong mounts/image")
+    require("--ip" not in commands[0] and "--ip" not in commands[1]
+            and commands[2][commands[2].index("--ip")+1]==FRONTEND_IP,"Wrong static IP plan")
     require("BACKEND=phase1-backend:8000" in commands[2] and "SOCKETIO=phase1-websocket:9000" in commands[2],"Wrong frontend upstream")
     try:
         plan("other")
@@ -171,7 +191,7 @@ def self_test():
         pass
     else:
         raise RuntimeError("Wrong run accepted")
-    print("PASS: Three candidate-only startup command plans and wrong-run rejection; no Docker operations")
+    print("PASS: Three candidate-only startup plans, static frontend IP and wrong-run rejection; no Docker operations")
 
 
 if __name__=="__main__":
