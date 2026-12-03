@@ -1,5 +1,5 @@
 {
-  "status": "BUILT_SMOKE_ARCHIVE_AND_OFFLINE_LOAD_VERIFIED_RESTORE_PENDING_NOT_APPROVED_FOR_DEPLOYMENT",
+  "status": "BUILT_SMOKE_ARCHIVE_OFFLINE_LOAD_AND_NATIVE_RESTORE_PASS_INDEPENDENT_AUDIT_PENDING_NOT_APPROVED_FOR_DEPLOYMENT",
   "scope": "CCPC initial operations; RMC deferred; preserve all companies",
   "source": {
     "frappe": {
@@ -132,5 +132,20 @@
       "media_both_sha256": "PASS",
       "guest_docker_root": "/var/lib/ccpc-recovery-docker"
     }
+  },
+  "isolated_native_restore": {
+    "status": "PASS (operator evidence); independent acceptance pending",
+    "guest_serial": "CCPC-PROD-REHEARSAL-20261202",
+    "site": "ccpc-restore-prod-20261202.localhost",
+    "database": "ccpc_restore_prod_20261202",
+    "restore_script_commit": "9975b4ea606805a4110d4041e912c4361e7cac3c",
+    "backup_components_verified": 4,
+    "native_restore_with_files": "PASS",
+    "original_encryption_key_preserved": "PASS",
+    "scheduler_disabled": "PASS",
+    "maintenance_mode": "PASS",
+    "migration_run": false,
+    "credential_decryption_verified": false,
+    "attachment_byte_comparison_verified": false
   }
 }
