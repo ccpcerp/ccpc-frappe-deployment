@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import subprocess
 
-MIGRATE_BLOB = "58099d6dd33570bda482ba95f868606692b7ca1d"
+MIGRATE_BLOB = "6b0441ce124b241b3f21fd816949427e9aa6b410"
 COMPANIES = {"Cagayan Corn Products Corporation":"CCPC","Ricor Mills Corporation":"RMC",
              "GSL Realty Corporation":"GSL","Woodland Farms Corporation":"WFC"}
 DELTAS = {"Account":20,"Department":4,"Supplier":4,"Customer":4}
@@ -26,7 +26,7 @@ def load():
     p=Path(__file__).resolve().with_name("ccpc_phase1_migrate.py")
     b=p.read_bytes()
     require(hashlib.sha1(f"blob {len(b)}\0".encode()+b).hexdigest()==MIGRATE_BLOB,"Migration helper mismatch")
-    ns={"__name__":"verified_migration"}
+    ns={"__name__":"verified_migration", "__file__": str(p)}
     exec(compile(b,str(p),"exec"),ns)
     return ns
 
@@ -145,7 +145,10 @@ if __name__=="__main__":
     a=p.parse_args()
     try:
         if a.mode=="self-test":
-            load()
+            mg=load()
+            cl=mg["load"]()
+            cl["load"]("ccpc_phase1_capture_backup.py")
+            cl["load"]("ccpc_phase1_config.py")
             ast.parse(PROBE)
             require(len(COMPANIES)==4 and sum(DELTAS.values())==32,"Scope mismatch")
             print("PASS: Accounting probe syntax and pinned audit scope; no Docker/DB operations")
@@ -154,5 +157,7 @@ if __name__=="__main__":
                 require(a.approval=="ACCEPT-SCOPED-ACCOUNTING-PERMISSIONS","Separate owner acceptance required")
             audit(a.mode=="accept")
     except Exception as exc:
+        if a.mode=="self-test":
+            raise
         print("STOP:",str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__,"; preserve state")
         raise SystemExit(1)
