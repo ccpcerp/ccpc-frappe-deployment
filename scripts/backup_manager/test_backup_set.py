@@ -1,0 +1,93 @@
+import hashlib
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from backup_set import FILES, verify, verify_pair, retention_plan
+
+TARGET = 'a' * 64
+
+
+class BackupTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.local = Path(self.tmp.name) / 'local'
+        self.nas = Path(self.tmp.name) / 'nas'
+        self.local.mkdir()
+        self.m = dict(schema=1, site='ccpcerp.local', target=TARGET, run_id='b'*32,
+                      captured_at='2026-12-03T18:00:00+00:00', files={}, **{'class': 'daily'})
+        for name in FILES:
+            raw = name.encode()
+            (self.local / name).write_bytes(raw)
+            self.m['files'][name] = dict(bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+        self.seal()
+        shutil.copytree(self.local, self.nas)
+
+    def seal(self):
+        raw = json.dumps(self.m).encode()
+        (self.local / 'manifest.json').write_bytes(raw)
+        (self.local / 'COMPLETE').write_text(hashlib.sha256(raw).hexdigest()+'\n')
+
+    def test_pair(self):
+        self.assertEqual(verify_pair(self.local, self.nas, TARGET)['run_id'], 'b'*32)
+
+    def test_same_path(self):
+        with self.assertRaises(ValueError):
+            verify_pair(self.local, self.local, TARGET)
+
+    def test_wrong_target(self):
+        with self.assertRaises(ValueError):
+            verify(self.local, 'c'*64)
+
+    def test_tamper(self):
+        (self.nas / 'database.sql.gz').write_bytes(b'altered')
+        with self.assertRaises(ValueError):
+            verify_pair(self.local, self.nas, TARGET)
+
+    def test_different_valid_manifest(self):
+        self.m['run_id'] = 'd'*32
+        self.seal()
+        with self.assertRaises(ValueError):
+            verify_pair(self.local, self.nas, TARGET)
+
+    def test_partial(self):
+        (self.local / 'COMPLETE').unlink()
+        with self.assertRaises(ValueError):
+            verify(self.local, TARGET)
+
+    def test_extra_file(self):
+        (self.local / 'extra').touch()
+        with self.assertRaises(ValueError):
+            verify(self.local, TARGET)
+
+    def test_symlink(self):
+        p = self.local / 'site-config.json'
+        p.unlink()
+        p.symlink_to(self.nas / p.name)
+        with self.assertRaises(OSError):
+            verify(self.local, TARGET)
+
+    def test_naive_date(self):
+        self.m['captured_at'] = '2026-12-04T02:00:00'
+        self.seal()
+        with self.assertRaises(ValueError):
+            verify(self.local, TARGET)
+
+    def test_retention_distinct_manila_days(self):
+        def r(i, when, kind='daily'):
+            return dict(run_id=str(i), captured_at=when, **{'class': kind})
+        rows = [r(1,'2026-12-02T18:00:00+00:00'), r(2,'2026-12-03T18:00:00+00:00'),
+                r(3,'2026-12-04T05:00:00+08:00'), r(4,'2026-11-01T00:00:00+08:00','pre-upgrade')]
+        plan = retention_plan(rows, 1)
+        self.assertEqual(plan['keep_periods'], ['2026-12-04'])
+        self.assertEqual(plan['older_run_ids_for_review'], ['1'])
+        self.assertFalse(plan['deletion_authorized'])
+        self.assertEqual(retention_plan(rows, 1, monthly=True)['older_run_ids_for_review'], [])
+        with self.assertRaises(ValueError):
+            retention_plan(rows + rows, 1)
+
+
+if __name__ == '__main__':
+    unittest.main()
