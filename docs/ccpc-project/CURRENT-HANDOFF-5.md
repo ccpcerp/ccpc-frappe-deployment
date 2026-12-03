@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-03 — Step 5C-7 corrected File classification PASS
+
+Operator SHOW WARNINGS returned MariaDB warning 1052: Column 'file_type' in GROUP BY is ambiguous. This was a query alias collision, not evidence of database corruption. Corrected alias recovery_file_category returned Folder 2 and Private attachment 1 without warnings. Classification confirmed. Next Step 5C-8 read-only guest-only audit of original media archive SHA256, public/private nested tar regular-file bytes against restored site paths (native strip-components=2), and the private File database reference against the verified archive member, without printing filenames or contents. Then candidate-runtime connectivity and encrypted credential decryption; migration requires separate approval. No live environment changes. Operator evidence only.
+
 ## 2026-12-03 — Step 5C-5 restored File classification recorded; byte audit pending
 
 Operator reported File classification in restored database ccpc_restore_prod_20261202: two Folder rows and one Private attachment row; no public/external/other rows returned. SQL reported one warning, not yet inspected. Classification is provisional until warning reviewed and attachment URL independently mapped to restored bytes. Reviewed pinned native restore script 9975b4ea606805a4110d4041e912c4361e7cac3c: root /var/lib/ccpc-recovery-frappe-restore-prod-20261202, site under sites/ccpc-restore-prod-20261202.localhost, staged public.tar/private.tar under input, native GNU tar strips first two path components. Next inspect SQL warning without disclosing sensitive values and compare original verified media attachment archive bytes to restored site files, including private File reference. No migration or live environment changes. Operator evidence only.
