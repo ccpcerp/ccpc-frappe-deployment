@@ -387,8 +387,25 @@
     "startup_blob": "7a1c616b81edfaa9876a3f9324369b8ef329032c",
     "proxy_blob": "ff9dbaaa526eb99e1510d034f0c5ead8eada23a1",
     "recovery_blob": "fd3190a40a0f7f5e8490bcf49c0221d8ed748de2",
-    "status": "CORRECTED_LOADER_CONTEXT_EXACT_READBACK_RETEST_PENDING",
+    "status": "CORRECTED_BUNDLE_ALL_TEN_HASHES_AND_SEVEN_SYNTHETIC_TESTS_PASS_OPERATOR_REPORTED",
     "previous_bundle": "edcddd9f0b37187dd5a0c4a702cbb67da561f60b",
-    "previous_test": "All ten hashes verified; startup synthetic PASS; proxy STOP NameError; recovery not reached. Missing __file__ in nested exec context corrected in seven scripts; retest pending."
+    "previous_test": "All ten hashes verified; startup synthetic PASS; proxy STOP NameError; recovery not reached. Missing __file__ in nested exec context corrected in seven scripts; retest pending.",
+    "corrected_test": {
+      "workspace": "/home/gani/.ccpc-phase1-corrected-test-L0vrVv1x",
+      "date": "2026-12-03",
+      "file_hashes": "10/10 PASS",
+      "retested_components": [
+        "hold_ingress",
+        "clone",
+        "migrate",
+        "acceptance",
+        "start_apps",
+        "proxy",
+        "recover_original"
+      ],
+      "result": "7/7 PASS",
+      "runtime": "NOT_TESTED",
+      "next": "PRODUCTION private root-owned staging and read-only preflight; no maintenance approval"
+    }
   }
 }
