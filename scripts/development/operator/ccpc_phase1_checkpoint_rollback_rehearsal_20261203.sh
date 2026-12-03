@@ -12,7 +12,7 @@ test "$(docker info --format '{{.Name}}')" = ccpc-recovery
 test "$(docker info --format '{{.DockerRootDir}}')" = /var/lib/ccpc-recovery-docker
 ROOT=/var/lib/ccpc-recovery-frappe-restore-prod-20261202
 CHECK="$ROOT/pre-migrate-20261203"
-WORK=/var/lib/ccpc-recovery-phase1-rollback-20261203
+WORK=/var/lib/ccpc-recovery-phase1-rollback-20261203-v2
 MEDIA=/mnt/ccpc-prod-rehearsal-media
 SITE=ccpc-restore-prod-20261202.localhost
 DB=ccpc_restore_prod_20261202
@@ -40,7 +40,7 @@ mkdir -m 700 "$WORK"
 # Never extract into the migrated recovery site or an existing target.
 python3 - "$CHECK/sites.tar.gz" "$WORK" "$SITE" "$DB" "$MEDIA/production-backup.tar" >"$WORK/site-restore.log" 2>&1 <<'PY'
 import hashlib,json,os,sys,tarfile
-from pathlib import Path,PurePosixPath
+from pathlib import Path
 archive,work,site,db,media=sys.argv[1:]
 work=Path(work)
 with tarfile.open(archive,"r:gz") as tf:
@@ -77,8 +77,11 @@ with tarfile.open(media) as tf:
         with tarfile.open(fileobj=tf.extractfile("20261202_134715-ccpcerp_local-"+suffix)) as files:
             for m in files:
                 if not m.isfile(): continue
-                rel=PurePosixPath(m.name).parts[2:]
-                assert rel[:2]==(kind,"files") and ".." not in rel
+                parts=m.name.split("/")
+                assert not m.name.startswith("/") and ".." not in parts
+                rel=parts[2:]
+                assert len(rel)>=3 and rel[:2]==[kind,"files"]
+                assert all(p not in ("",".","..") for p in rel
                 with (work/"sites"/site/Path(*rel)).open("rb") as f,files.extractfile(m) as g:
                     assert hashlib.file_digest(f,"sha256").digest()==hashlib.file_digest(g,"sha256").digest()
 assert c["db_name"]==c["db_user"]==db and c["db_host"]=="127.0.0.1"
