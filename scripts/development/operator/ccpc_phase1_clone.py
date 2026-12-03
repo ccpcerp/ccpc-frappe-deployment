@@ -42,7 +42,7 @@ def load(name):
     b = p.read_bytes()
     require(hashlib.sha1(f"blob {len(b)}\0".encode() + b).hexdigest() == HELPERS[name],
             "Helper identity mismatch")
-    ns = {"__name__": "verified_helper"}
+    ns = {"__name__": "verified_helper", "__file__": str(p)}
     exec(compile(b, str(p), "exec"), ns)
     return ns
 
