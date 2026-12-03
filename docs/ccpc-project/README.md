@@ -16,6 +16,7 @@ This directory preserves CCPC-specific ERPNext deployment and DEVELOPMENT engine
 - [Docker DEVELOPMENT / PRODUCTION architecture](DOCKER-DEV-PROD-ARCHITECTURE.md) — verified separation, volumes, ports, backup dependencies, and safe change boundaries.
 - [Roadmap](roadmap.md) — historical plans and current priority overrides; cancelled Codex automation is not active.
 - [Changelog](changelog.md) — milestone history.
+- **[Production release automation design](PRODUCTION-RELEASE-AUTOMATION-DESIGN.md)** — proposed repeatable release manager; fewer manual steps, immutable staging and separate admission, implementation pending.
 - **[Production operations runbook](PRODUCTION-OPERATIONS-RUNBOOK.md)** — current active-target operating reference, backup/retention design, outage and disaster recovery, pending implementation gates.
 - **[Production update runbook](PRODUCTION-UPDATE-RUNBOOK.md)** — reusable release preparation, staging, rehearsal, cutover and rollback gates; Phase 1 completed, future releases require fresh review.
 - [Phase 1 execution record](PHASE1-FINAL-EXECUTION-2026-12-03.md) — historical one-shot deployment procedure; do not rerun after admission.
