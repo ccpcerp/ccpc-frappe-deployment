@@ -12,7 +12,7 @@ from pathlib import Path
 import subprocess
 import time
 
-MIGRATE_BLOB = "58099d6dd33570bda482ba95f868606692b7ca1d"
+MIGRATE_BLOB = "6b0441ce124b241b3f21fd816949427e9aa6b410"
 ORDER = ("backend", "websocket", "frontend")
 PREFIX = "ccpc_phase1_20261203"
 NET = PREFIX + "_data"
@@ -32,7 +32,7 @@ def load():
     b = p.read_bytes()
     require(hashlib.sha1(f"blob {len(b)}\0".encode()+b).hexdigest()==MIGRATE_BLOB,
             "Migration helper identity mismatch")
-    ns={"__name__":"verified_migration"}
+    ns={"__name__":"verified_migration", "__file__": str(p)}
     exec(compile(b,str(p),"exec"),ns)
     return ns
 
@@ -174,7 +174,10 @@ for host,port in (("172.20.0.2",3306),("172.20.0.3",6379),("172.20.0.4",6379)):
 
 
 def self_test():
-    load()
+    mg=load()
+    cl=mg["load"]()
+    cl["load"]("ccpc_phase1_capture_backup.py")
+    cl["load"]("ccpc_phase1_config.py")
     commands=plan("run-1d8bed4df5d4e30f")
     require(len(commands)==3,"Wrong service count")
     for service,args in zip(ORDER,commands):
@@ -207,5 +210,7 @@ if __name__=="__main__":
             require(a.approval=="START-CANDIDATE-APPS-ONLY","Separate approval required")
             run()
     except Exception as exc:
+        if a.mode=="self-test":
+            raise
         print("STOP:",str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__,"; preserve state; no retry")
         raise SystemExit(1)
