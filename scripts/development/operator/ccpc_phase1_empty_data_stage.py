@@ -100,7 +100,14 @@ def preflight(p):
     fs = os.statvfs(docker("info", "--format", "{{.DockerRootDir}}"))
     require(fs.f_bavail * fs.f_frsize >= 20 * 1024**3, "Less than 20 GiB Docker storage")
     before = snapshot()
-    require(len(before) >= 18, "Existing container inventory changed")
+    expected_rehearsal = {"ccpc_a3_restore_drill_20261112-" + suffix for suffix in (
+        "frontend-completion1-1", "websocket-completion1-1", "backend-recovery1-1",
+        "redis-queue-1", "redis-cache-1", "db-1")}
+    expected_rehearsal.update(prefix + "-" + service + "-1"
+        for prefix in ("ccpc_full_acceptance_20261107", "ccpc_restore_rehearsal_20261107")
+        for service in ("redis-cache", "redis-queue", "db"))
+    require(expected_rehearsal <= {state[0].lstrip("/") for state in before.values()},
+            "Existing rehearsal container inventory changed")
     images = {"backend": OLD_IMAGE, "frontend": OLD_IMAGE, "websocket": OLD_IMAGE,
               "db": p["DB_IMAGE"], "redis-cache": p["REDIS_IMAGE"], "redis-queue": p["REDIS_IMAGE"]}
     old_mounts = {
@@ -137,6 +144,8 @@ def preflight(p):
 
 
 def create_empty(p):
+    # Verify the host and original inventory before creating even a private directory.
+    preflight(p)
     BASE.mkdir(mode=0o700, exist_ok=True)
     b = BASE.lstat()
     require(stat.S_ISDIR(b.st_mode) and b.st_uid == 0 and stat.S_IMODE(b.st_mode) == 0o700,
@@ -176,6 +185,8 @@ def create_empty(p):
             expected_volumes = {"db": {p["VOLUMES"][0]}, "redis-cache": set(),
                                 "redis-queue": {p["VOLUMES"][1]}}[s]
             require(c["Config"]["Labels"].get("ccpc.run") == run.name, "Candidate container label mismatch")
+            require(not c["State"]["Running"] and c["HostConfig"]["RestartPolicy"]["Name"] == "no",
+                    "Unexpected candidate lifecycle state")
             require(c["Image"] == (p["DB_IMAGE"] if s == "db" else p["REDIS_IMAGE"]), "Candidate image mismatch")
             require(set(c["NetworkSettings"]["Networks"]) == {p["NETWORK"]}, "Candidate network mismatch")
             require(not c["HostConfig"].get("PortBindings") and not c["HostConfig"]["Privileged"],
