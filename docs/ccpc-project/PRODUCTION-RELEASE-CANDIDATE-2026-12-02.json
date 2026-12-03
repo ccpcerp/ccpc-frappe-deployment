@@ -1,5 +1,5 @@
 {
-  "status": "ISOLATED_RESTORE_MIGRATION_AND_SCOPED_ACCEPTANCE_PASS_NOT_APPROVED_FOR_DEPLOYMENT",
+  "status": "PRODUCTION_CANDIDATE_STAGED_AND_ISOLATED_SMOKE_PASS_NOT_APPROVED_FOR_DEPLOYMENT",
   "scope": "CCPC initial operations; RMC deferred; preserve all companies",
   "source": {
     "frappe": {
@@ -162,7 +162,23 @@
     "scope": "Operator evidence; not full DB parity, named-user runtime authorization, full browser acceptance or live rollback proof. RMC onboarding deferred per existing CCPC-only approval."
   },
   "final_preparation": {
-    "status": "Owner approved Step 6 read-only inspection and preparation only; deployment not authorized",
-    "next": "Reverify actual production topology, image and mounts, backup freshness, queue and service state; exact candidate transfer and cutover/rollback plan to be separately authorized."
+    "status": "Step 6C-3 complete; exact candidate staged and verified; deployment not authorized",
+    "next": "Prepare and validate exact cutover/rollback procedure and fresh pre-cutover backup; separate approval before any live change."
+  },
+  "production_staging": {
+    "date": "2026-12-03",
+    "status": "PASS (operator evidence)",
+    "archive_path": "/home/ccpcadmin/.ccpc-candidate-20261203-avqMgoT1/candidate-image.tar.gz",
+    "archive_sha256": "67d1488126e878a996dcfb79cf237737c78fa8fa8750785ab3c8047a7ad8eebe",
+    "image_id": "sha256:734b2ab96ad594a270a5878bd1b5d4df63325bd5ef4c6066b834661dd925209c",
+    "platform": "linux/amd64",
+    "provenance_labels_pass": 5,
+    "source_sample_blobs_pass": 8,
+    "toolchain": "PASS",
+    "erpnext_overlay": "PASS",
+    "compiled_assets": "PASS",
+    "startup_prerequisites": "PASS",
+    "original_six_containers_unchanged": true,
+    "scope": "Network-none image-only smoke, no live database/volume access or actual service startup; deployment unauthorized."
   }
 }
