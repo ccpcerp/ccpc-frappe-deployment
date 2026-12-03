@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 import stat
 
-START_BLOB = "7338897a4658b78dda8364d14b4539837eb68311"
+START_BLOB = "7a1c616b81edfaa9876a3f9324369b8ef329032c"
 RUN = Path("/var/lib/ccpc-phase1-private/run-1d8bed4df5d4e30f")
 SERVICE = "ccpc-erpnext-upstream.service"
 SOCKET = "ccpc-erpnext-upstream.socket"
@@ -33,7 +33,7 @@ def load():
     b = p.read_bytes()
     require(hashlib.sha1(f"blob {len(b)}\0".encode()+b).hexdigest() == START_BLOB,
             "Startup helper mismatch")
-    ns = {"__name__":"verified_start"}
+    ns = {"__name__":"verified_start", "__file__": str(p)}
     exec(compile(b,str(p),"exec"),ns)
     mg = ns["load"]()
     cl = mg["load"]()
@@ -234,7 +234,10 @@ def self_test():
         except RuntimeError:
             continue
         raise RuntimeError("Unsafe proxy command accepted")
-    load()
+    _,cl,_=load()
+    cl["load"]("ccpc_phase1_config.py")
+    import ast
+    ast.parse(Path(__file__).read_text())
     print("PASS: Pinned helper chain, exact proxy override and 4 rejected command cases; no Docker/systemd operations")
 
 if __name__=="__main__":
@@ -262,6 +265,8 @@ if __name__=="__main__":
             finally:
                 os.close(fd)
     except Exception as exc:
+        if a.mode=="self-test":
+            raise
         print("STOP:",str(exc) if isinstance(exc,RuntimeError) else type(exc).__name__,
               "; preserve state; no blind retry")
         raise SystemExit(1)
