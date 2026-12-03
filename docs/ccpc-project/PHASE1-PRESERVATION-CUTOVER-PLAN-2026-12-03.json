@@ -383,10 +383,12 @@
     "status": "MANUAL_PROCEDURE_DRAFT_REBOOT_NOT_TESTED"
   },
   "scripts": {
-    "source_commit": "edcddd9f0b37187dd5a0c4a702cbb67da561f60b",
-    "startup_blob": "7338897a4658b78dda8364d14b4539837eb68311",
-    "proxy_blob": "657c6d72464aaf737026529e27ac848d2bc3a751",
-    "recovery_blob": "1132f5435029da4ae6a02f7057ac1ded12db8dd7",
-    "status": "DRAFT_EXACT_READBACK_SYNTHETIC_PENDING"
+    "source_commit": "de2be963340447c8c60a1e6fa2d3963bd0837377",
+    "startup_blob": "7a1c616b81edfaa9876a3f9324369b8ef329032c",
+    "proxy_blob": "ff9dbaaa526eb99e1510d034f0c5ead8eada23a1",
+    "recovery_blob": "fd3190a40a0f7f5e8490bcf49c0221d8ed748de2",
+    "status": "CORRECTED_LOADER_CONTEXT_EXACT_READBACK_RETEST_PENDING",
+    "previous_bundle": "edcddd9f0b37187dd5a0c4a702cbb67da561f60b",
+    "previous_test": "All ten hashes verified; startup synthetic PASS; proxy STOP NameError; recovery not reached. Missing __file__ in nested exec context corrected in seven scripts; retest pending."
   }
 }
