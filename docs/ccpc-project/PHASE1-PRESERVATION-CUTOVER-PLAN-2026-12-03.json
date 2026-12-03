@@ -208,7 +208,15 @@
           "encryption_key_present": true,
           "redis_overrides_present": false
         },
-        "status": "OPERATOR_REPORTED_FILE_SETTINGS_NOT_EFFECTIVE_RUNTIME"
+        "status": "OPERATOR_REPORTED_FILE_SETTINGS_NOT_EFFECTIVE_RUNTIME",
+        "override_inspection": {
+          "backend_FRAPPE_DB_or_REDIS_environment_keys": [],
+          "common_extra_config": false,
+          "site_extra_config": false,
+          "common_db_socket": false,
+          "site_db_socket": false,
+          "status": "PASS_OPERATOR_REPORTED_BACKEND_INSPECTION"
+        }
       }
     }
   },
