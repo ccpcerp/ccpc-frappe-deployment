@@ -1,5 +1,5 @@
 {
-  "status": "BUILT_SMOKE_ARCHIVE_OFFLINE_LOAD_AND_NATIVE_RESTORE_PASS_INDEPENDENT_AUDIT_PENDING_NOT_APPROVED_FOR_DEPLOYMENT",
+  "status": "ISOLATED_RESTORE_MIGRATION_AND_SCOPED_ACCEPTANCE_PASS_NOT_APPROVED_FOR_DEPLOYMENT",
   "scope": "CCPC initial operations; RMC deferred; preserve all companies",
   "source": {
     "frappe": {
@@ -103,11 +103,11 @@
     "compiled_asset_manifest": "PASS",
     "development_container_identity_and_start_time": "unchanged",
     "image_archive_verified": true,
-    "isolated_production_restore_verified": false,
-    "migration_verified": false
+    "isolated_production_restore_verified": true,
+    "migration_verified": true
   },
   "image_archive": {
-    "status": "PASS: archived OCI platform chain and exact offline loaded config digest/architecture/five provenance labels verified; guest database readiness, restoration and migration pending",
+    "status": "PASS: archived OCI platform chain and exact offline loaded config digest verified; isolated restore and migration acceptance PASS",
     "date": "2026-12-02",
     "format": "docker image save | gzip -1",
     "docker_server": "29.1.3",
@@ -120,7 +120,7 @@
     "linux_amd64_manifest": "sha256:300a05069f25a8ced16a338b6a6961287459098fb4f2917894b59541008e0b63",
     "additional_unknown_platform_manifest": "sha256:ec7684873d8b1e3229c66e4398e0df51a149f884a1749733e9396a56e6cea9c6",
     "legacy_manifest_config_digest": "sha256:be17f0ab26d5dd288a87e0a0d6eaf53d6a736e624195df8802f456f58e9705f3",
-    "note": "Docker 29.1.3 containerd image store reports OCI index digest, not configuration digest. Corrected audit hashes every archived sha256 blob and checks the index-to-linux/amd64 manifest/config/layer descriptor chain. Preserve archive; offline load and runtime parity pending. No rebuild or re-export.",
+    "note": "Docker containerd image store reports OCI index digest, classic store reports configuration digest. Verified archived blob chain and offline runtime identity. Preserve exact archive; no rebuild or re-export.",
     "layer_count": 15,
     "offline_load": {
       "status": "PASS (operator evidence)",
@@ -134,7 +134,7 @@
     }
   },
   "isolated_native_restore": {
-    "status": "PASS (operator evidence); independent acceptance pending",
+    "status": "PASS: scoped independent restoration and post-migration acceptance (operator evidence)",
     "guest_serial": "CCPC-PROD-REHEARSAL-20261202",
     "site": "ccpc-restore-prod-20261202.localhost",
     "database": "ccpc_restore_prod_20261202",
@@ -144,8 +144,25 @@
     "original_encryption_key_preserved": "PASS",
     "scheduler_disabled": "PASS",
     "maintenance_mode": "PASS",
-    "migration_run": false,
-    "credential_decryption_verified": false,
-    "attachment_byte_comparison_verified": false
+    "migration_run": true,
+    "credential_decryption_verified": true,
+    "attachment_byte_comparison_verified": true
+  },
+  "isolated_migration_acceptance": {
+    "date": "2026-12-03",
+    "handoff_commit": "1b9ae79cc61dab6727894426d832dbf55c48159c",
+    "native_migrate": "PASS",
+    "selected_original_masters_preserved": 1171,
+    "selected_master_missing": 0,
+    "selected_field_differences": 0,
+    "party_account_mappings": 24,
+    "protected_finance_doctypes": 9,
+    "patches_not_skipped": 8,
+    "post_migration_attachment_and_credential_recovery": "PASS",
+    "scope": "Operator evidence; not full DB parity, named-user runtime authorization, full browser acceptance or live rollback proof. RMC onboarding deferred per existing CCPC-only approval."
+  },
+  "final_preparation": {
+    "status": "Owner approved Step 6 read-only inspection and preparation only; deployment not authorized",
+    "next": "Reverify actual production topology, image and mounts, backup freshness, queue and service state; exact candidate transfer and cutover/rollback plan to be separately authorized."
   }
 }
