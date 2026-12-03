@@ -180,12 +180,36 @@
       "db_host": "phase1-db",
       "redis_cache": "redis://phase1-cache:6379",
       "redis_queue": "redis://phase1-queue:6379",
-      "redis_socketio": "VERIFY_PINNED_SOCKETIO_CONFIG_EXPECT_CANDIDATE_QUEUE",
+      "redis_socketio": "redis://phase1-queue:6379",
       "maintenance_mode": 1,
       "pause_scheduler": 1,
       "db_password": "NEW_SCOPED_SECRET_NOT_IN_GIT",
       "encryption_key": "PRESERVE_ORIGINAL_PRIVATELY",
-      "effective_config_audit": "Check site and common config, environment overrides and all connection targets; reject original DB/Redis endpoints"
+      "effective_config_audit": "Rewrite db_host and db_port in both candidate site/common config; redirect all Redis endpoints including redis_socketio in candidate common config; set maintenance_mode and pause_scheduler in both; verify Frappe effective config and environment overrides; reject original DB/Redis endpoints; preserve original encryption key privately, new scoped credential; confirm exact DB identity and db_user fallback behavior.",
+      "db_port": 3306,
+      "original_file_inspection": {
+        "common": {
+          "db_host": "db",
+          "db_port": 3306,
+          "redis_cache": "redis-cache:6379",
+          "redis_queue": "redis-queue:6379",
+          "redis_socketio": "redis-queue:6379",
+          "maintenance_mode": 0,
+          "pause_scheduler": 1
+        },
+        "site": {
+          "db_host": "db",
+          "db_port": 3306,
+          "maintenance_mode": 0,
+          "pause_scheduler": 1,
+          "db_name_present": true,
+          "db_user_present": false,
+          "db_password_present": true,
+          "encryption_key_present": true,
+          "redis_overrides_present": false
+        },
+        "status": "OPERATOR_REPORTED_FILE_SETTINGS_NOT_EFFECTIVE_RUNTIME"
+      }
     }
   },
   "gates": [
