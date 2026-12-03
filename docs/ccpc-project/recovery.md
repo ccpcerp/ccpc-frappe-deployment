@@ -1,5 +1,7 @@
 # CCPC ERP Recovery Guide
 
+**Current operating boundary — 2026-12-03, after public admission:** Phase 1 cutover is complete on operator-reported evidence; active production is the candidate at 172.22.0.7:8080, not the original environment. See [Production Operations Runbook](PRODUCTION-OPERATIONS-RUNBOOK.md) and [current handoff](CURRENT-HANDOFF-5.md). Historical pre-admission status, old target commands, legacy Compose deployment/rollback and backup schedules below are not current operating instructions. Never rerun clone, migration or admission helpers, or switch to the old database after admission without hold, reconciliation and separately approved recovery. Active-target daily backups, boot automation, worker/scheduler activation and permanent Department patch integration remain pending. No live operation authorized by this document.
+
 *Legacy backup/recovery procedures last verified: 2026-09-02. New-host design cross-reference added: 2026-10-23.*
 
 ## Dedicated new-host backup design — 2026-10-23
