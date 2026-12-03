@@ -113,8 +113,13 @@ def run():
         require(m and m[2] in cl["FILES"] and m[2] not in entries,"Invalid checkpoint manifest")
         entries[m[2]]=m[1]
     require(set(entries)==cl["FILES"],"Incomplete manifest")
+    native=(work/"native").lstat()
+    require(stat.S_ISDIR(native.st_mode) and native.st_uid==1000 and stat.S_IMODE(native.st_mode)==0o700,"Unexpected native backup directory")
     for n,h in entries.items():
-        private(work/n)
+        if n.startswith("native/"):
+            require(stat.S_ISREG((work/n).lstat().st_mode),"Invalid native backup artifact")
+        else:
+            private(work/n)
         require(c["digest"](work/n)==h,"Checkpoint checksum mismatch")
     with tarfile.open(work/"sites.tar","r:") as tf:
         members={str(Path(m.name)):m for m in tf.getmembers()}
