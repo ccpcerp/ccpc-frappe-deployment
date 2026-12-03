@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-03 — Step 6D-39 Stockroom Company list returns all four companies; scope HOLD
+
+Operator reports read-only Company REST list returns CCPC, RMC, WFC and GSL under reported Stockroom Personnel login. Company master list visibility alone does not establish cross-company transaction authorization; intended actual PRODUCTION grant not yet confirmed. Prior DEVELOPMENT sample CCPC-only does not establish production policy. Complete protected Expense Mapping Scope direct-list denial test next, then verify effective named-user roles and Company User Permission restrictions and actual operational scope against approved assignment without changing permissions or creating records. If exclusive CCPC assignment is intended, investigate wider Company visibility and applicability before admission. Keep public ingress held, restricted UAT only, no business writes. Operator evidence only.
+
 ## 2026-12-03 — Step 6D-38 Stockroom role identified
 
 Operator confirms current restricted browser account type is Stockroom Personnel, so prior Withdrawal Slip empty list is a reported positive access check for this role. Exact effective Company grants and negative direct Finance permission checks remain unverified. Next use same signed-in browser and read-only REST requests for Company list (name only) and protected CCPC Expense Mapping Scope list (name only); exact deployed DocType JSON has no direct permissions and prior candidate metadata audit passed. Compare returned company names with intended account assignment (prior DEVELOPMENT sampled CCPC-only, do not assume identical PRODUCTION grants); expect protected direct access denied, not empty successful list. Do not share full error traceback, credentials or private records. No saves or business writes. Remaining UAT and admission gates unchanged.
