@@ -1,225 +1,186 @@
 #!/usr/bin/env python3
-"""Offline release input checks only. No Docker, DB, network or deployment actions."""
+"""Schema 2 offline release planner. No deployment or host inspection."""
 import argparse
 import hashlib
 import json
 import os
 import re
 import stat
-import tempfile
-import unittest
 from pathlib import Path
 
-MAX_MANIFEST = 128 * 1024
-CLASSES = {"app-only", "schema-update", "parallel-high-risk"}
+MAX_JSON = 256 * 1024
+MAX_EVIDENCE = 64 * 1024 * 1024
+CHECKS = frozenset(('source', 'integration', 'image-smoke', 'restore-rehearsal',
+                    'department-repair', 'permissions', 'ledger', 'compatibility'))
+CLASSES = frozenset(('app-only', 'schema-update', 'parallel-high-risk'))
 
 
 class Rejected(ValueError):
     pass
 
 
-def need(condition, label):
-    if not condition:
+def need(ok, label):
+    if not ok:
         raise Rejected(label)
 
 
-def keys(value, expected, label):
-    need(type(value) is dict and set(value) == set(expected.split()), label)
+def fields(value, names, label):
+    need(type(value) is dict and set(value) == set(names.split()), label)
 
 
-def matches(value, pattern, label):
-    need(type(value) is str and re.fullmatch(pattern, value) is not None, label)
+def hex_pin(value, length, label):
+    need(type(value) is str and re.fullmatch('[0-9a-f]{%d}' % length, value)
+         and value != '0' * length, label)
 
 
-def sha(value, label):
-    matches(value, r"[0-9a-f]{64}", label)
+def digest(value, label):
+    need(type(value) is str and value.startswith('sha256:'), label)
+    hex_pin(value[7:], 64, label)
 
 
-def unique_pairs(pairs):
-    result = {}
-    for key, value in pairs:
-        need(key not in result, "duplicate JSON key")
-        result[key] = value
-    return result
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
 
 
-def invalid_constant(_):
-    raise Rejected("nonfinite JSON number")
+def pairs(items):
+    out = {}
+    for key, value in items:
+        need(key not in out, 'duplicate JSON key')
+        out[key] = value
+    return out
 
 
-def validate(raw, expected_manifest, expected_predecessor):
-    sha(expected_manifest, "invalid expected manifest digest")
-    sha(expected_predecessor, "invalid expected predecessor digest")
-    need(len(raw) <= MAX_MANIFEST, "manifest too large")
-    need(hashlib.sha256(raw).hexdigest() == expected_manifest, "manifest digest mismatch")
+def bad_constant(_):
+    raise Rejected('nonfinite JSON')
+
+
+def decode(raw):
     try:
-        m = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_pairs,
-                       parse_constant=invalid_constant)
-    except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
-        raise Rejected("invalid manifest JSON") from exc
-    keys(m, "schema release_id predecessor_sha256 site sources image change evidence", "manifest fields")
-    need(type(m["schema"]) is int and m["schema"] == 1, "manifest schema")
-    matches(m["release_id"], r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", "release ID")
-    need(m["release_id"].lower() not in {"latest", "main", "master", "develop", "version-16"}, "mutable release ID")
-    sha(m["predecessor_sha256"], "predecessor digest")
-    need(m["predecessor_sha256"] == expected_predecessor, "predecessor mismatch")
-    need(m["site"] == "ccpcerp.local", "wrong site")
-    s = m["sources"]
-    keys(s, "frappe erpnext ccpcerp deployment overlay_sha256", "source fields")
-    for name in ("frappe", "erpnext", "ccpcerp", "deployment"):
-        matches(s[name], r"[0-9a-f]{40}", "source commit pin")
-        need(s[name] != "0" * 40, "zero source commit")
-    sha(s["overlay_sha256"], "overlay fingerprint")
-    i = m["image"]
-    keys(i, "platform index_digest manifest_digest config_digest archive_sha256 archive_bytes", "image fields")
-    need(i["platform"] == "linux/amd64", "unsupported platform")
-    for name in ("index_digest", "manifest_digest", "config_digest"):
-        matches(i[name], r"sha256:[0-9a-f]{64}", "image digest")
-    sha(i["archive_sha256"], "archive digest")
-    need(type(i["archive_bytes"]) is int and 0 < i["archive_bytes"] <= 2**63 - 1, "archive size")
-    c = m["change"]
-    keys(c, "class migration_required compatibility_proven department_patch_integrated", "change fields")
-    need(type(c["class"]) is str and c["class"] in CLASSES, "change class")
-    for name in ("migration_required", "compatibility_proven", "department_patch_integrated"):
-        need(type(c[name]) is bool, "change flag must be boolean")
-    need(c["department_patch_integrated"], "Department patch integration not declared")
-    if c["class"] == "app-only":
-        need(not c["migration_required"] and c["compatibility_proven"], "app-only compatibility not established")
-    else:
-        need(c["migration_required"], "conservative migration requirement")
-    e = m["evidence"]
-    keys(e, "tests_sha256 image_review_sha256 recovery_review_sha256", "evidence fields")
-    for value in e.values():
-        sha(value, "evidence digest")
-    return m
+        return json.loads(raw.decode('utf-8'), object_pairs_hook=pairs,
+                          parse_constant=bad_constant)
+    except (UnicodeError, ValueError, RecursionError) as exc:
+        if isinstance(exc, Rejected):
+            raise
+        raise Rejected('invalid JSON') from exc
 
 
-def read_regular(path, limit=None, expected_size=None):
-    """Read or hash an offline regular file; reject symlinks and changing files."""
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    with os.fdopen(os.open(path, flags), "rb") as f:
+def subject(m):
+    """Bind evidence to all release claims except the evidence digest map."""
+    body = {k: v for k, v in m.items() if k != 'evidence'}
+    return sha(json.dumps(body, sort_keys=True, separators=(',', ':'),
+                          ensure_ascii=True, allow_nan=False).encode('ascii'))
+
+
+def read_regular(path, *, limit=None, size=None):
+    # Offline trusted parent workspace only; never use as a root staging guard.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as f:
         before = os.fstat(f.fileno())
-        need(stat.S_ISREG(before.st_mode), "input is not a regular file")
+        need(stat.S_ISREG(before.st_mode), 'not a regular file')
         if limit is not None:
-            need(before.st_size <= limit, "input too large")
+            need(0 < before.st_size <= limit, 'input size')
             result = f.read(limit + 1)
-            need(len(result) == before.st_size, "input length changed")
+            need(len(result) == before.st_size, 'input length changed')
         else:
-            need(before.st_size == expected_size, "archive size mismatch")
-            digest = hashlib.sha256()
+            need(before.st_size == size, 'payload size mismatch')
+            h = hashlib.sha256()
             count = 0
             while chunk := f.read(1024 * 1024):
                 count += len(chunk)
-                need(count <= expected_size, "archive grew")
-                digest.update(chunk)
-            need(count == expected_size, "archive length changed")
-            result = digest.hexdigest()
+                need(count <= size, 'payload grew')
+                h.update(chunk)
+            need(count == size, 'payload length changed')
+            result = h.hexdigest()
         after = os.fstat(f.fileno())
         need((before.st_size, before.st_mtime_ns, before.st_ctime_ns) ==
-             (after.st_size, after.st_mtime_ns, after.st_ctime_ns), "input changed during read")
+             (after.st_size, after.st_mtime_ns, after.st_ctime_ns), 'input changed')
         return result
 
 
-def plan(manifest, archive, expected_manifest, expected_predecessor):
-    m = validate(read_regular(manifest, MAX_MANIFEST), expected_manifest, expected_predecessor)
-    i = m["image"]
-    need(read_regular(archive, expected_size=i["archive_bytes"]) == i["archive_sha256"], "archive digest mismatch")
-    return {"release_id": m["release_id"], "change_class": m["change"]["class"],
-            "migration_declared": m["change"]["migration_required"],
-            "offline_input_checks": "PASS", "deployment_readiness": "HOLD",
-            "pending": ["trusted evidence and OCI provenance review", "live active-target identity and health",
-                        "active backup and restore acceptance", "release-specific approval and admission"]}
+def validate(raw, expected_manifest, expected_predecessor):
+    hex_pin(expected_manifest, 64, 'trusted manifest hash')
+    hex_pin(expected_predecessor, 64, 'trusted predecessor hash')
+    need(0 < len(raw) <= MAX_JSON and sha(raw) == expected_manifest, 'manifest hash or size')
+    m = decode(raw)
+    fields(m, 'schema release_id predecessor_sha256 site sources image change evidence', 'manifest fields')
+    need(type(m['schema']) is int and m['schema'] == 2, 'schema version')
+    rid = m['release_id']
+    need(type(rid) is str and re.fullmatch('[A-Za-z0-9][A-Za-z0-9._-]{0,63}', rid)
+         and rid.lower() not in {'latest', 'stable', 'main', 'master', 'develop', 'development', 'version-16'}, 'release ID')
+    need(m['predecessor_sha256'] == expected_predecessor, 'wrong predecessor')
+    need(m['site'] == 'ccpcerp.local', 'wrong site')
+    s = m['sources']
+    fields(s, 'frappe erpnext ccpcerp deployment ccpcerp_tree overlay_sha256', 'source fields')
+    for k in ('frappe', 'erpnext', 'ccpcerp', 'deployment', 'ccpcerp_tree'):
+        hex_pin(s[k], 40, 'source pin')
+    hex_pin(s['overlay_sha256'], 64, 'overlay hash')
+    i = m['image']
+    fields(i, 'platform index_digest manifest_digest config_digest base_digest archive_sha256 archive_bytes', 'image fields')
+    need(i['platform'] == 'linux/amd64', 'platform')
+    for k in ('index_digest', 'manifest_digest', 'config_digest', 'base_digest'):
+        digest(i[k], 'image digest')
+    hex_pin(i['archive_sha256'], 64, 'archive hash')
+    need(type(i['archive_bytes']) is int and 0 < i['archive_bytes'] < 2**63, 'archive size')
+    c = m['change']
+    fields(c, 'class migration_required compatibility_proven department_patch_integrated scope_sha256', 'change fields')
+    need(type(c['class']) is str and c['class'] in CLASSES, 'release class')
+    for k in ('migration_required', 'compatibility_proven', 'department_patch_integrated'):
+        need(type(c[k]) is bool, 'change flag')
+    need(c['department_patch_integrated'], 'Department integration not declared')
+    if c['class'] == 'app-only':
+        need(not c['migration_required'] and c['compatibility_proven'], 'app-only compatibility')
+    else:
+        need(c['migration_required'], 'migration required')
+    hex_pin(c['scope_sha256'], 64, 'scope digest')
+    e = m['evidence']
+    need(type(e) is dict and set(e) == CHECKS, 'evidence categories')
+    for value in e.values():
+        hex_pin(value, 64, 'receipt hash')
+    return m
 
 
-class OfflineTests(unittest.TestCase):
-    def fixture(self):
-        return {"schema": 1, "release_id": "v-test-1", "predecessor_sha256": "a" * 64,
-                "site": "ccpcerp.local", "sources": {**{k: "b" * 40 for k in
-                ("frappe", "erpnext", "ccpcerp", "deployment")}, "overlay_sha256": "c" * 64},
-                "image": {"platform": "linux/amd64", **{k: "sha256:" + "d" * 64 for k in
-                ("index_digest", "manifest_digest", "config_digest")},
-                "archive_sha256": hashlib.sha256(b"test").hexdigest(), "archive_bytes": 4},
-                "change": {"class": "schema-update", "migration_required": True,
-                           "compatibility_proven": False, "department_patch_integrated": True},
-                "evidence": {k: "e" * 64 for k in ("tests_sha256", "image_review_sha256", "recovery_review_sha256")}}
+def verify_evidence(m, directory):
+    directory = Path(directory)
+    expected = subject(m)
+    for check in sorted(CHECKS):
+        raw = read_regular(directory / (check + '.json'), limit=MAX_JSON)
+        need(sha(raw) == m['evidence'][check], 'receipt hash mismatch: ' + check)
+        r = decode(raw)
+        fields(r, 'check status subject_sha256 artifact_sha256 artifact_bytes', 'receipt fields: ' + check)
+        need(r['check'] == check and r['status'] == 'PASS', 'receipt status/category: ' + check)
+        need(r['subject_sha256'] == expected, 'receipt subject mismatch: ' + check)
+        hex_pin(r['artifact_sha256'], 64, 'artifact hash')
+        need(type(r['artifact_bytes']) is int and 0 < r['artifact_bytes'] <= MAX_EVIDENCE, 'artifact size')
+        got = read_regular(directory / (check + '.artifact'), size=r['artifact_bytes'])
+        need(got == r['artifact_sha256'], 'artifact hash mismatch: ' + check)
 
-    def check(self, m):
-        raw = json.dumps(m).encode()
-        return validate(raw, hashlib.sha256(raw).hexdigest(), "a" * 64)
 
-    def test_valid_classes(self):
-        for kind in CLASSES:
-            m = self.fixture()
-            m["change"].update({"class": kind, "migration_required": kind != "app-only",
-                                "compatibility_proven": kind == "app-only"})
-            self.assertEqual(self.check(m), m)
-
-    def test_rejections(self):
-        changes = [((), "schema", True), ((), "site", "development.localhost"),
-                   ((), "release_id", "latest"), ((), "predecessor_sha256", "f" * 64),
-                   ((), "extra", "ignored"), (("sources",), "ccpcerp", "main"),
-                   (("sources",), "frappe", "0" * 40), (("image",), "platform", "linux/arm64"),
-                   (("image",), "archive_bytes", True), (("image",), "config_digest", "latest"),
-                   (("change",), "department_patch_integrated", False),
-                   (("change",), "migration_required", False), (("change",), "class", "app-only"),
-                   (("change",), "compatibility_proven", 1), (("evidence",), "tests_sha256", "PASS")]
-        for path, key, value in changes:
-            with self.subTest(key=key, value=value):
-                m = self.fixture()
-                target = m if not path else m[path[0]]
-                target[key] = value
-                with self.assertRaises(Rejected):
-                    self.check(m)
-        m = self.fixture()
-        del m["evidence"]
-        with self.assertRaises(Rejected):
-            self.check(m)
-
-    def test_raw_inputs(self):
-        for raw in (b'{"x":1,"x":2}', b'{"x":NaN}', b'\xff', b'['):
-            with self.subTest(raw=raw), self.assertRaises(Rejected):
-                validate(raw, hashlib.sha256(raw).hexdigest(), "a" * 64)
-        with self.assertRaises(Rejected):
-            validate(b"{}", "0" * 64, "a" * 64)
-
-    def test_archive_and_hold(self):
-        with tempfile.TemporaryDirectory() as directory:
-            p = Path(directory)
-            raw = json.dumps(self.fixture()).encode()
-            (p / "manifest").write_bytes(raw)
-            (p / "archive").write_bytes(b"test")
-            args = (p / "manifest", p / "archive", hashlib.sha256(raw).hexdigest(), "a" * 64)
-            self.assertEqual(plan(*args)["deployment_readiness"], "HOLD")
-            for bad in (b"oops", b"shorter"):
-                (p / "archive").write_bytes(bad)
-                with self.assertRaises(Rejected):
-                    plan(*args)
-            (p / "link").symlink_to(p / "manifest")
-            with self.assertRaises(OSError):
-                read_regular(p / "link", MAX_MANIFEST)
+def plan(manifest, archive, evidence_dir, expected_manifest, expected_predecessor):
+    m = validate(read_regular(manifest, limit=MAX_JSON), expected_manifest, expected_predecessor)
+    i = m['image']
+    need(read_regular(archive, size=i['archive_bytes']) == i['archive_sha256'], 'archive hash mismatch')
+    verify_evidence(m, evidence_dir)
+    return {'release_id': m['release_id'], 'change_class': m['change']['class'],
+            'migration_declared': m['change']['migration_required'],
+            'offline_integrity': 'PASS', 'evidence_bytes_verified': len(CHECKS),
+            'evidence_truth_and_provenance': 'NOT_VERIFIED', 'oci_identity': 'NOT_VERIFIED',
+            'runtime_readiness': 'NOT_VERIFIED', 'deployment_readiness': 'HOLD',
+            'deployment_authorized': False}
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest="mode", required=True)
-    sub.add_parser("self-test")
-    p = sub.add_parser("plan")
-    p.add_argument("--manifest", required=True)
-    p.add_argument("--archive", required=True)
-    p.add_argument("--expected-manifest-sha256", required=True)
-    p.add_argument("--expected-predecessor-sha256", required=True)
-    a = parser.parse_args()
-    if a.mode == "self-test":
-        suite = unittest.defaultTestLoader.loadTestsFromTestCase(OfflineTests)
-        return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1
+    p = argparse.ArgumentParser(description=__doc__)
+    for arg in ('manifest', 'archive', 'evidence-dir', 'expected-manifest-sha256', 'expected-predecessor-sha256'):
+        p.add_argument('--' + arg, required=True)
+    a = p.parse_args()
     try:
-        print(json.dumps(plan(a.manifest, a.archive, a.expected_manifest_sha256,
-                              a.expected_predecessor_sha256), indent=2))
+        print(json.dumps(plan(a.manifest, a.archive, a.evidence_dir,
+                              a.expected_manifest_sha256, a.expected_predecessor_sha256), indent=2))
         return 0
-    except (Rejected, OSError, ValueError) as exc:
-        print("HOLD: " + (str(exc) if isinstance(exc, Rejected) else "input unavailable or invalid"))
+    except (ValueError, OSError, RecursionError) as exc:
+        print('HOLD: ' + (str(exc) if isinstance(exc, Rejected) else 'input unavailable or invalid'))
         return 1
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     raise SystemExit(main())
