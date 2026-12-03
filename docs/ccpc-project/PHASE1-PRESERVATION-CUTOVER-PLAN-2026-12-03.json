@@ -276,7 +276,7 @@
         "queue": "172.22.0.4"
       },
       "internal": true,
-      "negative_connectivity_verified": false
+      "negative_connectivity_verified": "PASS_OPERATOR_REPORTED_BIDIRECTIONAL_TCP_TO_SIX_DATA_ENDPOINTS_ONLY"
     }
   },
   "gates": [
@@ -351,5 +351,26 @@
     "No service name collision with original containers. Old names retained without rename if actual Docker endpoint behavior permits; validate all three original IPs before reopening.",
     "Original Redis port 6379 and cache appendonly no / queue appendonly yes confirmed by operator; candidate command pins these settings, remaining settings and runtime validation pending. Do not reuse original credentials or queue jobs.",
     "Empty candidate data services started with explicit approval; executable backup, restore, migrate and cutover scripts remain pending. No business data migration or application deployment authorized."
-  ]
+  ],
+  "backup_readiness": {
+    "status": "PASS_OPERATOR_REPORTED_POINT_IN_TIME",
+    "root_socket": true,
+    "event_scheduler": "OFF",
+    "enabled_events": 0,
+    "other_sessions": 0,
+    "queue_counts": {
+      "queued": 0,
+      "wip": 0,
+      "deferred": 0,
+      "scheduled": 0
+    },
+    "same_network_tcp": true,
+    "cross_network_tcp_blocked": true,
+    "capture_draft": {
+      "path": "scripts/development/operator/ccpc_phase1_capture_backup.py",
+      "commit": "99428ddc8430a66c9d7c90d78e3f336938edd87e",
+      "blob": "5d5cfe9f24a77776c8b57defbb398c3322c4384e",
+      "status": "DRAFT_EXACT_READBACK_NOT_YET_TESTED"
+    }
+  }
 }
