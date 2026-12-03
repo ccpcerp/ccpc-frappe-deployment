@@ -3,7 +3,8 @@
 set -Eeuo pipefail
 umask 077
 trap 'echo "STOP: line $LINENO; preserve checkpoint and private logs; do not retry" >&2' ERR
-test "$(id -u)" = 0 && test "${SUDO_USER:-}" = ccpc-restore
+test "$(id -u)" = 0
+test "${SUDO_USER:-}" = ccpc-restore
 test "$(cat /sys/class/dmi/id/product_serial)" = CCPC-PROD-REHEARSAL-20261202
 test "$(ls /sys/class/net)" = lo
 test "$(docker info --format '{{.DockerRootDir}}')" = /var/lib/ccpc-recovery-docker
