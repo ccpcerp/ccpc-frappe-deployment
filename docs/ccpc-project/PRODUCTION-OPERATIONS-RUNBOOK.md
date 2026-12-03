@@ -1,0 +1,122 @@
+# CCPC ERPNext — Production operations runbook
+
+**Revision:** 2026-12-03 (Asia/Manila). **Status:** documentation approved for preparation; operational automation proposed, not installed or tested on the active server. Phase 1 cutover completed on operator evidence. This is the current day-to-day operating reference, not a grant of root access, maintenance approval or executable disaster recovery script.
+
+## 1. Start here: active production and authority
+
+Read [GitHub-first workflow](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) and the latest [current handoff](CURRENT-HANDOFF-5.md) before acting. [Production update runbook](PRODUCTION-UPDATE-RUNBOOK.md) governs future releases; [Phase 1 execution record](PHASE1-FINAL-EXECUTION-2026-12-03.md) preserves the one-shot deployment history. Older operations/recovery guides are historical where they conflict with the current topology.
+
+| Component | Last recorded state, not a live probe |
+| --- | --- |
+| Physical PRODUCTION host | ccpcerp-prod; separate from DEVELOPMENT |
+| Active Frappe site | ccpcerp.local |
+| Active application | Frappe 16.33.1 / ERPNext 16.34.2 / CCPC release 8b05ebe6d71e57eea7e4c401b93dc9ab57e417e2 plus candidate-only Department repair |
+| Active frontend | 172.22.0.7:8080, candidate-only internal network |
+| Public routing | Caddy -> loopback socket 127.0.0.1:8080 -> candidate frontend; public page operator-confirmed |
+| Active six services | MariaDB, Redis cache, Redis queue, backend, websocket, frontend |
+| Original environment | Preserved, old frontend 172.20.0.7:8080; NOT current business write target |
+| Worker / scheduler | Workers absent; scheduler paused and disabled |
+| Boot policies | Last pre-admission observation: containers restart=no, Docker enabled, Caddy and proxy socket disabled; recheck current state |
+| Existing recovery point | Pre-cutover original local and independent NAS copies verified; not a current active-data backup |
+
+Private on-host evidence lives under /var/lib/ccpc-phase1-private/run-1d8bed4df5d4e30f. Recorded candidate data IDs are in candidate-ids.json; app IDs in startup-attempt/*.id. Proxy receipts include PUBLIC_ADMISSION_ATTEMPTED and PROXY_PING_PASS. Do not publish raw receipts, inspect output containing environment variables, site configuration, credentials or business records. Current identities must be revalidated, not guessed from names. The admission marker is irreversible evidence; never delete it. A durable root-owned active-target record independent of chat is required before automated boot/backup; implementation pending.
+
+## 2. Routine operation and boundaries
+
+- Authorized staff may perform approved business activities; background-dependent workflows are not yet accepted. Avoid unattended bulk imports, reposting, or job-dependent operations until reviewed.
+- Operator checks public HTTPS/login, expected active target, database and Redis health, actual websocket connection, disk/inode space, backup freshness and recent errors. Use read-only scoped checks; do not paste sensitive logs or config.
+- Escalate unexpected errors, stale backups, growing queue or disk pressure. Do not auto-delete data or restart unrelated services. Changes to permissions, services, backups/restores, retention, schedules, migrations or production deployment require appropriately scoped owner approval.
+- GitHub records sanitized evidence, versioned code and decisions; it is not business-data storage or a remote control plane. No paid API or Codex reporting. Local OS automation, once approved and tested, works independently of ChatGPT.
+
+## 3. Daily backup design — proposed, not active
+
+Use existing dedicated Synology share //192.168.50.132/ccpcerp-prod_backups, mountpoint /mnt/ccpcerp-prod_backups, root-private credentials at /etc/ccpc-prod-nas/credentials. Verify ACLs, capacity, mount source/type and credentials metadata without revealing contents. Do not reuse legacy erpnext_backups or original capture/publish scripts: those are tied to the old database, held ingress and one-shot receipts.
+
+Proposed layout (no new share required, subject to ACL/capacity review):
+
+```text
+ccpcerp-prod_backups/
+  ccpc-prod-phase1-20261203-1d8bed4df5d4e30f/  # protected historical checkpoint
+  daily/<unique-date-time-run-id>/
+  monthly/<year-month-and-source-run-id>/
+  pre-upgrade/<release-and-run-id>/
+```
+
+Keep a separate root-private local backup directory outside Frappe native temporary backup/rotation paths. Final locations, capacity and ownership to be verified. Record source site, exact app/image identity, active-target ID, database/file consistency method, timestamps/timezone, backup schema, encryption/key recovery reference and SHA-256 hashes. Include complete MariaDB database, public and private uploaded files, recoverable site config/key, and matching deployment/recovery metadata (network, volume mapping, image availability and repair version). Preserve secure off-host copies of secrets/key and required infrastructure configuration; never commit them. Backup archives contain sensitive data, including credentials; encrypted storage/transport and restricted access are required. Verify actual key availability and restore decryption, not just filenames. Preserve exact release images or prove reproducible reconstruction including the Department repair.
+
+### Consistency and publication procedure (implementation gate)
+
+1. Acquire exclusive backup/maintenance coordination lock; verify host, root-owned active-target decision, expected proxy/config/site/database/mount bindings and healthy active six services. No stale-original fallback. Refuse concurrent migration, restoration or uncoordinated writers during any quiesced capture.
+2. Select and test a supported consistency method on DEVELOPMENT/disposable recovery first. A transactional MariaDB dump alone does not guarantee attachment consistency; database and attachment capture must represent a recoverable checkpoint. Review engines, DDL exclusion and file-write coordination. If a short write hold is necessary, obtain separate maintenance approval and implement bounded drain/recovery; do not promise zero downtime. Do not silently activate an automatic disruptive maintenance window. No queue clearing or native backup cleanup of preserved sets.
+3. Create a unique private staging set; verify all four components, archive readability, expected DB/site identity, size plausibility, checksum manifest and recovery metadata. Never overwrite earlier sets. Mark local completion only after checks and durable publication.
+4. In a dedicated mount namespace temporarily mount exact CIFS share with restricted options; verify actual mount source/type and access before writing. Copy to unique partial directory; verify bytes, publish final directory and independently remount/read back read-only to validate hashes. Test actual NAS rename/durability semantics. No success if NAS copy/readback fails; keep local good set and partial evidence, unmount only own mount. Do not fall through into a local directory when NAS is absent.
+5. Publish sanitized success/failure, latest verified timestamp, local and NAS status separately. Treat checksum verification as integrity evidence, not a restore test. No retention cleanup until current local and NAS verification and any due monthly publication succeed.
+
+### Schedule and retention — recommendations pending approval
+
+Host systemd timer, daily 02:00 Asia/Manila, Persistent=true, one catch-up activation after missed timer events, only if active target is healthy and backup consistency gates pass. No dependency on ERPNext scheduler. Avoid overlap and repeated automatic attempts; bound runtime; alert on failure and use reviewed retry procedure. If a missed run occurs while server recovery is incomplete, skip safely and surface stale backup; do not assume persistent timer retries failures.
+
+| Class | Proposed retention |
+| --- | --- |
+| Local daily | latest 7 successful daily recovery points |
+| NAS daily | latest 30 successful daily recovery points |
+| NAS monthly | latest 12 successful monthly recovery points |
+| Pre-upgrade and original historical checkpoints | protected; explicit deletion approval only |
+
+Monthly copy may be first successful verified daily set in each calendar month; verify an independent copy before pruning. Use completed, manifest-verified, uniquely identified days/months, not arbitrary directory names, file age, or repeated same-day runs. Never delete older good backups simply because time passes. Failed/absent backup, power failure, mount failure, checksum mismatch, incomplete monthly copy, uncertain identity or low space = **no pruning**. Prune only enumerated eligible sets inside approved roots, never symlinks, partial/unknown/protected directories, NAS snapshots or unrelated shares. Dry-run and review deletion plan before enabling retention; keep floor of good sets. If space is insufficient, alert and obtain approval rather than deleting last known good copies. NAS snapshots/versioning and a separate offline or immutable copy are recommended subject to capability and access review; the same writable NAS share is not ransomware-proof. RPO goal daily (~24 hours under successful operation); actual RPO depends on latest valid recovery point, no guarantee. RTO not established.
+
+## 4. Power interruption and ordinary restart
+
+If host is off, confirm power/UPS/storage/network safety before boot. Do not restore data merely because containers stopped. Until automated boot is tested, recovery is manual with explicit approval. Never use pre-cutover quiet/StartedAt checks that assume ingress held, or rerun clone/migrate/open helpers.
+
+1. Verify actual host, local Docker daemon, root-private active-target record/receipts, exact candidate IDs, volumes, image, network and static endpoints. Hold ingress and any alternate writers; original and recovery environments must not be activated. If uncertain, stop and inspect. Check disk and database crash-recovery status; preserve logs.
+2. Start only stopped active MariaDB by verified ID, wait for native health/schema and event scheduler policy. Start active Redis cache then queue and verify health/persistence; never flush queue. Verify site DB/Redis configuration and attachment mounts without exposing secrets.
+3. Start stopped active backend, websocket, frontend in order; wait for readiness at each step, verify exact internal endpoints and no original/candidate cross-connectivity. Keep workers/scheduler held until separate acceptance.
+4. Verify effective proxy destination 172.22.0.7:8080 and Caddy configuration; test direct HTTP and authorized local login as applicable. After explicit recovery approval, reopen correct socket only, verify normal HTTPS, named login, report and websocket. No automatic stale original fallback. Failure = hold ingress, preserve data, diagnose.
+5. Review backup freshness and queued jobs, record outage/recovery evidence. After recovery, run approved backup catch-up only when all gates pass.
+
+Proposed automatic boot service: root-private active-target manifest, exact IDs and mounts, boot-time lock, dependency/health checks and bounded timeout, fail closed (no public proxy on failed checks), no old/recovery services or automatic migration/restore. Do not simply set restart=always on all containers. Use reviewed ordering and fail-closed proxy enablement; test in isolated recovery guest, including wrong target, failed DB, stale IP, power interruption and repeated boot, then separately approve installation and controlled live reboot. Do not auto-reboot to test during business use.
+
+## 5. Incident decision guide
+
+| Symptom | First response | Do not |
+| --- | --- | --- |
+| Website unavailable | Check host, Caddy/socket, active frontend/backend, DB and Redis; hold ingress if wrong target/unsafe | Blindly restart all Docker services |
+| NAS unavailable / stale backup | Keep good local and NAS sets; check mount, capacity and error; alert owner | Prune, overwrite, copy into unmounted directory |
+| DB fails / suspected corruption | Hold ingress/writers, preserve logs and volumes, assess disk and crash recovery | Reinitialize DB, run destructive repair or restore over live volumes |
+| Suspected compromised host | Isolate affected access under incident authority, preserve evidence and assess independent backups | Trust reachable writable backups blindly |
+| Power loss | Follow section 4 | Switch to old environment |
+| Bad release after public admission | Hold and reconcile actual/uncertain business writes, choose forward repair or approved restore | Revert image/database blindly |
+
+## 6. Complete server loss / disaster recovery
+
+Owner declares incident, records last known good time and recovery objective. Preserve failed disks/images and available transactions. Select newest verified, appropriate active-target backup (not pre-cutover original by default); confirm loss window and owner acceptance. Use isolated replacement/recovery environment with no production ingress, outgoing mail, integrations, workers or scheduler. Reconstruct matching host/Docker network, exact app versions/image and schema repair; secure config/key and DB credentials via approved custody. Restore into fresh volumes, not over production. Verify DB import, complete attachments, references, decryption, master counts, financial and stock ledger reconciliation, permissions, reports, websocket and login; test restoration with synthetic data or approved isolated copies and protect real data. Compare recoverable transactions to business evidence, reconcile missing/uncertain postings with Finance before admission. Migration only when needed and explicitly approved. Review DNS/proxy and ensure one writer target; owner signs off recovery and public admission. Verify public access and new backups; keep recovery evidence and incident log. Rehearse active-target recovery independently before claiming RTO/RPO achieved.
+
+## 7. Background processing and scheduler
+
+Currently disabled by design. Review exact active images, queue configuration/persistence, scheduled jobs, outgoing mail/integration side effects, pending reposting and accounting tasks. Audit without clearing or replaying. Test worker startup and queue behavior in DEVELOPMENT/isolated recovery; require idempotency, job permissions, duplicate financial operation prevention and bounded concurrency. Plan separate approval for worker activation with monitoring/stop procedure, then separately scheduler activation after review of overdue and enabled jobs and external effects. Do not activate scheduler merely to obtain backups; host timer is independent. Record successful actual worker/scheduled job evidence; no claims of full service readiness before it.
+
+## 8. Security, monitoring and change records
+
+Use existing authorized named accounts, least privilege and private SSH, keep secrets out of logs/Git. Restrict NAS writer to approved backup roots; review snapshot/immutable protection and recovery credentials. Monitor backup age/result, disk/inodes, DB/Redis readiness, public HTTPS, websocket, queue/job errors once enabled; choose alert destination and thresholds with owner, test missed-run alert without business writes. No external service or recurring AI cost assumed. Review access and updates regularly; apply patches through GitHub-first workflow and separate release approval.
+
+For each incident/operation record timestamp, environment, active release/target, approved scope, sanitized actions/results, last known verified backup, failures and unresolved risks, recovery decision and GitHub commit. Do not copy raw data or secrets into GitHub. Record actual restore duration and loss window after drills.
+
+## 9. Implementation checklist and next office visit
+
+| Gate | Status |
+| --- | --- |
+| Phase 1 public page load and prior UAT | Operator-confirmed |
+| Original pre-cutover backup/NAS and isolated restoration | Verified previous checkpoint; not active-target backup |
+| Active target identity, backup directory, existing schedules, NAS mount/capacity | Pending read-only inspection |
+| Active-target consistent backup script and isolated tests | Pending |
+| First active local + independent NAS backup and isolated restore | Pending separate approval |
+| Host timer, retention dry-run and failure alerts | Pending design/test/activation approval |
+| Active-target boot record, controlled boot helper and offline rehearsal | Pending |
+| Live recovery/boot test | Pending separate maintenance approval |
+| Workers, scheduler | Held; pending separate readiness and approval |
+| Permanent Department migration patch integration | Pending GitHub-first DEVELOPMENT |
+
+Next action on return to office: run Step 7A-01 read-only inspection of active backend/site backups, root and operator schedules/timers, NAS mount and capacity; expand to exact active DB binding and system-wide schedule inspection as needed. Review sanitized results before writing backup scripts or installing any timer. No repeat cutover. No server action taken while owner is away.
+
+**Document boundary:** this runbook records verified historical milestones and proposed operational policy, not independently verified current host health or approved destructive retention. Review and update after each tested milestone.
