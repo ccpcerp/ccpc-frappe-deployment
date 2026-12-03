@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-03 — Step 6D-39 protected Finance direct-list denial PASS; company scope pending
+
+Operator reports Stockroom browser request to CCPC Expense Mapping Scope REST returned Not Permitted, HTTP 403. Expected denial for this one protected DocType; not proof of every Finance authorization or mediated workflow. Positive Withdrawal Slip list and Company list returning four companies previously recorded. Next confirm intended company assignment of this actual production Stockroom account, then inspect effective roles and User Permission records read-only against that decision; no new grants, permission changes or business writes. Public ingress held; remaining named-user and browser UAT still required before staging. Operator evidence only.
+
 ## 2026-12-03 — Step 6D-39 Stockroom Company list returns all four companies; scope HOLD
 
 Operator reports read-only Company REST list returns CCPC, RMC, WFC and GSL under reported Stockroom Personnel login. Company master list visibility alone does not establish cross-company transaction authorization; intended actual PRODUCTION grant not yet confirmed. Prior DEVELOPMENT sample CCPC-only does not establish production policy. Complete protected Expense Mapping Scope direct-list denial test next, then verify effective named-user roles and Company User Permission restrictions and actual operational scope against approved assignment without changing permissions or creating records. If exclusive CCPC assignment is intended, investigate wider Company visibility and applicability before admission. Keep public ingress held, restricted UAT only, no business writes. Operator evidence only.
