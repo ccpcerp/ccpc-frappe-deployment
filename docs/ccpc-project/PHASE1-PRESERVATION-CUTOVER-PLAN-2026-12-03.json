@@ -66,11 +66,14 @@
           "--port",
           "6379",
           "--appendonly",
-          "no"
+          "no",
+          "--save",
+          ""
         ],
         "restart": "no",
         "published_ports": [],
-        "command_status": "PORT_AND_APPENDONLY_MATCH_OPERATOR_VERIFIED_ORIGINAL; OTHER_SETTINGS_AND_IMAGE_ENTRYPOINT_PENDING"
+        "command_status": "PROPOSED_EPHEMERAL_CACHE_POLICY_PENDING_REVIEW_OF_ORIGINAL_RDB_AND_RESOURCE_SETTINGS",
+        "tmpfs": "/data:rw,nosuid,nodev"
       },
       {
         "name": "ccpc_phase1_20261203-redis-queue",
@@ -216,8 +219,21 @@
           "common_db_socket": false,
           "site_db_socket": false,
           "status": "PASS_OPERATOR_REPORTED_BACKEND_INSPECTION"
+        },
+        "compatibility": {
+          "status": "PASS_OPERATOR_REPORTED",
+          "exact_redis_urls": true,
+          "db_identifier_format": true,
+          "default_db_user": true
         }
       }
+    },
+    "data_command_planner": {
+      "path": "scripts/development/operator/ccpc_phase1_data_plan.py",
+      "commit": "beb0a0f8a63c32eeb1be29ed6dd65fd830d0ecc9",
+      "blob": "d0251f7065d355a6865a5bf2a802bdca3a570f9a",
+      "status": "PURE_LOCAL_SELF_TEST_PASS_NOT_DOCKER_EXECUTION",
+      "design_notes": "Fresh candidate volumes with volume-nocopy, internal bridge, no published ports, root password file and localhost-only root account, event scheduler OFF, cache tmpfs with no RDB or AOF persistence, queue AOF enabled. Cache tmpfs/RDB disable is a proposed policy refinement pending original cache policy and runtime verification. Must verify secret path ownership and modes, exact images/entrypoint, network and fresh resource absence before any authorized execution."
     }
   },
   "gates": [
