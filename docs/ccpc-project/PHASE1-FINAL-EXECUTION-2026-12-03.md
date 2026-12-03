@@ -4,24 +4,24 @@
 
 ## 1. Exact immutable bundle
 
-Source commit [edcddd9](https://github.com/ccpcerp/ccpc-frappe-deployment/commit/edcddd9f0b37187dd5a0c4a702cbb67da561f60b), all files under scripts/development/operator. Exact readbacks verified. Existing seven helper files previously passed synthetic checks; updated startup, new proxy and recovery need tests.
+Source commit [de2be96](https://github.com/ccpcerp/ccpc-frappe-deployment/commit/de2be963340447c8c60a1e6fa2d3963bd0837377), all files under scripts/development/operator. Exact readbacks verified. Original ten-file bundle verified on DEVELOPMENT; revised startup synthetic PASS, proxy STOP NameError, recovery not reached. Corrected seven loader-bearing scripts to supply verified __file__ to exec namespaces; cascading blob pins updated. Three unchanged files retain prior evidence. All seven corrected scripts require fresh self-tests before PRODUCTION staging. Earlier source bundle edcddd9 is superseded.
 
 ```text
 5d5cfe9f24a77776c8b57defbb398c3322c4384e ccpc_phase1_capture_backup.py
-c1b8bc3f85c7e0bc110d3ee44b3051ff89f5395e ccpc_phase1_hold_ingress.py
+74085dd65ff1d99d2f2ccff13b513d840fdbecca ccpc_phase1_hold_ingress.py
 2b1a519eaa8f97fa9fac8f164642b315b53b61c6 ccpc_phase1_publish_backup.sh
 e0682141c73e9222e4f93c4535642815a9105a59 ccpc_phase1_config.py
-0001a6b6038f32563745573b2fb19d4ad3dd7aaa ccpc_phase1_clone.py
-58099d6dd33570bda482ba95f868606692b7ca1d ccpc_phase1_migrate.py
-8eabe37010d7853979f159b5961744632da189f7 ccpc_phase1_acceptance.py
-7338897a4658b78dda8364d14b4539837eb68311 ccpc_phase1_start_apps.py
-657c6d72464aaf737026529e27ac848d2bc3a751 ccpc_phase1_proxy.py
-1132f5435029da4ae6a02f7057ac1ded12db8dd7 ccpc_phase1_recover_original.py
+77197b52c92e9daea4083742457c390a823b5c8c ccpc_phase1_clone.py
+6b0441ce124b241b3f21fd816949427e9aa6b410 ccpc_phase1_migrate.py
+3c76644f045956c2656908d036c6b1663966a9c6 ccpc_phase1_acceptance.py
+7a1c616b81edfaa9876a3f9324369b8ef329032c ccpc_phase1_start_apps.py
+ff9dbaaa526eb99e1510d034f0c5ead8eada23a1 ccpc_phase1_proxy.py
+fd3190a40a0f7f5e8490bcf49c0221d8ed748de2 ccpc_phase1_recover_original.py
 ```
 
 Consolidated staging: use a fresh mode-0700 operator directory (not the app checkout); download each file directly from the pinned commit, check its Git blob against this manifest, then stage the complete verified bundle into a fresh root-owned mode-0700 directory, files mode 0600, verify all ten blob hashes again from root-owned copies. Never run root scripts from a user-writable location. No embedded credentials, no piped remote shell, no overwrite. The final staging command will be issued after synthetic PASS. The pre-existing private run at /var/lib/ccpc-phase1-private/run-1d8bed4df5d4e30f must not be recreated or copied.
 
-DEVELOPMENT only: run startup, proxy and recovery Python self-tests with python3 -I -B in the existing private test workspace after exact hash verification. No Docker, database or systemd operations. All earlier unchanged helpers retain their test results.
+DEVELOPMENT only: stage the corrected ten-file bundle in a new private directory, verify all hashes, then run hold_ingress, clone, migrate, acceptance, start_apps, proxy and recover_original Python self-tests with python3 -I -B. Nested loader tests now explicitly traverse the complete chain. Synthetic failures in the revised higher-level scripts show a traceback; live failures retain sanitized diagnostics. No Docker, database or systemd operations. Three unchanged helpers retain prior synthetic evidence.
 
 ## 2. Execution sequence (not blanket approval)
 
