@@ -106,7 +106,7 @@ def ping(host,port):
     finally:
         conn.close()
 
-def candidate(ns,cl,c):
+def candidate(ns,cl,c,maintenance=0):
     c["check_quiet"]()
     trusted_dir(RUN)
     require((RUN/"startup-attempt"/"APPS_STARTED_PASS").is_file() and
@@ -132,22 +132,41 @@ def candidate(ns,cl,c):
     require(net["Internal"] and set(net["Containers"])==set(ids.values())|set(data.values()),
             "Candidate network membership changed")
     # Check effective configuration without printing credentials.
-    probe="""import frappe
+    probe="""import frappe,sys
 frappe.init(site='ccpcerp.local',sites_path='/home/frappe/frappe-bench/sites')
 try:
  c=frappe.conf
  assert c.db_host=='phase1-db' and c.db_port==3306
  assert c.redis_cache=='redis://phase1-cache:6379'
  assert c.redis_queue==c.redis_socketio=='redis://phase1-queue:6379'
- assert c.maintenance_mode==0 and c.pause_scheduler==1 and c.disable_scheduler==1
+ assert c.maintenance_mode==int(sys.argv[1]) and c.pause_scheduler==1 and c.disable_scheduler==1
 finally:
  frappe.destroy()
 """
-    c["docker"]("exec",ids["backend"],ns["BENCH"]+"/env/bin/python","-c",probe)
-    ping(ns["FRONTEND_IP"],8080)
+    c["docker"]("exec",ids["backend"],ns["BENCH"]+"/env/bin/python","-c",probe,str(maintenance))
+    if maintenance==0:
+        ping(ns["FRONTEND_IP"],8080)
+    return ids
+
+def local_uat(ns,cl,c):
+    # Owner must confirm no public/direct route or external writer, only a
+    # controlled operator tunnel, named-user read-only UAT and no integrations.
+    ids=candidate(ns,cl,c,maintenance=1)
+    proxy_state(c,OLD,False)
+    attempt=RUN/"local-uat-attempt"
+    attempt.mkdir(mode=0o700)
+    syncdir(RUN)
+    save(attempt/"LOCAL_ACCESS_ATTEMPTED",b"Operator confirmed restricted local access; no business writes permitted.\n")
+    c["docker"]("exec","--user","1000:1000","--workdir",ns["BENCH"],ids["backend"],
+                "bench","--site","ccpcerp.local","set-maintenance-mode","off")
+    candidate(ns,cl,c)
+    save(attempt/"LOCAL_HTTP_PASS",b"Direct candidate HTTP ping and effective scheduler/maintenance flags checked.\n")
+    print("PASS: Candidate local HTTP; public socket remains closed")
+    print("HOLD: Complete named-user, assets, WebSocket and read-only report UAT before staging proxy")
 
 def stage(ns,cl,c):
     candidate(ns,cl,c)
+    require((RUN/"local-uat-attempt"/"LOCAL_HTTP_PASS").is_file(),"Local HTTP receipt missing")
     exe=proxy_state(c,OLD,False)
     require(not DROP.exists() and not DROP.is_symlink(),"Override already exists")
     ATTEMPT.mkdir(mode=0o700)
@@ -221,14 +240,14 @@ def self_test():
 if __name__=="__main__":
     os.umask(0o077)
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("mode",choices=("self-test","stage","open","restore-held"))
+    p.add_argument("mode",choices=("self-test","local-uat","stage","open","restore-held"))
     p.add_argument("--approval")
     a=p.parse_args()
     try:
         if a.mode=="self-test":
             self_test()
         else:
-            tokens={"stage":"ACCEPT-LOCAL-UAT-STAGE-PROXY","open":"ADMIT-PUBLIC-BUSINESS-WRITES",
+            tokens={"local-uat":"ENABLE-RESTRICTED-LOCAL-UAT-NO-BUSINESS-WRITES","stage":"ACCEPT-LOCAL-UAT-STAGE-PROXY","open":"ADMIT-PUBLIC-BUSINESS-WRITES",
                     "restore-held":"CONFIRM-NO-WRITES-RESTORE-PROXY-HELD"}
             require(a.approval==tokens[a.mode],"Separate owner live approval required")
             ns,cl,c=load()
@@ -236,7 +255,8 @@ if __name__=="__main__":
             fd=os.open(RUN/"maintenance.lock",os.O_RDWR|os.O_NOFOLLOW)
             try:
                 fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-                if a.mode=="stage": stage(ns,cl,c)
+                if a.mode=="local-uat": local_uat(ns,cl,c)
+                elif a.mode=="stage": stage(ns,cl,c)
                 elif a.mode=="open": open_public(ns,cl,c)
                 else: restore_held(c)
             finally:
