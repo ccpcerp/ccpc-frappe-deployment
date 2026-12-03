@@ -81,7 +81,7 @@ with tarfile.open(media) as tf:
                 assert not m.name.startswith("/") and ".." not in parts
                 rel=parts[2:]
                 assert len(rel)>=3 and rel[:2]==[kind,"files"]
-                assert all(p not in ("",".","..") for p in rel
+                assert all(p not in ("",".","..") for p in rel)
                 with (work/"sites"/site/Path(*rel)).open("rb") as f,files.extractfile(m) as g:
                     assert hashlib.file_digest(f,"sha256").digest()==hashlib.file_digest(g,"sha256").digest()
 assert c["db_name"]==c["db_user"]==db and c["db_host"]=="127.0.0.1"
