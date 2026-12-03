@@ -10,11 +10,12 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
-import secrets
 import socket
 import stat
 import subprocess
 import tarfile
+import tempfile
+import io
 
 RUN = Path("/var/lib/ccpc-phase1-private/run-1d8bed4df5d4e30f")
 OLD = "ccpc_prod_erpnext-"
@@ -75,7 +76,17 @@ def check_quiet():
         if app:
             require(image == IMAGE and {m["Name"] for m in c["Mounts"] if m["Type"] == "volume"}
                     == {"ccpc_prod_erpnext_sites", "ccpc_prod_erpnext_logs"}, "Original app mounts changed")
-    require(inspect(OLD + "db-1")["Image"] == DB_IMAGE, "Wrong original database image")
+    for cid in docker("ps", "-q", "--no-trunc").splitlines():
+        running = inspect(cid)
+        require(not any(m.get("Name") in {"ccpc_prod_erpnext_sites", "ccpc_prod_erpnext_logs"}
+                        for m in running["Mounts"]), "Running container still mounts original site/log volume")
+    network = json.loads(docker("network", "inspect", NET))[0]
+    require({x["Name"] for x in network["Containers"].values()}
+            == {OLD + s + "-1" for s in ("db", "redis-cache", "redis-queue")},
+            "Unexpected original network membership")
+    dbc = inspect(OLD + "db-1")
+    require(dbc["Image"] == DB_IMAGE and {m["Name"] for m in dbc["Mounts"] if m["Type"] == "volume"}
+            == {"ccpc_prod_erpnext_db-data"}, "Wrong original database image or volume")
     require(sql("SELECT @@event_scheduler; SELECT COUNT(*) FROM information_schema.EVENTS WHERE STATUS='ENABLED'; SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID<>CONNECTION_ID() AND COMMAND<>'Daemon';").splitlines()
             == ["OFF", "0", "0"], "Database writers/events not quiet")
     for pattern in ("rq:queue:*", "rq:wip:*", "rq:deferred:*", "rq:scheduled:*"):
@@ -156,6 +167,10 @@ def run():
         require(config.get("db_host") == "db" and config.get("db_port") == 3306
                 and config.get("pause_scheduler") == 1 and config.get("maintenance_mode") == 0
                 and not config.get("extra_config") and not config.get("db_socket"), "Source config changed")
+    for k, host in (("redis_cache", "redis-cache"), ("redis_queue", "redis-queue"), ("redis_socketio", "redis-queue")):
+        require(c.get(k) == "redis://" + host + ":6379" and not s.get(k), "Source Redis config changed")
+    require(not s.get("db_user") and not any(c.get(k) for k in ("db_name", "db_user", "db_password", "encryption_key")),
+            "Unexpected source credential layout")
     db = s.get("db_name")
     require(isinstance(db, str) and re.fullmatch(r"[A-Za-z0-9_]{1,64}", db)
             and s.get("encryption_key") and s.get("db_password"), "Invalid source identity/key")
@@ -178,6 +193,20 @@ def run():
             path.mkdir(mode=0o700)
         os.chown(path, 1000, 1000)
         path.chmod(0o700)
+    # Verify the old image's exact reviewed Frappe source and absence of connection environment overrides.
+    source_check = r"""
+import hashlib, os
+from pathlib import Path
+assert not any(k.startswith(("FRAPPE_DB_", "FRAPPE_REDIS_")) for k in os.environ)
+for path, sha in (
+    ("commands/site.py", "4b648dbae8afc3757419120c76455a9c4fee7e5d"),
+    ("utils/backups.py", "5967c74ee69c403d8a1373dec5c66760df10faee"),
+):
+    b = (Path("/home/frappe/frappe-bench/apps/frappe/frappe") / path).read_bytes()
+    assert hashlib.sha1(f"blob {len(b)}\0".encode() + b).hexdigest() == sha
+"""
+    docker("run", "--rm", "--pull=never", "--network", "none", "--user", "1000:1000",
+           "--entrypoint", "python3", IMAGE, "-c", source_check)
     args = (*D, "run", "--rm", "--pull=never", "--network", NET, "--user", "1000:1000",
             "--workdir", BENCH, "--mount", f"type=bind,src={copy},dst={BENCH}/sites",
             "--mount", f"type=bind,src={logs},dst={BENCH}/logs",
@@ -212,14 +241,40 @@ def run():
     print("HOLD: Independent NAS receipt and clone authorization pending; ingress remains held")
 
 
+def self_test():
+    with tempfile.TemporaryDirectory() as d:
+        for bad in (None, "../escape", "assets/evil", "/absolute"):
+            archive = Path(d) / "synthetic.tar"
+            with tarfile.open(archive, "w") as tf:
+                for name in ("common_site_config.json", SITE + "/site_config.json"):
+                    t = tarfile.TarInfo(name)
+                    t.size = 2
+                    tf.addfile(t, io.BytesIO(b"{}"))
+                link = tarfile.TarInfo("assets")
+                link.type = tarfile.SYMTYPE
+                link.linkname = BENCH + "/assets"
+                tf.addfile(link)
+                if bad:
+                    tf.addfile(tarfile.TarInfo(bad))
+            try:
+                archive_members(archive)
+            except RuntimeError:
+                require(bad is not None, "Rejected valid archive")
+            else:
+                require(bad is None, "Accepted unsafe archive")
+    print("PASS: Synthetic archive layout and three unsafe member cases; no Docker or DB operations")
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("preflight", "capture"))
+    parser.add_argument("mode", choices=("self-test", "preflight", "capture"))
     parser.add_argument("--approval")
     args = parser.parse_args()
     try:
-        if args.mode == "preflight":
+        if args.mode == "self-test":
+            self_test()
+        elif args.mode == "preflight":
             check_quiet()
             print("PASS: Quiet maintenance state; no checkpoint created")
         else:
