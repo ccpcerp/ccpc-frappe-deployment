@@ -24,7 +24,7 @@
     "network": {
       "name": "ccpc_phase1_20261203_data",
       "internal": true,
-      "ipam": "UNSELECTED_VERIFY_NONOVERLAP"
+      "ipam": "172.22.0.0/16"
     },
     "volumes": [
       "ccpc_phase1_20261203_sites",
@@ -232,7 +232,7 @@
       "path": "scripts/development/operator/ccpc_phase1_data_plan.py",
       "commit": "beb0a0f8a63c32eeb1be29ed6dd65fd830d0ecc9",
       "blob": "d0251f7065d355a6865a5bf2a802bdca3a570f9a",
-      "status": "PURE_LOCAL_SELF_TEST_PASS_NOT_DOCKER_EXECUTION",
+      "status": "EMPTY_DATA_STARTUP_EXECUTED_PASS_OPERATOR_REPORTED",
       "design_notes": "Fresh candidate volumes with volume-nocopy, internal bridge, no published ports, root password file and localhost-only root account, event scheduler OFF, cache tmpfs with no RDB or AOF persistence, queue AOF enabled. Cache tmpfs/RDB disable is a proposed policy refinement pending original cache policy and runtime verification. Must verify secret path ownership and modes, exact images/entrypoint, network and fresh resource absence before any authorized execution. Original cache RDB disabled, maxmemory 0, noeviction now confirmed; tmpfs still a proposed candidate-only mount. Empty service startup can be moved before maintenance under separate explicit authorization; no original volume mount, backup or business data import. Revalidate identities and empty target before subsequent restore."
     },
     "data_image_inspection": {
@@ -262,6 +262,21 @@
         "maxmemory": 0,
         "maxmemory_policy": "noeviction"
       }
+    },
+    "empty_data_runtime": {
+      "status": "PASS_OPERATOR_REPORTED",
+      "private_run": "/var/lib/ccpc-phase1-private/run-1d8bed4df5d4e30f",
+      "running_containers": 21,
+      "memory_available_gib_reported": 11,
+      "original_network": "172.20.0.0/16",
+      "original_endpoints_unchanged": true,
+      "candidate_endpoints": {
+        "db": "172.22.0.2",
+        "cache": "172.22.0.3",
+        "queue": "172.22.0.4"
+      },
+      "internal": true,
+      "negative_connectivity_verified": false
     }
   },
   "gates": [
@@ -335,6 +350,6 @@
     "Design refinement: only candidate frontend dual-homed; backend/websocket no access to original app network. Frontend still shares original network, not a complete security boundary; verify no database connections or routing from frontend, host access, no published ports. Frontend mounts only candidate sites/logs.",
     "No service name collision with original containers. Old names retained without rename if actual Docker endpoint behavior permits; validate all three original IPs before reopening.",
     "Original Redis port 6379 and cache appendonly no / queue appendonly yes confirmed by operator; candidate command pins these settings, remaining settings and runtime validation pending. Do not reuse original credentials or queue jobs.",
-    "No executable backup, restore, migrate or cutover script yet; no live authorization or runtime validation."
+    "Empty candidate data services started with explicit approval; executable backup, restore, migrate and cutover scripts remain pending. No business data migration or application deployment authorized."
   ]
 }
