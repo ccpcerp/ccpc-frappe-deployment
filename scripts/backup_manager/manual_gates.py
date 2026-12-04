@@ -14,7 +14,6 @@ import re
 import socket
 import ssl
 import stat
-import time
 from datetime import datetime, timezone
 import active_target as target
 import service_control as sc
@@ -185,13 +184,9 @@ class ManualGates:
         self._check(record)
         self.authorization.require(sc.record_id(record),record["services"]["websocket"]["id"])
         public_ping(self.host)
-        # The probe itself may leave a short-lived closing connection. Wait
-        # only before maintenance; never cut a busy application to force quiet.
-        sc.await_check(lambda:self._prequiet(record),timeout=30)
-
-    def _prequiet(self,record):
+        # Reject a busy application before maintenance. Do not retry or
+        # interrupt an in-flight request to manufacture quiet.
         self._quiet(record,False)
-        return True
 
     def drained(self,record):
         self._quiet(record,True)
