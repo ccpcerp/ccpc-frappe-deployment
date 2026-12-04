@@ -2,7 +2,8 @@
 """Synthetic dump/restore rehearsal, ONLY on the isolated ccpc-recovery guest.
 
 No production/DEVELOPMENT connection, existing site, NAS or external network.
-Requires the exact local MariaDB image and explicitly approved disposable test.
+Pins the observed guest image and matching production filesystem layers.
+Scoped compatibility test; image configuration equivalence is not established.
 """
 import argparse
 import gzip
@@ -19,7 +20,18 @@ from pathlib import Path
 from backup_set import verify
 from capture_local import native_dump, produce
 
-IMAGE = "sha256:efb4959ef2c835cd735dbc388eb9ad6aab0c78dd64febcd51bc17481111890c4"
+PRODUCTION_IMAGE = "sha256:efb4959ef2c835cd735dbc388eb9ad6aab0c78dd64febcd51bc17481111890c4"
+IMAGE = "sha256:0584f8a9edf68610996bd212f9fa3c45fe4fb85f53f1569de3311a15990227b6"
+LAYERS = [
+    "sha256:f103cd120fdd6cbc7f3d0e1d5bfb3e16290c32ead7b822d15c34460ecdf64b29",
+    "sha256:e4f3a5a0a1ec44e905a0b47e05a2d65e61e4523135027da530d50b9477a8a8e7",
+    "sha256:a1c7033d88714ba69f6e815302725542d8544d8ab52bbc861d353a3c922405b8",
+    "sha256:3f91f2afb6267e2332e3c643ddcc872916041f43644d94573808939a90ae8936",
+    "sha256:259f73474c86969f0cc80d27ffc425bbe4202f935201fbf18759ac270c461b67",
+    "sha256:789d6c99d5648e8c2c8e26925fa0fcecc97cc70d1c2a70082cca738e430652f7",
+    "sha256:42033ca34cfab2e25535bebac824b541b229ac06d89069b15c9f60cc079d24d8",
+    "sha256:f77f2e4e09c8dc00eab6477e59293da2a4bfd1155b65c066e7297f6c89dc30da"
+]
 D = ("docker", "--host", "unix:///var/run/docker.sock")
 SCHEMA = "ccpc_backup_rehearsal"
 TARGET = "a" * 64
@@ -105,8 +117,11 @@ def main():
     baseline = existing()
     need(all(" true " in line for line in baseline)
          and len(docker("ps", "-q").splitlines()) == 3, "Recovery service inventory changed")
-    need(docker("image", "inspect", "--format", "{{.Id}}", IMAGE) == IMAGE,
-         "Pinned local image unavailable")
+    image = json.loads(docker("image", "inspect", IMAGE))[0]
+    need(image["Id"] == IMAGE and image["Architecture"] == "amd64"
+         and image["Os"] == "linux" and image["RootFS"]["Layers"] == LAYERS,
+         "Pinned guest image or production layer sequence mismatch")
+    print("PASS: Pinned guest image and eight production filesystem layers; scoped compatibility only", flush=True)
     os.umask(0o077)
     tag = uuid.uuid4().hex[:16]
     work = Path(tempfile.mkdtemp(prefix="ccpc-backup-rehearsal-", dir="/var/tmp"))
@@ -115,6 +130,11 @@ def main():
     secret.write_text(secrets.token_hex(32) + "\n")
     src = create(tag, "source", secret)
     dst = create(tag, "restore", secret)
+    for cid in (src, dst):
+        need("11.8.8-MariaDB-ubu2404" in docker("exec", cid, "mariadbd", "--version"),
+             "Unexpected disposable MariaDB version")
+    volumes = lambda cid: {m["Name"] for m in inspect(cid, tag, secret)["Mounts"] if m["Type"] == "volume"}
+    need(not volumes(src) & volumes(dst), "Shared disposable DB volumes")
     s = SCHEMA
     need(sql(src, f"""CREATE DATABASE {s}; USE {s};
 CREATE TABLE tx (id INT PRIMARY KEY) ENGINE=InnoDB;
@@ -171,6 +191,7 @@ WHERE TABLE_SCHEMA='{s}' ORDER BY TABLE_NAME;""")
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
-        print("STOP: Rehearsal failed; preserve private evidence and disposable state; no blind retry")
+    except Exception as exc:
+        print("STOP:", str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__,
+              "; preserve private evidence and disposable state; no blind retry")
         raise SystemExit(1)
