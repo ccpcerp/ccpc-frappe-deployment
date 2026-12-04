@@ -19,7 +19,7 @@ class ActiveTargetTests(unittest.TestCase):
 
     def app(self, name="frontend"):
         return dict(Id=self.ids[name], Name="/" + PREFIX + "-" + name, Image=APP_IMAGES[0],
-                    State={"Running": True},
+                    State={"Running": True, "StartedAt": "synthetic-start"},
                     Config={"Labels": {"ccpc.run": RUN.name}, "User": "1000:1000",
                             "WorkingDir": BENCH, "Env": []},
                     HostConfig={"PortBindings": {}, "Privileged": False,
