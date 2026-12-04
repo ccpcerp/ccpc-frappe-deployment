@@ -14,7 +14,7 @@ class RecoverTests(unittest.TestCase):
         self.auth=Mock(directory=self.path)
         self.record={}
         self.ids={n:str(i+1)*64 for i,n in enumerate(rr.APPS+("db","redis-cache","redis-queue"))}
-        self.ctrl=Mock(ids=self.ids)
+        self.ctrl=Mock(spec=rr.VerifiedLifecycle,ids=self.ids)
         self.ctrl.stopped=()
         self.deadline=datetime.now(timezone.utc)+timedelta(minutes=30)
 
