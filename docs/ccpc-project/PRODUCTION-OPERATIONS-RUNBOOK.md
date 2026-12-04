@@ -71,8 +71,8 @@ Keep a separate root-private local backup directory outside Frappe native tempor
 | Dedicated daily NAS root and synthetic encrypted SMB publication/readback | PASS; reuse capability evidence, check actual mount on each publication |
 | Isolated native Nginx quit, websocket-only forced exit, backend TERM and ordered same-ID restart | PASS on actual candidate image; do not repeat identical rehearsal |
 | Live process/executable/launch comparison | All three executable and argv hashes match; raw config hashes reconciled by verified OCI digest chain |
-| Corrected review adapter and hosted regression | 92/92 synthetic and filesystem tests PASS; not a live executable backup manager |
-| Durable scoped approval, alternate-route/writer exclusion, partial failure recovery | Receipt validation/one-use marker tested; live integration, actual gates and recovery pending |
+| Corrected review adapter and hosted regression | 109/109 synthetic and filesystem tests PASS; not a live executable backup manager |
+| Durable scoped approval, alternate-route/writer exclusion, partial failure recovery | Receipt bound to orchestration; read-only recovery planner tested; actual operational gates and recovery execution pending |
 | First active local capture, NAS publication and independent restoration | Pending |
 | Host timer, recurring interruption policy, retention and boot | Not enabled |
 
@@ -80,7 +80,9 @@ The exact image chain is recorded in [archive verification](https://github.com/c
 
 **Reviewed stop order:** close verified ingress and exclude alternate routes/writers; frontend native Nginx quit (exit 0), websocket-only forced exit (137, no OOM) only with separate exact-run owner authorization and verified drain/no clients/no writes, backend TERM (exit 0). Database and both Redis services remain running. No automatic escalation, signal retries or fallback to original. Start backend, websocket, frontend in that order, verify same IDs/readiness and current public health before publishing NAS outside downtime. Any uncertainty: preserve journal and local backup, hold or report ingress unverified, inspect actual state before separately approved recovery. The prior disposable exception does not authorize a live forced exit; recurring use is not approved.
 
-**Next action:** complete and review durable authorization and actual gates/recovery on the existing review branch, test with hosted CI, then consolidate the remaining live read-only checks in one operator step. No new backup, image export, guest setup or NAS synthetic test now. See current handoff for exact commits and outstanding gaps.
+**Next action:** finish concrete drain, alternate-route/writer exclusion and public-health gates and reviewed recovery execution scope, then one consolidated live read-only verification and separately approved first capture. The bound-run journal and receipt validation and recovery decision planner are implemented and hosted-tested. No new backup, image export, guest setup or NAS synthetic test now. See current handoff for exact commits and outstanding gaps.
+
+**Interrupted backup:** retain the exact run receipt, consumed marker, phase journal and local set. Use the bound read-only recovery inspection (under the maintenance lock) to reconcile actual container state with the journal; never infer completion from an ATTEMPTED marker. A late stop with correct exit may be reviewed for same-ID resume; pending stops/starts or uncertain ingress require inspection, not blind retry. After public resumption a NAS-only failure does not justify service interruption or another capture. No automatic recovery action is authorized by a returned decision. The actual backup set must be verified independently of its journal. Refer to CAPTURE-PROCEDURE.md on the review branch for implementation boundaries.
 
 ### Schedule and retention — recommendations pending approval
 
@@ -139,7 +141,7 @@ For each incident/operation record timestamp, environment, active release/target
 | Phase 1 public page load and prior UAT | Operator-confirmed |
 | Original pre-cutover backup/NAS and isolated restoration | Verified previous checkpoint; not active-target backup |
 | Active target identity, backup directory, existing schedules, NAS mount/capacity | Read-only inspection and enrollment PASS; refresh volatile checks |
-| Active-target consistent backup script and isolated tests | Review modules, isolated lifecycle and 92 synthetic/filesystem tests PASS; live gates/recovery pending |
+| Active-target consistent backup script and isolated tests | Review modules, isolated lifecycle and 109 synthetic/filesystem tests PASS; live gates/recovery pending |
 | First active local + independent NAS backup and isolated restore | Pending separate approval |
 | Host timer, retention dry-run and failure alerts | Pending design/test/activation approval |
 | Active-target boot record, controlled boot helper and offline rehearsal | Pending |
