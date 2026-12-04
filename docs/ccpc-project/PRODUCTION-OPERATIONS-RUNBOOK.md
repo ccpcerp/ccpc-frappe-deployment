@@ -1,6 +1,6 @@
 # CCPC ERPNext — Production operations runbook
 
-**Revision:** 2026-12-03 (Asia/Manila). **Status:** documentation approved for preparation; operational automation proposed, not installed or tested on the active server. Phase 1 cutover completed on operator evidence. This is the current day-to-day operating reference, not a grant of root access, maintenance approval or executable disaster recovery script.
+**Revision:** 2026-12-04 (Asia/Manila). **Status:** documentation approved for preparation; operational automation proposed, not installed or tested on the active server. Phase 1 cutover completed on operator evidence. This is the current day-to-day operating reference, not a grant of root access, maintenance approval or executable disaster recovery script.
 
 ## 1. Start here: active production and authority
 
@@ -19,7 +19,7 @@ Read [GitHub-first workflow](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) and the lates
 | Boot policies | Last pre-admission observation: containers restart=no, Docker enabled, Caddy and proxy socket disabled; recheck current state |
 | Existing recovery point | Pre-cutover original local and independent NAS copies verified; not a current active-data backup |
 
-Private on-host evidence lives under /var/lib/ccpc-phase1-private/run-1d8bed4df5d4e30f. Recorded candidate data IDs are in candidate-ids.json; app IDs in startup-attempt/*.id. Proxy receipts include PUBLIC_ADMISSION_ATTEMPTED and PROXY_PING_PASS. Do not publish raw receipts, inspect output containing environment variables, site configuration, credentials or business records. Current identities must be revalidated, not guessed from names. The admission marker is irreversible evidence; never delete it. A durable root-owned active-target record independent of chat is required before automated boot/backup; implementation pending.
+Private on-host evidence lives under /var/lib/ccpc-phase1-private/run-1d8bed4df5d4e30f. Recorded candidate data IDs are in candidate-ids.json; app IDs in startup-attempt/*.id. Proxy receipts include PUBLIC_ADMISSION_ATTEMPTED and PROXY_PING_PASS. Do not publish raw receipts, inspect output containing environment variables, site configuration, credentials or business records. Current identities must be revalidated, not guessed from names. The admission marker is irreversible evidence; never delete it. The active-target record has been enrolled and read-only revalidated on operator evidence; automatic boot/backup is not installed. Revalidate it before each operation.
 
 ## 2. Routine operation and boundaries
 
@@ -61,6 +61,26 @@ Keep a separate root-private local backup directory outside Frappe native tempor
 3. Create a unique private staging set; verify all four components, archive readability, expected DB/site identity, size plausibility, checksum manifest and recovery metadata. Never overwrite earlier sets. Mark local completion only after checks and durable publication.
 4. In a dedicated mount namespace temporarily mount exact CIFS share with restricted options; verify actual mount source/type and access before writing. Copy to unique partial directory; verify bytes, publish final directory and independently remount/read back read-only to validate hashes. Test actual NAS rename/durability semantics. No success if NAS copy/readback fails; keep local good set and partial evidence, unmount only own mount. Do not fall through into a local directory when NAS is absent.
 5. Publish sanitized success/failure, latest verified timestamp, local and NAS status separately. Treat checksum verification as integrity evidence, not a restore test. No retention cleanup until current local and NAS verification and any due monthly publication succeed.
+
+### Current backup readiness and reusable procedure (2026-12-04)
+
+| Evidence | Status and reuse boundary |
+| --- | --- |
+| Active target enrollment and six-service identity | PASS; recheck current identity under existing lock at execution |
+| Local and NAS planning capacity | PASS snapshot; refresh free space before capture |
+| Dedicated daily NAS root and synthetic encrypted SMB publication/readback | PASS; reuse capability evidence, check actual mount on each publication |
+| Isolated native Nginx quit, websocket-only forced exit, backend TERM and ordered same-ID restart | PASS on actual candidate image; do not repeat identical rehearsal |
+| Live process/executable/launch comparison | All three executable and argv hashes match; raw config hashes reconciled by verified OCI digest chain |
+| Corrected review adapter and hosted regression | 84/84 synthetic tests PASS; not a live executable backup manager |
+| Durable scoped approval, alternate-route/writer exclusion, partial failure recovery | Pending |
+| First active local capture, NAS publication and independent restoration | Pending |
+| Host timer, recurring interruption policy, retention and boot | Not enabled |
+
+The exact image chain is recorded in [archive verification](https://github.com/ccpcerp/ccpc-frappe-deployment/commit/9190f09abbf9649d5e30b3575f07d7b327cbdc91). Live Docker reports the OCI index 734b2ab…; recovery reports config be17f0a…; the linked amd64 manifest and all 15 layers were verified. Do not require equal raw hashes across these stores or blindly accept arbitrary digest substitutions. The observed identity match is not a full writable-filesystem equivalence proof.
+
+**Reviewed stop order:** close verified ingress and exclude alternate routes/writers; frontend native Nginx quit (exit 0), websocket-only forced exit (137, no OOM) only with separate exact-run owner authorization and verified drain/no clients/no writes, backend TERM (exit 0). Database and both Redis services remain running. No automatic escalation, signal retries or fallback to original. Start backend, websocket, frontend in that order, verify same IDs/readiness and current public health before publishing NAS outside downtime. Any uncertainty: preserve journal and local backup, hold or report ingress unverified, inspect actual state before separately approved recovery. The prior disposable exception does not authorize a live forced exit; recurring use is not approved.
+
+**Next action:** complete and review durable authorization and actual gates/recovery on the existing review branch, test with hosted CI, then consolidate the remaining live read-only checks in one operator step. No new backup, image export, guest setup or NAS synthetic test now. See current handoff for exact commits and outstanding gaps.
 
 ### Schedule and retention — recommendations pending approval
 
@@ -118,8 +138,8 @@ For each incident/operation record timestamp, environment, active release/target
 | --- | --- |
 | Phase 1 public page load and prior UAT | Operator-confirmed |
 | Original pre-cutover backup/NAS and isolated restoration | Verified previous checkpoint; not active-target backup |
-| Active target identity, backup directory, existing schedules, NAS mount/capacity | Pending read-only inspection |
-| Active-target consistent backup script and isolated tests | Pending |
+| Active target identity, backup directory, existing schedules, NAS mount/capacity | Read-only inspection and enrollment PASS; refresh volatile checks |
+| Active-target consistent backup script and isolated tests | Review modules, isolated lifecycle and 84 synthetic tests PASS; live gates/recovery pending |
 | First active local + independent NAS backup and isolated restore | Pending separate approval |
 | Host timer, retention dry-run and failure alerts | Pending design/test/activation approval |
 | Active-target boot record, controlled boot helper and offline rehearsal | Pending |
@@ -127,6 +147,6 @@ For each incident/operation record timestamp, environment, active release/target
 | Workers, scheduler | Held; pending separate readiness and approval |
 | Permanent Department migration patch integration | Pending GitHub-first DEVELOPMENT |
 
-Next action on return to office: run Step 7A-01 read-only inspection of active backend/site backups, root and operator schedules/timers, NAS mount and capacity; expand to exact active DB binding and system-wide schedule inspection as needed. Review sanitized results before writing backup scripts or installing any timer. No repeat cutover. No server action taken while owner is away.
+Next action: complete the pending gates/recovery in GitHub, then one consolidated live pre-maintenance verification and separate scoped maintenance approval. No repeat cutover or completed setup. See the current backup readiness table above.
 
 **Document boundary:** this runbook records verified historical milestones and proposed operational policy, not independently verified current host health or approved destructive retention. Review and update after each tested milestone.
