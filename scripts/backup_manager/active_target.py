@@ -118,6 +118,7 @@ def identity(obj, name, cid, running=True):
                      and m["Source"] == str(RUN / "mariadb-root-password") and not m["RW"]
                      for m in mounts), "Active DB image or mounts changed")
     return {"id": cid, "image": obj["Image"],
+            **({"started_at": obj["State"]["StartedAt"]} if name in DATA else {}),
             "mounts": sorted(mounts, key=lambda m: json.dumps(m, sort_keys=True))}
 
 
@@ -139,7 +140,9 @@ def site_config(common, site):
     return schema
 
 
-def probe():
+def probe(stopped=(), ingress="active"):
+    need(set(stopped) <= set(APPS) and len(set(stopped)) == len(stopped)
+         and ingress in ("active", "inactive"), "Invalid probe state")
     need(os.geteuid() == 0 and os.environ.get("SUDO_USER") == "ccpcadmin"
          and socket.gethostname().split(".")[0] == "ccpcerp-prod",
          "Wrong production host/operator")
@@ -155,10 +158,10 @@ def probe():
     ids.update({name: trusted_file(RUN / "startup-attempt" / (name + ".id")).decode().strip()
                 for name in APPS})
     validate_ids(ids)
-    records = {name: identity(json.loads(docker("inspect", cid))[0], name, cid)
+    records = {name: identity(json.loads(docker("inspect", cid))[0], name, cid, name not in stopped)
                for name, cid in ids.items()}
     net = json.loads(docker("network", "inspect", NET))[0]
-    need(net["Internal"] and set(net["Containers"]) == set(ids.values())
+    need(net["Internal"] and set(net["Containers"]) == {cid for name, cid in ids.items() if name not in stopped}
          and {v["Subnet"] for v in net["IPAM"]["Config"]} == {"172.22.0.0/16"},
          "Candidate network membership changed")
     # Original app writers must remain stopped. Never start them.
@@ -196,7 +199,9 @@ def probe():
          and prop(UNIT.name, "DropInPaths") == str(DROP)
          and prop(SOCKET, "DropInPaths") == ""
          and prop(SOCKET, "Listen") == "127.0.0.1:8080 (Stream)"
-         and prop(SOCKET, "ActiveState") == "active"
+         and prop(SOCKET, "ActiveState") == ingress
+         and (prop(UNIT.name, "ActiveState") in ("active", "inactive") if ingress == "active"
+              else prop(UNIT.name, "ActiveState") == "inactive")
          and prop("caddy", "ActiveState") == "active"
          and prop(UNIT.name, "PrivateNetwork") == "no"
          and not any(prop(UNIT.name, k) for k in
@@ -217,8 +222,9 @@ def probe():
                  and not s.st_mode & 0o022 and s.st_size < 1024 * 1024,
                  "Unsafe site config")
             return json.load(f)
-    schema = site_config(config(sites / "common_site_config.json"),
-                         config(sites / SITE / "site_config.json"))
+    common = config(sites / "common_site_config.json")
+    site = config(sites / SITE / "site_config.json")
+    schema = site_config(common, site)
     sql = ("SELECT @@event_scheduler; SELECT SCHEMA_NAME FROM information_schema.SCHEMATA "
            "WHERE SCHEMA_NAME NOT IN ('information_schema','mysql','performance_schema','sys');")
     actual = command(D + ("exec", "-i", ids["db"], "sh", "-c",
@@ -229,6 +235,7 @@ def probe():
         need(docker("exec", ids[name], "redis-cli", "PING") == "PONG", "Redis unavailable")
     return {"schema": 1, "site": SITE, "run": RUN.name, "services": records,
             "volumes": volumes, "database": schema, "network_id": net["Id"],
+            "config_sha256": digest(json.dumps([common, site], sort_keys=True).encode()),
             "proxy_unit_sha256": digest(trusted_file(UNIT)),
             "proxy_override_sha256": digest(trusted_file(DROP)),
             "release": "8b05ebe6d71e57eea7e4c401b93dc9ab57e417e2",
