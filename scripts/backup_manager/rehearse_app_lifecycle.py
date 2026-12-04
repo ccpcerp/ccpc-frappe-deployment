@@ -72,8 +72,24 @@ def isolated(created=False):
          and Path("/sys/class/dmi/id/product_serial").read_text().strip() == "CCPC-PROD-REHEARSAL-20261202",
          "Wrong isolated guest")
     names = {x.name for x in Path("/sys/class/net").iterdir()}
-    need(names == ({"lo", BRIDGE} if created else {"lo"}) or
-         (created and names == {"lo"}), "Unexpected guest interface")
+    if not created:
+        need(names == {"lo"}, "Unexpected initial guest interface")
+    else:
+        # Docker may add host-side veth devices. Admit only veths enslaved
+        # to this exact new bridge, never a physical or external interface.
+        links = json.loads(subprocess.check_output(("ip", "-j", "-d", "link", "show"), timeout=10))
+        need({l["ifname"] for l in links} == names and {"lo", BRIDGE} <= names,
+             "Unexpected guest interface inventory")
+        for link in links:
+            name = link["ifname"]
+            if name == "lo":
+                continue
+            kind = link.get("linkinfo", {}).get("info_kind")
+            if name == BRIDGE:
+                need(kind == "bridge", "Unexpected test bridge type")
+            else:
+                need(kind == "veth" and (Path("/sys/class/net") / name / "master").resolve().name == BRIDGE,
+                     "Unexpected external guest interface")
     need(docker("info", "--format", "{{.Name}}") == "ccpc-recovery"
          and docker("info", "--format", "{{.DockerRootDir}}") == "/var/lib/ccpc-recovery-docker",
          "Wrong local Docker daemon")
@@ -211,7 +227,9 @@ def main():
          "-e","CCPC_ROOT="+password,"-e","CCPC_DB="+secrets.token_hex(24),
          "-e","CCPC_ADMIN="+secrets.token_hex(24)],["-ec",setup])
     guard(running)
-    docker("start","-a",ids["setup"],timeout=600)
+    with (WORK/"setup.log").open("xb") as log:
+        result=subprocess.run(D+("start","-a",ids["setup"]),stdout=log,stderr=log,timeout=600)
+        need(result.returncode==0,"Synthetic site setup failed; private setup.log retained")
     need(check("setup",False)["State"]["ExitCode"]==0,"Synthetic site setup failed")
     guard(running)
     data_before={s:fingerprint(check(s,True)) for s in DATA}
