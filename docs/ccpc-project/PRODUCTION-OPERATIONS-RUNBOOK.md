@@ -28,6 +28,16 @@ Private on-host evidence lives under /var/lib/ccpc-phase1-private/run-1d8bed4df5
 - Escalate unexpected errors, stale backups, growing queue or disk pressure. Do not auto-delete data or restart unrelated services. Changes to permissions, services, backups/restores, retention, schedules, migrations or production deployment require appropriately scoped owner approval.
 - GitHub records sanitized evidence, versioned code and decisions; it is not business-data storage or a remote control plane. No paid API or Codex reporting. Local OS automation, once approved and tested, works independently of ChatGPT.
 
+### Verified Windows-to-PRODUCTION SSH/SCP authentication (2026-12-04)
+
+Use the existing Windows OpenSSH key explicitly. The operator confirmed that ordinary SCP without the identity option fails with Permission denied (publickey), while the command below successfully transferred active_target.py at 100%. Use this template in future operator instructions rather than bare scp. Replace only the verified local filename and the prepared private destination directory/filename for each task.
+
+```powershell
+scp -i "$env:USERPROFILE\.ssh\ccpcerp_prod_ed25519" -o IdentitiesOnly=yes -o PreferredAuthentications=publickey -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no "$env:USERPROFILE\Downloads\active_target.py" ccpcadmin@192.168.50.186:/home/ccpcadmin/.ccpc-active-probe-9002d46/active_target.py
+```
+
+The private key file remains on the trusted Windows workstation. Enter its passphrase locally when prompted; never disclose, upload or commit the private key contents or passphrase. Verify the download exists locally and the intended private destination exists before transferring. Use independently verified GitHub source hashes before executing transferred code, and root-private staging for privileged multi-file bundles. This is a transfer method, not permission to execute code or alter PRODUCTION. Keep normal SSH host-key verification enabled.
+
 ## 3. Daily backup design — proposed, not active
 
 Use existing dedicated Synology share //192.168.50.132/ccpcerp-prod_backups, mountpoint /mnt/ccpcerp-prod_backups, root-private credentials at /etc/ccpc-prod-nas/credentials. Verify ACLs, capacity, mount source/type and credentials metadata without revealing contents. Do not reuse legacy erpnext_backups or original capture/publish scripts: those are tied to the old database, held ingress and one-shot receipts.
