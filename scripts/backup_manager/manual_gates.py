@@ -124,7 +124,7 @@ def proxy_owner(owner):
     # Accept only the exact currently running reviewed systemd proxy.
     # This is a wait classification, never an authorization to keep a socket.
     pid=target.prop(target.UNIT.name,"MainPID")
-    need(pid.isdecimal() and int(pid)>1 and re.findall(r"\\bpid=(\\d+),",owner)==[pid],
+    need(pid.isdecimal() and int(pid)>1 and re.findall(r"\bpid=(\d+),",owner)==[pid],
          "Unexpected post-ping socket owner")
     exe=target.proxy_target(target.prop(target.UNIT.name,"ExecStart"))
     need(Path("/proc/"+pid+"/exe").readlink().resolve()==Path(exe).resolve()

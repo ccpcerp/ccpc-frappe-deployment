@@ -52,11 +52,11 @@ class SettleTests(unittest.TestCase):
     ADDRESSES={"172.22.0.7","172.22.0.8"}
 
     def test_observed_proxy_settles_then_strict_zero(self):
-        with patch.object(mg.target,"command",side_effect=[self.SSH+"\\n"+self.PROXY]*2+[self.SSH]),patch.object(mg,"proxy_owner",return_value="123") as owner,patch.object(mg.time,"sleep") as sleep:
+        with patch.object(mg.target,"command",side_effect=[self.SSH+"\n"+self.PROXY]*2+[self.SSH]),patch.object(mg,"proxy_owner",return_value="123") as owner,patch.object(mg.time,"sleep") as sleep:
             mg.settle_proxy(self.ADDRESSES,Mock())
             self.assertEqual(owner.call_count,2)
             self.assertEqual(sleep.call_count,2)
-        with patch.object(mg.target,"command",return_value=self.SSH+"\\n"+self.PROXY):
+        with patch.object(mg.target,"command",return_value=self.SSH+"\n"+self.PROXY):
             with self.assertRaises(RuntimeError):
                 mg.host_quiet(self.ADDRESSES)
 
@@ -66,20 +66,27 @@ class SettleTests(unittest.TestCase):
             sleep.assert_not_called()
 
     def test_other_target_extra_connection_or_ssh_fail(self):
-        for rows in (self.SSH+"\\n"+self.PROXY.replace(":8080",":8000"),
-                     self.SSH+"\\n"+self.PROXY.replace("172.22.0.1","172.22.0.9"),
-                     self.SSH+"\\n"+self.PROXY+"\\n"+self.PROXY,
-                     self.SSH+"\\n"+self.SSH+"\\n"+self.PROXY):
+        for rows in (self.SSH+"\n"+self.PROXY.replace(":8080",":8000"),
+                     self.SSH+"\n"+self.PROXY.replace("172.22.0.1","172.22.0.9"),
+                     self.SSH+"\n"+self.PROXY+"\n"+self.PROXY,
+                     self.SSH+"\n"+self.SSH+"\n"+self.PROXY):
             with self.subTest(rows=rows),patch.object(mg.target,"command",return_value=rows),patch.object(mg.time,"sleep") as sleep:
                 with self.assertRaises(RuntimeError):
                     mg.settle_proxy(self.ADDRESSES,Mock())
                 sleep.assert_not_called()
 
+    def test_exact_proxy_owner_and_executable(self):
+        with patch.object(mg.target,"prop",side_effect=["123","reviewed","123"]),patch.object(mg.target,"proxy_target",return_value="/usr/lib/systemd/systemd-socket-proxyd"),patch.object(mg.Path,"readlink",return_value=Path("/usr/lib/systemd/systemd-socket-proxyd")):
+            self.assertEqual(mg.proxy_owner(self.PROXY.split(" ",5)[-1]),"123")
+        with patch.object(mg.target,"prop",return_value="123"):
+            with self.assertRaisesRegex(RuntimeError,"owner"):
+                mg.proxy_owner('users:(("proxy",pid=123,fd=10),("other",pid=456,fd=11))')
+
     def test_wrong_owner_and_tuple_change_fail(self):
-        with patch.object(mg.target,"command",return_value=self.SSH+"\\n"+self.PROXY),patch.object(mg.target,"prop",return_value="456"):
+        with patch.object(mg.target,"command",return_value=self.SSH+"\n"+self.PROXY),patch.object(mg.target,"prop",return_value="456"):
             with self.assertRaisesRegex(RuntimeError,"owner"):
                 mg.settle_proxy(self.ADDRESSES,Mock())
-        with patch.object(mg.target,"command",side_effect=[self.SSH+"\\n"+self.PROXY,self.SSH+"\\n"+self.PROXY.replace("37698","37699")]),patch.object(mg,"proxy_owner",return_value="123"),patch.object(mg.time,"sleep"):
+        with patch.object(mg.target,"command",side_effect=[self.SSH+"\n"+self.PROXY,self.SSH+"\n"+self.PROXY.replace("37698","37699")]),patch.object(mg,"proxy_owner",return_value="123"),patch.object(mg.time,"sleep"):
             with self.assertRaisesRegex(RuntimeError,"socket changed"):
                 mg.settle_proxy(self.ADDRESSES,Mock())
 
