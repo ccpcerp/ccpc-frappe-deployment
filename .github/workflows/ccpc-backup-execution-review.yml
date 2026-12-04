@@ -1,0 +1,21 @@
+name: CCPC backup execution review
+on:
+  push:
+    branches:
+      - review/production-backup-foundation-2026-12-04
+    paths:
+      - .github/workflows/ccpc-backup-execution-review.yml
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Synthetic backup execution regression
+        working-directory: scripts/backup_manager
+        run: |
+          python3 -B -m unittest -v test_backup_set test_capture_local test_execution
