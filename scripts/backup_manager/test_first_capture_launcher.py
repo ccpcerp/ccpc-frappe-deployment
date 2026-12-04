@@ -20,6 +20,11 @@ class LauncherTests(unittest.TestCase):
         new=Path(__file__).with_name("first_capture_bundle.py").read_bytes()
         self.assertEqual(launcher.blob(new),launcher.BUNDLE)
         old=new
+        for a,b in reversed(launcher.SETTLE_PATCH):
+            self.assertEqual(old.count(b),1)
+            old=old.replace(b,a)
+        self.assertEqual(launcher.blob(old),launcher.BASE_BUNDLE)
+        self.assertEqual(launcher.corrected(old),new)
         for a,b in reversed(launcher.PATCH):
             self.assertEqual(old.count(b),1)
             old=old.replace(b,a)
@@ -53,7 +58,7 @@ class LauncherTests(unittest.TestCase):
             stack.enter_context(patch.object(obj,name,val))
         for obj,name,value in [(sc,"load_record",record),(sc,"record_id",launcher.RECORD),
                                (target,"probe",record),(mg,"caddy_guard",123),
-                               (mg,"public_ping",None),(mg,"live_inventory",({},set(),set())),
+                               (mg,"public_ping",None),(mg,"settle_proxy",None),(mg,"live_inventory",({},set(),set())),
                                (mg,"host_quiet",None),(mg,"app_quiet",None),
                                (mg,"writer_snapshot",None),(vl,"snapshot",None),
                                (fc,"capacity",None),(fc,"allowance",1)]:
@@ -81,6 +86,7 @@ class LauncherTests(unittest.TestCase):
             mg.host_quiet.side_effect=RuntimeError("busy")
             with self.assertRaises(RuntimeError):
                 launcher.issue(modules,"a"*32,"owner approved exact run")
+            mg.public_ping.assert_not_called()
             self.assertFalse(fc.RUNS.exists())
             self.assertFalse(fc.SETS.exists())
 

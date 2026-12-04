@@ -1,5 +1,5 @@
 name: CCPC backup execution review
-# Bounded synthetic regression including exact source, scoped launcher and private receipt issuance; no live access.
+# Bounded synthetic regression including exact source, scoped launcher, private issuance and HTTPS proxy settle; no live access.
 on:
   push:
     branches:

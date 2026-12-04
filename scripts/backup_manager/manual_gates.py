@@ -14,6 +14,7 @@ import re
 import socket
 import ssl
 import stat
+import time
 from datetime import datetime, timezone
 import active_target as target
 import service_control as sc
@@ -94,21 +95,93 @@ def writer_snapshot(roots,allowed):
         except (FileNotFoundError,ProcessLookupError):
             continue
 
-def host_quiet(addresses):
-    rows=target.command(("ss","-Htan")).splitlines()
+def host_connections(addresses):
+    rows=target.command(("ss","-Htanp")).splitlines()
     ssh=0
+    active=[]
     for line in rows:
         f=line.split()
         need(len(f)>=5,"Invalid socket inventory")
         state=f[0]
         ends=[x.rpartition(":") for x in f[3:5]]
         need(all(sep for a,sep,p in ends),"Invalid socket endpoint")
+        ips=[a.strip("[]").removeprefix("::ffff:") for a,sep,p in ends]
         if state=="ESTAB" and ends[0][2]=="22":
             ssh+=1
-        if state not in ("LISTEN","TIME-WAIT"):
-            need(not any(a.strip("[]").removeprefix("::ffff:") in addresses
-                         for a,sep,p in ends),"Host-to-candidate active TCP connection")
+        if state not in ("LISTEN","TIME-WAIT") and any(a in addresses for a in ips):
+            active.append((state,tuple(zip(ips,(p for a,sep,p in ends)))," ".join(f[5:])))
     need(ssh==1,"Retain only the single coordinated operator SSH session")
+    return active
+
+def host_quiet(addresses):
+    need(not host_connections(addresses),"Host-to-candidate active TCP connection")
+
+SETTLE_SECONDS=30
+PROXY_FRONTEND="172.22.0.7"
+PROXY_GATEWAY="172.22.0.1"
+
+def proxy_owner(owner):
+    # Accept only the exact currently running reviewed systemd proxy.
+    # This is a wait classification, never an authorization to keep a socket.
+    pid=target.prop(target.UNIT.name,"MainPID")
+    need(pid.isdecimal() and int(pid)>1 and re.findall(r"\\bpid=(\\d+),",owner)==[pid],
+         "Unexpected post-ping socket owner")
+    exe=target.proxy_target(target.prop(target.UNIT.name,"ExecStart"))
+    need(Path("/proc/"+pid+"/exe").readlink().resolve()==Path(exe).resolve()
+         and target.prop(target.UNIT.name,"MainPID")==pid,
+         "Post-ping proxy identity changed")
+    return pid
+
+def settle_proxy(addresses,check):
+    """Bounded natural close of the one observed health-check upstream.
+
+    No killing, no retry of HTTPS, no exemption in host_quiet. Other
+    traffic, owner/tuple changes, extra SSH, timeout or failed guard stop.
+    Polling snapshots do not prove absence of future or short-lived writers.
+    """
+    need(PROXY_FRONTEND in addresses,"Reviewed frontend address absent")
+    deadline=time.monotonic()+SETTLE_SECONDS
+    seen=None
+    while True:
+        check()
+        need(time.monotonic()<deadline,"HTTPS proxy did not settle within bound")
+        rows=host_connections(addresses)
+        need(time.monotonic()<deadline,"HTTPS proxy did not settle within bound")
+        if not rows:
+            return
+        need(len(rows)==1,"Unexpected multiple post-ping candidate connections")
+        state,ends,owner=rows[0]
+        need(state=="ESTAB" and ends[0][0]==PROXY_GATEWAY
+             and ends[0][1].isdecimal() and 1<=int(ends[0][1])<=65535
+             and ends[1]==(PROXY_FRONTEND,"8080"),
+             "Unexpected post-ping candidate connection")
+        identity=(ends,proxy_owner(owner))
+        need(seen is None or seen==identity,"Post-ping socket changed")
+        seen=identity
+        time.sleep(min(1,max(0,deadline-time.monotonic())))
+
+def quiet_snapshot(record):
+    running,allowed,addresses=live_inventory(record)
+    host_quiet(addresses)
+    app_quiet(running)
+    writer_snapshot([Path(p) for p in record["volumes"].values()],allowed)
+    return addresses
+
+def admission_ping(record,host,check):
+    """Shared initial and pre-hold admission; never used for post-hold gates."""
+    pid=caddy_guard()
+    def guard():
+        check()
+        need(caddy_guard()==pid,"Caddy changed during admission")
+    guard()
+    need(target.probe()==record,"Active identity changed before HTTPS")
+    addresses=quiet_snapshot(record)
+    public_ping(host)
+    settle_proxy(addresses,guard)
+    guard()
+    need(target.probe()==record,"Active identity changed after HTTPS")
+    need(quiet_snapshot(record)==addresses,"Candidate addresses changed")
+    guard()
 
 def app_quiet(running):
     code="""from pathlib import Path
@@ -175,17 +248,13 @@ class ManualGates:
         if held:
             need(all(target.prop(u,"ActiveState")=="inactive"
                      for u in (target.SOCKET,target.UNIT.name)),"Ingress not held")
-        running,allowed,addresses=live_inventory(record)
-        host_quiet(addresses)
-        app_quiet(running)
-        writer_snapshot([Path(p) for p in record["volumes"].values()],allowed)
+        quiet_snapshot(record)
 
     def before_hold(self,record):
         self._check(record)
         self.authorization.require(sc.record_id(record),record["services"]["websocket"]["id"])
-        public_ping(self.host)
-        # Reject a busy application before maintenance. Do not retry or
-        # interrupt an in-flight request to manufacture quiet.
+        admission_ping(record,self.host,lambda:self._check(record))
+        self.authorization.require(sc.record_id(record),record["services"]["websocket"]["id"])
         self._quiet(record,False)
 
     def drained(self,record):
