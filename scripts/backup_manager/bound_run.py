@@ -10,7 +10,7 @@ import stat
 import json
 import active_target as target
 import service_control as sc
-from hold_resume import APPS, DATA, exclusive_lock
+from hold_resume import APPS, exclusive_lock, execute
 from verified_lifecycle import VerifiedLifecycle, snapshot
 from websocket_authorization import WebsocketAuthorization
 from recovery_plan import read_journal, classify
@@ -83,6 +83,15 @@ def build(record,authorization,operations):
     need(not os.path.lexists(journal),"Existing run; inspect recovery, never replay")
     return VerifiedLifecycle(record,gates),journal
 
+def execute_bound(record,authorization,operations,capture,publish):
+    """Review-only entry to orchestration; requires real independent gates.
+
+    Uses only the enrolled target, exact receipt run and existing lock.
+    This does not issue receipts or approve live execution.
+    """
+    adapter,journal=build(record,authorization,operations)
+    return execute(adapter.ids,sc.LOCK,journal,adapter,capture,publish)
+
 def inspect_recovery(record,authorization):
     """Read-only inspection under existing lock; no restart or signal.
 
@@ -98,6 +107,7 @@ def inspect_recovery(record,authorization):
     journal=authorization.directory/"journal"
     with exclusive_lock(sc.LOCK):
         need(sc.load_record()==record,"Enrolled target changed")
+        authorization.verify_historical(sc.record_id(record),authorization.cid)
         phases=read_journal(journal)
         ids={n:v["id"] for n,v in record["services"].items()}
         target.validate_ids(ids)
