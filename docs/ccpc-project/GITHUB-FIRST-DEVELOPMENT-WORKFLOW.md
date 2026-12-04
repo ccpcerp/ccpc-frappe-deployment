@@ -2,6 +2,15 @@
 
 **Adopted 2026-10-12 by the project owner.** This is the current default working rule for the **CCPC custom ERPNext application** and supersedes older proposals to develop primarily inside the Docker DEVELOPMENT container or to restart automatic Codex-reporting work.
 
+## Continuous improvement — evidence reuse and fewer operator round trips (owner direction 2026-12-04)
+
+Treat the workflow and relevant runbooks as living procedures, not only historical notes. After meaningful milestones or a failed procedure that reveals a reusable lesson, update the applicable runbook in the same active chat, verify the commit, and put only the latest state/next action in the rolling handoff. Do not create a new competing runbook for each investigation.
+
+- Before requesting any operator command, inspect the latest handoff, exact branch/source, previous verified receipts and the relevant runbook. Reuse evidence when its scope and immutable identities still match; refresh only volatile prerequisites at the point of execution. Never repeat successful backups, image exports, guest setup, transfers, NAS initialization, or equivalent rehearsals without a material change or documented freshness requirement.
+- Diagnose source-first. Consolidate independent read-only probes into one reviewed command with explicit environment, expected output and fail-closed behavior. Verify one exact bundle rather than repeatedly transferring its dependencies. Use existing successful SSH/SCP template, staging location and pinned source verification. If a probe stops, preserve its receipt and inspect actual state before retrying; do not guess signals or rerun consumed one-shot scripts.
+- Prefer hosted synthetic/integration tests for code behavior and actual isolated runtime evidence for behavior requiring Docker/DB. Never treat a caught signal, mocked test, checksum or raw image-ID equality as proof of graceful shutdown, restore, or runtime equivalence. Resolve known OCI index/manifest/config representations using the already verified digest chain, not arbitrary equivalence rules.
+- Keep one active critical path and a short done/pending/next table in the operational runbook. Record the safe faster path and why any additional operator step is necessary. Routine authorized GitHub development, tests and documentation continue without repeated prompts; stop for actual operator execution, new risk, business decisions or separate live approval. No background work, paid automation, safety shortcut or implied production permission.
+
 ## Infrastructure correction and controlled Codex DEVELOPMENT inspection (owner-confirmed 2026-11-25)
 
 The owner explicitly confirmed that **DEVELOPMENT and PRODUCTION use two different physical servers with different credentials**. Do not describe these as separate Docker environments on the same host or assume shared Docker/host root access. Keep PRODUCTION entirely outside Codex's scope. Physical separation does not justify exposing credentials, privileged Docker access, or cross-server network/mounts.
