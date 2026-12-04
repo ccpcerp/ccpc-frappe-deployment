@@ -173,7 +173,12 @@ def issue(m,run,ref):
         local.syncdir(fc.RUNS)
         data=receipt_bytes(m,record,run,ref,start,end)
         digest=hashlib.sha256(data).hexdigest()
-        local.write(directory/wa.RECEIPT,data)
+        with os.fdopen(os.open(directory/wa.RECEIPT,
+                              os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
+                              0o600),"wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
         local.syncdir(directory)
         auth=wa.WebsocketAuthorization(directory,run,RECORD,
                                        record["services"]["websocket"]["id"],digest)
