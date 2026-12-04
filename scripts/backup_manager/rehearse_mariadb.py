@@ -90,8 +90,21 @@ def main():
     need(a.approval == "DISPOSABLE-RECOVERY-MIXED-ENGINE-TEST", "Wrong test scope")
     need(os.geteuid() == 0 and socket.gethostname().split(".")[0] == "ccpc-recovery",
          "Wrong host or user")
-    need(docker("info", "--format", "{{.Name}}").split(".")[0] == "ccpc-recovery",
+    need(os.environ.get("SUDO_USER") == "ccpc-restore"
+         and Path("/sys/class/dmi/id/product_serial").read_text().strip()
+         == "CCPC-PROD-REHEARSAL-20261202"
+         and {x.name for x in Path("/sys/class/net").iterdir()} == {"lo"},
+         "Wrong recovery guest or isolation")
+    need(docker("info", "--format", "{{.Name}}").split(".")[0] == "ccpc-recovery"
+         and docker("info", "--format", "{{.DockerRootDir}}") == "/var/lib/ccpc-recovery-docker",
          "Wrong Docker daemon")
+    def existing():
+        return [docker("inspect", "--format", "{{.Id}} {{.Image}} {{.State.Running}} {{.State.StartedAt}}",
+                       "ccpc-recovery-" + name)
+                for name in ("mariadb", "redis-cache", "redis-queue")]
+    baseline = existing()
+    need(all(" true " in line for line in baseline)
+         and len(docker("ps", "-q").splitlines()) == 3, "Recovery service inventory changed")
     need(docker("image", "inspect", "--format", "{{.Id}}", IMAGE) == IMAGE,
          "Pinned local image unavailable")
     os.umask(0o077)
@@ -148,7 +161,10 @@ WHERE TABLE_SCHEMA='{s}' ORDER BY TABLE_NAME;""")
         docker("stop", "--time", "30", cid)
         inspect(cid, tag, secret)
         docker("rm", "-v", cid)
-    print("PASS: Only the two disposable test containers removed; private synthetic evidence retained")
+    need(existing() == baseline and len(docker("ps", "-q").splitlines()) == 3
+         and {x.name for x in Path("/sys/class/net").iterdir()} == {"lo"},
+         "Existing recovery environment changed")
+    print("PASS: Only the two disposable test containers removed; existing recovery services unchanged; private synthetic evidence retained")
     print("HOLD: Not a production capture, NAS test or application recovery rehearsal")
 
 
