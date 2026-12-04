@@ -6,12 +6,13 @@ record and independently reviewed operator gates. Never auto-select a target.
 import hashlib
 import http.client
 import json
+import os
 from pathlib import Path
 import subprocess
 import time
 
 import active_target as target
-from capture_local import encode, private_dir, syncdir, write
+from capture_local import encode, private_dir, syncdir
 from hold_resume import APPS, DATA, exclusive_lock, signal_plan, start_plan
 
 RECORD = target.RUN / "active-target.json"
@@ -35,7 +36,11 @@ def enroll(approval):
     with exclusive_lock(LOCK):
         record = target.probe()
         private_dir(RECORD.parent)
-        write(RECORD, encode(record))  # exclusive, never replace
+        fd = os.open(RECORD, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(encode(record))
+            f.flush()
+            os.fsync(f.fileno())
         syncdir(RECORD.parent)
         return record_id(record)
 
