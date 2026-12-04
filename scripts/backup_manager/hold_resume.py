@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import stat
 
-from capture_local import private_dir, syncdir, write
+from capture_local import private_dir, syncdir
 
 APPS = ("backend", "websocket", "frontend")
 DATA = ("db", "redis-cache", "redis-queue")
@@ -78,7 +78,12 @@ class Journal:
     def mark(self, phase):
         require(re.fullmatch("[A-Z0-9_-]+", phase), "Invalid phase")
         self.seq += 1
-        write(self.directory / ("%03d-%s" % (self.seq, phase)), b"\n")
+        p = self.directory / ("%03d-%s" % (self.seq, phase))
+        with os.fdopen(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                               0o600), "wb") as f:
+            f.write(b"\n")
+            f.flush()
+            os.fsync(f.fileno())
         syncdir(self.directory)
 
 
@@ -92,7 +97,8 @@ def execute(ids, lock_path, journal_path, adapter, capture, publish):
     assert_held(ids, stopped): recheck ingress closed, identities, exact app
       state, data/Redis health, no other attachment writers. When all apps are
       stopped, also prove no DB writers/events/clients except the scoped probe.
-    stop_app(command, cid): execute TERM only, bounded poll, acceptable exit;
+    stop_app(command, cid): validate legacy TERM intent; reviewed adapter chooses
+      exact authorized stop method, bounded poll, acceptable exit;
       timeout or signal failure raises (no automatic escalation).
     start_app(command, cid): existing container only, wait readiness.
     assert_ready(ids): held ingress, all exact services, DB/site config and
