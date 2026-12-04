@@ -56,14 +56,15 @@ class WebsocketAuthorization:
             raise RuntimeError("Authorization directory not private")
         return fd
 
-    def _read(self, fd, record_id, cid):
+    def _read(self, fd, record_id, cid, historical=False):
         need(record_id == self.record_id and cid == self.cid, "Authorization target mismatch")
-        try:
-            os.stat(USED, dir_fd=fd, follow_symlinks=False)
-        except FileNotFoundError:
-            pass
-        else:
-            raise RuntimeError("Websocket exception already consumed")
+        if not historical:
+            try:
+                os.stat(USED, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise RuntimeError("Websocket exception already consumed")
         with os.fdopen(os.open(RECEIPT, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                                dir_fd=fd), "rb") as f:
             s = os.fstat(f.fileno())
@@ -86,14 +87,24 @@ class WebsocketAuthorization:
         now = self.clock()
         need(all(d.tzinfo is not None and d.utcoffset() is not None for d in (start,end,now)),
              "Authorization must use offset-aware time")
-        need(start <= now < end and timedelta(0) < end-start <= timedelta(hours=2),
-             "Authorization outside approved window")
+        need(timedelta(0) < end-start <= timedelta(hours=2),
+             "Invalid authorization window")
+        if not historical:
+            need(start <= now < end, "Authorization outside approved window")
         return data
 
     def require(self, record_id, cid):
         fd = self._open_dir()
         try:
             self._read(fd, record_id, cid)
+        finally:
+            os.close(fd)
+
+    def verify_historical(self, record_id, cid):
+        """Authenticate historical receipt bytes; NEVER grants permission."""
+        fd = self._open_dir()
+        try:
+            self._read(fd, record_id, cid, historical=True)
         finally:
             os.close(fd)
 
