@@ -13,6 +13,28 @@ class VerifiedLifecycleTests(unittest.TestCase):
         self.ctrl = vl.VerifiedLifecycle(self.record, self.gates)
         self.first = (123, "start", 456, ("config", "/test", "argv"))
 
+    def test_live_profile_config_pins_recomputed(self):
+        # Independently reconstruct the reviewed launch tuple, including the
+        # production OCI index identity rather than the isolated config ID.
+        from signal_lifecycle import config_fingerprint
+        from pathlib import Path
+        import re
+        launch = {
+            "backend": ["start.sh"],
+            "frontend": ["nginx-entrypoint.sh"],
+            "websocket": ["node", "/home/frappe/frappe-bench/apps/frappe/socketio.js"],
+        }
+        self.assertEqual(set(vl.LIVE_PROFILES), set(launch))
+        for name, cmd in launch.items():
+            obj = {"Image": "sha256:734b2ab96ad594a270a5878bd1b5d4df63325bd5ef4c6066b834661dd925209c",
+                   "Config": {"Cmd": cmd, "Entrypoint": ["/usr/local/bin/entrypoint.sh"],
+                              "User": "1000:1000", "WorkingDir": "/home/frappe/frappe-bench"}}
+            config, exe, argv = vl.LIVE_PROFILES[name]
+            self.assertRegex(config, r"^[0-9a-f]{64}$")
+            self.assertRegex(argv, r"^[0-9a-f]{64}$")
+            self.assertTrue(Path(exe).is_absolute())
+            self.assertEqual(config, config_fingerprint(obj, name))
+
     def test_exact_commands(self):
         self.assertEqual(vl.stop_command(self.ids,"frontend"),vl.DOCKER+("exec",self.ids["frontend"],"nginx","-s","quit"))
         self.assertEqual(vl.stop_command(self.ids,"backend"),vl.DOCKER+("kill","--signal=TERM",self.ids["backend"]))
