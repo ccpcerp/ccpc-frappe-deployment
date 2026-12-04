@@ -19,7 +19,11 @@ class ExecutionTests(unittest.TestCase):
         self.lock = self.root / "maintenance.lock"
         self.lock.touch(mode=0o600)
         self.ids = {s: str(i + 1) * 64 for i, s in enumerate(APPS + DATA)}
-        self.adapter = Mock()
+        self.adapter = Mock(spec_set=[
+            "preflight", "close_ingress", "assert_held", "stop_app",
+            "start_app", "assert_ready", "open_ingress", "assert_public",
+            "hold_on_failure",
+        ])
         self.capture = Mock(return_value=("local", "receipt"))
         self.publish = Mock(return_value="NAS receipt")
 
