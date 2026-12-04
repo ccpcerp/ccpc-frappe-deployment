@@ -95,6 +95,14 @@ def create(tag, role, secret):
     raise RuntimeError("Disposable DB not ready")
 
 
+def service_snapshot(record):
+    # Docker mount enumeration order is not a storage identity property.
+    # Preserve every mount field, normalizing only list ordering.
+    mounts = sorted(record["Mounts"],
+                    key=lambda m: json.dumps(m, sort_keys=True))
+    return [record["Id"], record["Image"], record["State"]["StartedAt"], mounts]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--approval", required=True)
@@ -124,8 +132,7 @@ def main():
         need(set(docker("ps", "-aq", "--no-trunc").splitlines()) == ids
              and set(docker("ps", "-q", "--no-trunc").splitlines()) == ids,
              "Recovery service inventory changed")
-        return [(r["Id"], r["Image"], r["State"]["StartedAt"], r["Mounts"])
-                for r in records]
+        return [service_snapshot(r) for r in records]
 
     baseline = existing()
     print("PASS: Four named recovery services verified, including preserved rollback proof", flush=True)
@@ -138,6 +145,7 @@ def main():
     tag = uuid.uuid4().hex[:16]
     work = Path(tempfile.mkdtemp(prefix="ccpc-backup-rehearsal-", dir="/var/tmp"))
     print("Private synthetic rehearsal:", work, flush=True)
+    (work / "services-before.json").write_text(json.dumps(baseline, sort_keys=True, indent=2) + "\n")
     secret = work / "root-secret"
     secret.write_text(secrets.token_hex(32) + "\n")
     src = create(tag, "source", secret)
@@ -193,9 +201,11 @@ WHERE TABLE_SCHEMA='{s}' ORDER BY TABLE_NAME;""")
         docker("stop", "--time", "30", cid)
         inspect(cid, tag, secret)
         docker("rm", "-v", cid)
-    need(existing() == baseline
-         and {x.name for x in Path("/sys/class/net").iterdir()} == {"lo"},
-         "Existing recovery environment changed")
+    after = existing()
+    (work / "services-after.json").write_text(json.dumps(after, sort_keys=True, indent=2) + "\n")
+    need(after == baseline, "Existing recovery service identity or mounts changed")
+    need({x.name for x in Path("/sys/class/net").iterdir()} == {"lo"},
+         "Recovery guest network isolation changed")
     print("PASS: Only the two disposable test containers removed; existing recovery services unchanged; private synthetic evidence retained")
     print("HOLD: Not a production capture, NAS test or application recovery rehearsal")
 
