@@ -102,10 +102,12 @@ def trust():
 
 def confirm(expected):
     # No redirected stdin or command-line flag substitutes for local operator.
-    with open("/dev/tty","r+",encoding="utf-8") as tty:
-        tty.write("Type exactly to confirm the separately approved operation:\n"+expected+"\n> ")
-        tty.flush()
-        need(tty.readline().rstrip("\r\n")==expected,"Operator did not confirm")
+    # Open separate unidirectional streams: terminals are not seekable.
+    with open("/dev/tty","w",encoding="utf-8") as out:
+        out.write("Type exactly to confirm the separately approved operation:\n"+expected+"\n> ")
+        out.flush()
+    with open("/dev/tty","r",encoding="utf-8") as inp:
+        need(inp.readline().rstrip("\r\n")==expected,"Operator did not confirm")
 
 def validate_run(run):
     need(isinstance(run,str) and re.fullmatch("[0-9a-f]{32}",run),"Invalid approved run ID")
@@ -151,6 +153,7 @@ def issue(m,run,ref):
              "Managed roots already exist; inspect, never retry")
         # Fail before creating run records if the coordinated window is not quiet.
         mg.caddy_guard()
+        mg.public_ping(HOST)
         running,allowed,addresses=mg.live_inventory(record)
         mg.host_quiet(addresses)
         mg.app_quiet(running)
@@ -158,7 +161,6 @@ def issue(m,run,ref):
         for n in t.APPS:
             m["verified_lifecycle"].snapshot(record["services"][n]["id"],n,record)
         fc.capacity(t.RUN,fc.allowance(record))
-        mg.public_ping(HOST)
         need(t.probe()==record,"Active identity changed")
         start=datetime.now(timezone.utc)
         end=start+timedelta(minutes=WINDOW)
