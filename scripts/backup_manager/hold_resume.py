@@ -1,0 +1,163 @@
+"""First active-target backup orchestration. Library only; no live adapter or CLI.
+
+The adapter must hold the reviewed shared maintenance lock throughout and
+independently prove live identity, routes, writer exclusion and health.
+No automatic rollback, forced termination, stale target or failure retry.
+"""
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import stat
+
+from capture_local import private_dir, syncdir, write
+
+APPS = ("backend", "websocket", "frontend")
+DATA = ("db", "redis-cache", "redis-queue")
+SOCKET = "ccpc-erpnext-upstream.socket"
+PROXY = "ccpc-erpnext-upstream.service"
+DOCKER = ("docker", "--host", "unix:///var/run/docker.sock")
+
+
+def require(ok, msg):
+    if not ok:
+        raise RuntimeError(msg)
+
+
+def validate_ids(ids):
+    require(set(ids) == set(APPS + DATA)
+            and len(set(ids.values())) == 6
+            and all(isinstance(x, str) and re.fullmatch("[0-9a-f]{64}", x)
+                    for x in ids.values()), "Invalid six active identities")
+
+
+def signal_plan(ids, service):
+    validate_ids(ids)
+    require(service in APPS, "Not an active application service")
+    # Send TERM only. Never docker stop's automatic SIGKILL fallback.
+    return DOCKER + ("kill", "--signal=TERM", ids[service])
+
+
+def start_plan(ids, service):
+    validate_ids(ids)
+    require(service in APPS, "Not an active application service")
+    return DOCKER + ("start", ids[service])
+
+
+@contextmanager
+def exclusive_lock(path):
+    """Existing root-private lock, never create/replace/unlink it."""
+    path = Path(path)
+    private_dir(path.parent)
+    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        s = os.fstat(fd)
+        require(stat.S_ISREG(s.st_mode) and s.st_uid == os.geteuid()
+                and not s.st_mode & 0o077 and s.st_nlink == 1,
+                "Unsafe maintenance lock")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        now = path.lstat()
+        require((s.st_dev, s.st_ino) == (now.st_dev, now.st_ino),
+                "Maintenance lock replaced")
+        yield
+    finally:
+        os.close(fd)
+
+
+class Journal:
+    """Exclusive root-private directory; immutable per-phase records."""
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        private_dir(self.directory.parent)
+        self.directory.mkdir(mode=0o700)
+        syncdir(self.directory.parent)
+        self.seq = 0
+
+    def mark(self, phase):
+        require(re.fullmatch("[A-Z0-9_-]+", phase), "Invalid phase")
+        self.seq += 1
+        write(self.directory / ("%03d-%s" % (self.seq, phase)), b"\n")
+        syncdir(self.directory)
+
+
+def execute(ids, lock_path, journal_path, adapter, capture, publish):
+    """Contract: adapter methods raise on any mismatch; commands are bounded.
+
+    preflight(ids): prove admitted live target, durable record, current routes,
+      all six services, no alternate writers, storage budget, no unresolved run.
+    close_ingress(): close correct socket AND service; verify no public/direct
+      route, drain or account for admitted requests before TERM.
+    assert_held(ids, stopped): recheck ingress closed, identities, exact app
+      state, data/Redis health, no other attachment writers. When all apps are
+      stopped, also prove no DB writers/events/clients except the scoped probe.
+    stop_app(command, cid): execute TERM only, bounded poll, acceptable exit;
+      timeout or signal failure raises (no automatic escalation).
+    start_app(command, cid): existing container only, wait readiness.
+    assert_ready(ids): held ingress, all exact services, DB/site config and
+      scheduler policy, static frontend address, internal HTTP readiness.
+    open_ingress(): open only verified candidate proxy; if ambiguous, close.
+    assert_public(ids): verify candidate-only routing and public health.
+    hold_on_failure(): bounded close of candidate ingress only after identity
+      proof; never start/stop unrelated objects; if uncertain, raise.
+    capture(check_quiet): return independently verified local set and receipt.
+    publish(local, receipt): after resumption; failure leaves local set intact.
+
+    All live adapters and operator approval gates require separate review.
+    A failure after hold starts leaves ingress held for reviewed recovery.
+    A publication failure must NOT interrupt already resumed production.
+    """
+    validate_ids(ids)
+    with exclusive_lock(lock_path):
+        adapter.preflight(ids)
+        journal = Journal(journal_path)
+        journal.mark("PREFLIGHT_PASS")
+        journal.mark("HOLD_ATTEMPTED")
+        try:
+            adapter.close_ingress()
+            stopped = ()
+            adapter.assert_held(ids, stopped)
+            journal.mark("INGRESS_HELD")
+            for service in reversed(APPS):
+                journal.mark("STOP_" + service.upper() + "_ATTEMPTED")
+                adapter.stop_app(signal_plan(ids, service), ids[service])
+                stopped += (service,)
+                adapter.assert_held(ids, stopped)
+                journal.mark("STOP_" + service.upper() + "_PASS")
+
+            def quiet():
+                adapter.assert_held(ids, stopped)
+
+            local, receipt = capture(quiet)
+            quiet()
+            journal.mark("LOCAL_CAPTURE_PASS")
+            for service in APPS:
+                journal.mark("START_" + service.upper() + "_ATTEMPTED")
+                adapter.start_app(start_plan(ids, service), ids[service])
+                stopped = tuple(s for s in stopped if s != service)
+                adapter.assert_held(ids, stopped)
+                journal.mark("START_" + service.upper() + "_PASS")
+            adapter.assert_ready(ids)
+            journal.mark("CANDIDATE_READY")
+            journal.mark("REOPEN_ATTEMPTED")
+            adapter.open_ingress()
+            adapter.assert_public(ids)
+            journal.mark("PUBLIC_RESUMED")
+        except BaseException:
+            # Preserve partial journal and local set. If even the hold fails,
+            # report that separately; do not claim ingress is safely closed.
+            try:
+                adapter.hold_on_failure()
+                journal.mark("FAILURE_INGRESS_HELD")
+            except BaseException:
+                journal.mark("FAILURE_INGRESS_UNVERIFIED")
+            raise
+        journal.mark("NAS_ATTEMPTED")
+        try:
+            result = publish(local, receipt)
+        except BaseException:
+            journal.mark("NAS_FAILED_LOCAL_PRESERVED")
+            raise
+        journal.mark("NAS_VERIFIED")
+        return result
