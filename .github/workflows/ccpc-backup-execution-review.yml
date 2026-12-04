@@ -1,4 +1,5 @@
 name: CCPC backup execution review
+# Bounded verification of corrected adapter mock specification (3c867df).
 on:
   push:
     branches:
