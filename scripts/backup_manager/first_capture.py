@@ -16,7 +16,7 @@ import publish_nas as pub
 from nas_mount import NasMount
 from bound_run import execute_bound, private
 from manual_gates import ManualGates, SCOPE
-from recovery_plan import read_journal
+from recovery_plan import read_journal, NORMAL
 
 RUNS=target.RUN/"managed-backup-runs"
 SETS=target.RUN/"managed-backup-sets"
@@ -65,7 +65,7 @@ def prior_runs(current):
             need(not os.path.lexists(p/"journal"),"Current run already attempted")
         else:
             phases=read_journal(p/"journal")
-            need(phases[-1]=="NAS_VERIFIED","Unresolved previous run")
+            need(phases==NORMAL,"Unresolved or invalid previous run")
     for p in SETS.iterdir():
         need(re.fullmatch(r"[0-9a-f]{32}",p.name) is not None,
              "Unresolved local backup staging or unknown entry")
