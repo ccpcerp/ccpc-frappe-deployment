@@ -18,7 +18,7 @@ LIVE_IMAGE = "sha256:734b2ab96ad594a270a5878bd1b5d4df63325bd5ef4c6066b834661dd92
 LIVE_PROFILES = {
     "backend": ("ce2e6e04b9c2c09235c705ba24f7ae76de8a4564a5a2117b96ee9a704adccbdc", "/usr/local/bin/python3.14", "8bbce3720be5532820bfd0d2267e2f37d66989a6199d64062abe27332fb8b084"),
     "frontend": ("abd6292f39af95d23a7199bf89e4d7541f528c0fbaabed7b775f548673a4a05f", "/usr/bin/bash", "ae841ffb3d34ea82ad959341a1461278b309b410ddb29d46ba26fbb17be0dd3a"),
-    "websocket": ("650ee2eaaf7c06a9400252cb5e0e773651cc421d0c0107dad7271b8754973", "/home/frappe/.nvm/versions/node/v24.13.0/bin/node", "2e690aadb804dbf7e134f621bf59a60f8bdee04eb0b4ef1e6776f54b51e9d323"),
+    "websocket": ("650ee2eaaf7c06a9400252cb5e0e773651cc421d0c0107dad5797271b8754973", "/home/frappe/.nvm/versions/node/v24.13.0/bin/node", "2e690aadb804dbf7e134f621bf59a60f8bdee04eb0b4ef1e6776f54b51e9d323"),
 }
 EXIT_CODES = {"frontend": 0, "backend": 0, "websocket": 137}
 
