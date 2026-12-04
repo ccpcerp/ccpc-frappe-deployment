@@ -79,7 +79,7 @@ class RecoveryTests(unittest.TestCase):
             for phase in phases("STOP_FRONTEND_PASS"):
                 j.mark(phase)
             for f in p.iterdir():
-                f.chmod(0o600)
+                self.assertEqual(f.stat().st_mode & 0o777,0o600)
             self.assertEqual(read_journal(p),phases("STOP_FRONTEND_PASS"))
             (p/"001-PREFLIGHT_PASS").write_text("changed")
             with self.assertRaises(RuntimeError):
@@ -113,6 +113,22 @@ class BindingTests(unittest.TestCase):
         self.assertTrue((self.dir/USED).is_file())
         with self.assertRaises(RuntimeError):
             ctrl.gates.require_websocket_authorization(self.record,self.ids["websocket"])
+
+    def test_historical_receipt_not_reauthorization(self):
+        self.auth.consume(br.sc.record_id(self.record),self.ids["websocket"])
+        self.auth.clock=lambda:self.now+timedelta(hours=3)
+        self.auth.verify_historical(br.sc.record_id(self.record),self.ids["websocket"])
+        with self.assertRaises(RuntimeError):
+            self.auth.require(br.sc.record_id(self.record),self.ids["websocket"])
+        with (self.dir/RECEIPT).open("ab") as f:
+            f.write(b" ")
+        with self.assertRaises(RuntimeError):
+            self.auth.verify_historical(br.sc.record_id(self.record),self.ids["websocket"])
+
+    def test_orchestration_exact_path_and_lock(self):
+        with patch.object(br,"execute",return_value="receipt") as run:
+            self.assertEqual(br.execute_bound(self.record,self.auth,Mock(),Mock(),Mock()),"receipt")
+            self.assertEqual(run.call_args.args[:3],(self.ids,br.sc.LOCK,self.dir/"journal"))
 
     def test_existing_journal_rejected(self):
         (self.dir/"journal").mkdir()
