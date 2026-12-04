@@ -98,6 +98,11 @@ def inspect_recovery(record,authorization):
     Authenticated run identity is supplied independently by the caller.
     The consumed receipt may be expired, so recovery is not a reauthorization.
     """
+    with exclusive_lock(sc.LOCK):
+        return inspect_recovery_locked(record,authorization)
+
+def inspect_recovery_locked(record,authorization):
+    """Caller holds exact existing maintenance lock; no service mutation."""
     need(type(authorization) is WebsocketAuthorization
          and sc.record_id(record)==authorization.record_id
          and record["services"]["websocket"]["id"]==authorization.cid,
@@ -105,34 +110,33 @@ def inspect_recovery(record,authorization):
     private(authorization.directory.parent)
     private(authorization.directory)
     journal=authorization.directory/"journal"
-    with exclusive_lock(sc.LOCK):
-        need(sc.load_record()==record,"Enrolled target changed")
-        authorization.verify_historical(sc.record_id(record),authorization.cid)
-        phases=read_journal(journal)
-        ids={n:v["id"] for n,v in record["services"].items()}
-        target.validate_ids(ids)
-        def states():
-            result={}
-            for n in APPS:
-                o=json.loads(target.docker("inspect",ids[n]))[0]
-                running=o["State"]["Running"]
-                need(type(running) is bool and target.identity(o,n,ids[n],running)==record["services"][n],
-                     "Application identity changed")
-                result[n]=o["State"]
-            return result
-        first=states()
-        socket=target.prop(target.SOCKET,"ActiveState")
-        proxy=target.prop(target.UNIT.name,"ActiveState")
-        need(socket in ("active","inactive") and proxy in
-             (("active","inactive") if socket=="active" else ("inactive",)),
-             "Ingress state ambiguous")
-        stopped=tuple(n for n in reversed(APPS) if not first[n]["Running"])
-        need(target.probe(stopped,socket)==record,"Target/data/proxy identity changed")
+    need(sc.load_record()==record,"Enrolled target changed")
+    authorization.verify_historical(sc.record_id(record),authorization.cid)
+    phases=read_journal(journal)
+    ids={n:v["id"] for n,v in record["services"].items()}
+    target.validate_ids(ids)
+    def states():
+        result={}
         for n in APPS:
-            if first[n]["Running"]:
-                snapshot(ids[n],n,record)
-        need(states()==first and read_journal(journal)==phases
-             and target.prop(target.SOCKET,"ActiveState")==socket
-             and target.probe(stopped,socket)==record,
-             "Recovery state changed during inspection")
-        return classify(phases,first,socket)
+            o=json.loads(target.docker("inspect",ids[n]))[0]
+            running=o["State"]["Running"]
+            need(type(running) is bool and target.identity(o,n,ids[n],running)==record["services"][n],
+                 "Application identity changed")
+            result[n]=o["State"]
+        return result
+    first=states()
+    socket=target.prop(target.SOCKET,"ActiveState")
+    proxy=target.prop(target.UNIT.name,"ActiveState")
+    need(socket in ("active","inactive") and proxy in
+         (("active","inactive") if socket=="active" else ("inactive",)),
+         "Ingress state ambiguous")
+    stopped=tuple(n for n in reversed(APPS) if not first[n]["Running"])
+    need(target.probe(stopped,socket)==record,"Target/data/proxy identity changed")
+    for n in APPS:
+        if first[n]["Running"]:
+            snapshot(ids[n],n,record)
+    need(states()==first and read_journal(journal)==phases
+         and target.prop(target.SOCKET,"ActiveState")==socket
+         and target.probe(stopped,socket)==record,
+         "Recovery state changed during inspection")
+    return classify(phases,first,socket)
