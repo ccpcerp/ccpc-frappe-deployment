@@ -110,13 +110,25 @@ def main():
     need(docker("info", "--format", "{{.Name}}").split(".")[0] == "ccpc-recovery"
          and docker("info", "--format", "{{.DockerRootDir}}") == "/var/lib/ccpc-recovery-docker",
          "Wrong Docker daemon")
+    names = ("ccpc-recovery-mariadb", "ccpc-recovery-redis-cache",
+             "ccpc-recovery-redis-queue", "ccpc-rollback-proof-mariadb-20261203")
+
     def existing():
-        return [docker("inspect", "--format", "{{.Id}} {{.Image}} {{.State.Running}} {{.State.StartedAt}}",
-                       "ccpc-recovery-" + name)
-                for name in ("mariadb", "redis-cache", "redis-queue")]
+        records = [json.loads(docker("inspect", name))[0] for name in names]
+        need(all(r["Name"] == "/" + name and r["State"]["Running"]
+                 for name, r in zip(names, records)), "Expected recovery service not running")
+        need(records[3]["Image"] == IMAGE
+             and records[3]["HostConfig"]["NetworkMode"] == "none",
+             "Rollback proof identity or isolation mismatch")
+        ids = {r["Id"] for r in records}
+        need(set(docker("ps", "-aq", "--no-trunc").splitlines()) == ids
+             and set(docker("ps", "-q", "--no-trunc").splitlines()) == ids,
+             "Recovery service inventory changed")
+        return [(r["Id"], r["Image"], r["State"]["StartedAt"], r["Mounts"])
+                for r in records]
+
     baseline = existing()
-    need(all(" true " in line for line in baseline)
-         and len(docker("ps", "-q").splitlines()) == 3, "Recovery service inventory changed")
+    print("PASS: Four named recovery services verified, including preserved rollback proof", flush=True)
     image = json.loads(docker("image", "inspect", IMAGE))[0]
     need(image["Id"] == IMAGE and image["Architecture"] == "amd64"
          and image["Os"] == "linux" and image["RootFS"]["Layers"] == LAYERS,
@@ -181,7 +193,7 @@ WHERE TABLE_SCHEMA='{s}' ORDER BY TABLE_NAME;""")
         docker("stop", "--time", "30", cid)
         inspect(cid, tag, secret)
         docker("rm", "-v", cid)
-    need(existing() == baseline and len(docker("ps", "-q").splitlines()) == 3
+    need(existing() == baseline
          and {x.name for x in Path("/sys/class/net").iterdir()} == {"lo"},
          "Existing recovery environment changed")
     print("PASS: Only the two disposable test containers removed; existing recovery services unchanged; private synthetic evidence retained")
