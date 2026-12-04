@@ -1,5 +1,5 @@
 name: CCPC backup execution review
-# Bounded synthetic regression of signal-aware service adapter; no live access.
+# Bounded synthetic regression including recovery executor and exact source bundle; no live access.
 on:
   push:
     branches:
