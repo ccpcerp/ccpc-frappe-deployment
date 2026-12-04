@@ -1,0 +1,181 @@
+"""Synthetic orchestration regression tests; no Docker, systemd or real NAS."""
+from contextlib import contextmanager
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock
+
+from backup_set import verify
+from capture_local import produce
+from hold_resume import APPS, DATA, execute, exclusive_lock, signal_plan
+from publish_nas import publish
+
+
+class ExecutionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.lock = self.root / "maintenance.lock"
+        self.lock.touch(mode=0o600)
+        self.ids = {s: str(i + 1) * 64 for i, s in enumerate(APPS + DATA)}
+        self.adapter = Mock()
+        self.capture = Mock(return_value=("local", "receipt"))
+        self.publish = Mock(return_value="NAS receipt")
+
+    def run_backup(self):
+        return execute(self.ids, self.lock, self.root / "journal",
+                       self.adapter, self.capture, self.publish)
+
+    def test_order(self):
+        timeline = Mock()
+        timeline.attach_mock(self.adapter, "adapter")
+        timeline.attach_mock(self.capture, "capture")
+        timeline.attach_mock(self.publish, "publish")
+        self.assertEqual(self.run_backup(), "NAS receipt")
+        names = [c[0] for c in timeline.mock_calls]
+        self.assertLess(names.index("adapter.close_ingress"), names.index("adapter.stop_app"))
+        self.assertLess(names.index("capture"), names.index("adapter.start_app"))
+        self.assertLess(names.index("adapter.assert_public"), names.index("publish"))
+        stops = [c.args[1] for c in self.adapter.stop_app.call_args_list]
+        starts = [c.args[1] for c in self.adapter.start_app.call_args_list]
+        self.assertEqual(stops, [self.ids[s] for s in reversed(APPS)])
+        self.assertEqual(starts, [self.ids[s] for s in APPS])
+        self.assertTrue(any(p.name.endswith("NAS_VERIFIED") for p in (self.root / "journal").iterdir()))
+
+    def test_wrong_target(self):
+        self.ids["backend"] = self.ids["db"]
+        with self.assertRaises(RuntimeError):
+            self.run_backup()
+        self.adapter.preflight.assert_not_called()
+
+    def test_no_data_stop(self):
+        with self.assertRaises(RuntimeError):
+            signal_plan(self.ids, "db")
+        self.assertIn("--signal=TERM", signal_plan(self.ids, "websocket"))
+
+    def test_lock_conflict(self):
+        with exclusive_lock(self.lock):
+            with self.assertRaises(BlockingIOError):
+                self.run_backup()
+        self.adapter.preflight.assert_not_called()
+
+    def test_preflight_failure(self):
+        self.adapter.preflight.side_effect = RuntimeError("wrong route")
+        with self.assertRaises(RuntimeError):
+            self.run_backup()
+        self.adapter.close_ingress.assert_not_called()
+
+    def test_stop_timeout(self):
+        self.adapter.stop_app.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            self.run_backup()
+        self.adapter.hold_on_failure.assert_called_once()
+        self.capture.assert_not_called()
+        self.adapter.open_ingress.assert_not_called()
+
+    def test_capture_failure(self):
+        self.capture.side_effect = ValueError("bad capture")
+        with self.assertRaises(ValueError):
+            self.run_backup()
+        self.adapter.hold_on_failure.assert_called_once()
+        self.adapter.start_app.assert_not_called()
+        self.publish.assert_not_called()
+
+    def test_failed_resume(self):
+        self.adapter.assert_ready.side_effect = RuntimeError("bad IP")
+        with self.assertRaises(RuntimeError):
+            self.run_backup()
+        self.adapter.open_ingress.assert_not_called()
+        self.adapter.hold_on_failure.assert_called_once()
+
+    def test_failed_public_probe(self):
+        self.adapter.assert_public.side_effect = RuntimeError("bad route")
+        with self.assertRaises(RuntimeError):
+            self.run_backup()
+        self.adapter.hold_on_failure.assert_called_once()
+        self.publish.assert_not_called()
+
+    def test_nas_failure_no_outage(self):
+        self.publish.side_effect = OSError("NAS missing")
+        with self.assertRaises(OSError):
+            self.run_backup()
+        self.adapter.assert_public.assert_called_once()
+        self.adapter.hold_on_failure.assert_not_called()
+        self.assertTrue(any(p.name.endswith("NAS_FAILED_LOCAL_PRESERVED")
+                            for p in (self.root / "journal").iterdir()))
+
+
+class PublicationTests(unittest.TestCase):
+    def setUp(self):
+        local = tempfile.TemporaryDirectory()
+        remote = tempfile.TemporaryDirectory(dir="/dev/shm")
+        self.addCleanup(local.cleanup)
+        self.addCleanup(remote.cleanup)
+        self.root = Path(local.name)
+        self.remote = Path(remote.name)
+        site = self.root / "ccpcerp.local"
+        for kind in ("public", "private"):
+            folder = site / kind / "files"
+            folder.mkdir(parents=True)
+            (folder / "fixture.txt").write_text(kind)
+        (site / "site_config.json").write_text('{"encryption_key":"synthetic"}')
+        (self.root / "common_site_config.json").write_text("{}")
+        sets = self.root / "sets"
+        sets.mkdir(mode=0o700)
+        target = "a" * 64
+        self.local, self.receipt = produce(
+            sets, site, target, "daily", {"target": target}, lambda: None,
+            lambda raw: raw.write_text("synthetic SQL"), verify)
+        self.modes = []
+
+    @contextmanager
+    def mount(self, mode):
+        self.modes.append("enter-" + mode)
+        try:
+            yield self.remote
+        finally:
+            self.modes.append("exit-" + mode)
+
+    def guard(self, root, mode):
+        self.assertEqual(root, self.remote)
+        return mode
+
+    def test_publish(self):
+        self.assertEqual(publish(self.local, self.receipt, self.mount, self.guard), self.receipt)
+        self.assertEqual(self.modes, ["enter-rw", "exit-rw", "enter-ro", "exit-ro"])
+        self.assertEqual(verify(self.remote / self.local.name, self.receipt["target"]), self.receipt)
+
+    def test_collision_preserved(self):
+        dest = self.remote / self.local.name
+        dest.mkdir()
+        (dest / "keep").write_text("old")
+        with self.assertRaises(RuntimeError):
+            publish(self.local, self.receipt, self.mount, self.guard)
+        self.assertEqual((dest / "keep").read_text(), "old")
+
+    def test_missing_mount(self):
+        with self.assertRaises(RuntimeError):
+            publish(self.local, self.receipt, self.mount, lambda *a: None)
+        self.assertEqual(list(self.remote.iterdir()), [])
+
+    def test_readback_failure(self):
+        @contextmanager
+        def bad_mount(mode):
+            if mode == "ro":
+                (self.remote / self.local.name / "database.sql.gz").write_text("bad")
+            yield self.remote
+        with self.assertRaises(ValueError):
+            publish(self.local, self.receipt, bad_mount, self.guard)
+        self.assertEqual(verify(self.local, self.receipt["target"]), self.receipt)
+
+    def test_same_filesystem(self):
+        @contextmanager
+        def bad_mount(mode):
+            yield self.root
+        with self.assertRaises(RuntimeError):
+            publish(self.local, self.receipt, bad_mount, lambda *a: "local")
+
+
+if __name__ == "__main__":
+    unittest.main()
