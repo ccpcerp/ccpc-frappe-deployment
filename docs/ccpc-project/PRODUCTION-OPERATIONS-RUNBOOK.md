@@ -71,8 +71,8 @@ Keep a separate root-private local backup directory outside Frappe native tempor
 | Dedicated daily NAS root and synthetic encrypted SMB publication/readback | PASS; reuse capability evidence, check actual mount on each publication |
 | Isolated native Nginx quit, websocket-only forced exit, backend TERM and ordered same-ID restart | PASS on actual candidate image; do not repeat identical rehearsal |
 | Live process/executable/launch comparison | All three executable and argv hashes match; raw config hashes reconciled by verified OCI digest chain |
-| Corrected review adapter and hosted regression | 84/84 synthetic tests PASS; not a live executable backup manager |
-| Durable scoped approval, alternate-route/writer exclusion, partial failure recovery | Pending |
+| Corrected review adapter and hosted regression | 92/92 synthetic and filesystem tests PASS; not a live executable backup manager |
+| Durable scoped approval, alternate-route/writer exclusion, partial failure recovery | Receipt validation/one-use marker tested; live integration, actual gates and recovery pending |
 | First active local capture, NAS publication and independent restoration | Pending |
 | Host timer, recurring interruption policy, retention and boot | Not enabled |
 
@@ -139,7 +139,7 @@ For each incident/operation record timestamp, environment, active release/target
 | Phase 1 public page load and prior UAT | Operator-confirmed |
 | Original pre-cutover backup/NAS and isolated restoration | Verified previous checkpoint; not active-target backup |
 | Active target identity, backup directory, existing schedules, NAS mount/capacity | Read-only inspection and enrollment PASS; refresh volatile checks |
-| Active-target consistent backup script and isolated tests | Review modules, isolated lifecycle and 84 synthetic tests PASS; live gates/recovery pending |
+| Active-target consistent backup script and isolated tests | Review modules, isolated lifecycle and 92 synthetic/filesystem tests PASS; live gates/recovery pending |
 | First active local + independent NAS backup and isolated restore | Pending separate approval |
 | Host timer, retention dry-run and failure alerts | Pending design/test/activation approval |
 | Active-target boot record, controlled boot helper and offline rehearsal | Pending |
