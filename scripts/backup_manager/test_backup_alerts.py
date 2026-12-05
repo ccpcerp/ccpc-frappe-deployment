@@ -1,0 +1,58 @@
+from datetime import datetime
+from pathlib import Path
+import tempfile
+import unittest
+from zoneinfo import ZoneInfo
+from backup_alerts import event,dispatch,enqueue,EVENTS
+
+DUE=datetime(2026,12,5,2,tzinfo=ZoneInfo("Asia/Manila"))
+TARGET="a"*64
+
+
+class AlertTests(unittest.TestCase):
+    def setUp(self):
+        t=tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.root=Path(t.name)
+        self.lock=self.root/"lock"
+        self.lock.touch(mode=0o600)
+        self.item=event(TARGET,DUE,"NAS_FAILED_LOCAL_PRESERVED")
+
+    def test_fixed_message_and_quiet(self):
+        self.assertIsNone(event(TARGET,DUE,"CURRENT_PAIR_VERIFIED"))
+        self.assertIsNone(event(TARGET,DUE,"REVIEW_CAPTURE_ELIGIBILITY"))
+        for code in EVENTS: self.assertEqual(event(TARGET,DUE,code)["code"],code)
+        with self.assertRaises(ValueError): event(TARGET,DUE,"secret traceback")
+
+    def test_ack_once_and_deduplicate(self):
+        sent=[]
+        def send(e): sent.append(e);return e["event_id"]
+        self.assertEqual(dispatch(self.root,self.lock,self.item,send),"ACCEPTED")
+        self.assertEqual(dispatch(self.root,self.lock,self.item,send),"ALREADY_ACCEPTED")
+        self.assertEqual(sent,[self.item])
+
+    def test_failure_no_blind_resend(self):
+        def fail(e): raise OSError("private secret")
+        self.assertEqual(dispatch(self.root,self.lock,self.item,fail),"REVIEW_DELIVERY_UNKNOWN")
+        self.assertEqual(dispatch(self.root,self.lock,self.item,lambda e:self.fail("duplicate send")),
+                         "REVIEW_DELIVERY_UNKNOWN")
+        d=self.root/self.item["event_id"]
+        self.assertNotIn("private secret",(d/"event.json").read_text())
+        self.assertFalse((d/"accepted.json").exists())
+
+    def test_bad_ack_and_ambiguous_state(self):
+        self.assertEqual(dispatch(self.root,self.lock,self.item,lambda e:"wrong"),"REVIEW_DELIVERY_UNKNOWN")
+        self.assertFalse((self.root/self.item["event_id"]/"accepted.json").exists())
+
+    def test_envelope_tampering(self):
+        with self.assertRaises(ValueError): dispatch(self.root,self.lock,dict(self.item,message="secret"),lambda e:None)
+
+    def test_incomplete_outbox_refused(self):
+        (self.root/self.item["event_id"]).mkdir(mode=0o700)
+        with self.assertRaises(OSError): dispatch(self.root,self.lock,self.item,lambda e:None)
+
+    def test_new_slot_and_new_code_are_distinct(self):
+        self.assertNotEqual(self.item["event_id"],event(TARGET,DUE,"UNRESOLVED_ATTEMPT")["event_id"])
+
+
+if __name__=="__main__": unittest.main()
