@@ -277,7 +277,7 @@ def main():
     create("db",DB,["--mount","type=volume,src="+P+"-db,dst=/var/lib/mysql","--env-file",str(env)],
            ["--event-scheduler=OFF","--character-set-server=utf8mb4","--collation-server=utf8mb4_unicode_ci"])
     for n in ("cache","queue"):
-        create(n,REDIS,["--mount","type=volume,src="+P+"-"+n,dst=/data"],[])
+        create(n,REDIS,["--mount", "type=volume,src="+P+"-"+n+",dst=/data"],[])
     for n in ("db","cache","queue"):
         docker("start",ids[n])
     guard()
