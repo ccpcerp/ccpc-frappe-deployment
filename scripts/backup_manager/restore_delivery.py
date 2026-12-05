@@ -109,7 +109,7 @@ def cipher_receipt(data, sha, size):
 
 def passphrase(twice=False):
     # Never accept redirected stdin or fall back to echoed password entry.
-    with open("/dev/tty", "r+") as terminal, warnings.catch_warnings():
+    with open("/dev/tty", "w", encoding="utf-8") as terminal, warnings.catch_warnings():
         need(os.isatty(terminal.fileno()), "Private terminal required")
         warnings.simplefilter("error", getpass.GetPassWarning)
         p = getpass.getpass("Private transfer passphrase (not shown): ", stream=terminal)
@@ -146,9 +146,11 @@ def crypt(data, password, decrypt=False):
 
 
 def confirmation(message):
-    with open("/dev/tty", "r+") as terminal:
+    # As in the proven capture launcher, use separate nonseekable streams.
+    with open("/dev/tty", "w", encoding="utf-8") as terminal:
         terminal.write("Type exactly to confirm:\n"+message+"\n> ")
         terminal.flush()
+    with open("/dev/tty", "r", encoding="utf-8") as terminal:
         need(terminal.readline().rstrip("\r\n") == message, "Local confirmation mismatch")
 
 
@@ -216,14 +218,20 @@ class Wire:
         data = memoryview((text+"\n").encode("ascii"))
         while data:
             self.ready(True)
-            n = os.write(self.fd, data)
+            try:
+                n = os.write(self.fd, data)
+            except BlockingIOError:
+                continue
             need(n > 0, "Transfer peer closed")
             data = data[n:]
 
     def get(self):
         while b"\n" not in self.buf:
             self.ready()
-            data = os.read(self.fd, 4096)
+            try:
+                data = os.read(self.fd, 4096)
+            except BlockingIOError:
+                continue
             need(bool(data), "Transfer peer closed")
             self.buf.extend(data)
             need(len(self.buf) <= 8192, "Oversize transfer frame")
@@ -309,6 +317,7 @@ def receive(approval, sha, size):
     try:
         tty.setraw(fd)
         os.write(fd, ("RECEIVER READY (detach with Ctrl+]): "+nonce+"\r\n").encode("ascii"))
+        os.set_blocking(fd, False)
         wire = Wire(fd)
         # Longer initial readiness window allows operator to detach and run sender.
         wire.ready = lambda writing=False: ready_guest(wire, writing)
@@ -322,6 +331,7 @@ def receive(approval, sha, size):
         guest_guard()
         wire.put(PREFIX+"COMPLETE "+nonce+" "+SHA)
     finally:
+        os.set_blocking(fd, True)
         termios.tcsetattr(fd, termios.TCSADRAIN, original)
         os.close(fd)
     print("PASS: Offline guest plaintext archive matches independent original receipt")
@@ -356,7 +366,7 @@ def send(approval, nonce, sha, size):
         sock.connect(str(SERIAL))
         peer_pid, peer_uid, _ = struct.unpack("3i",sock.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
         need(peer_pid == int(match.group(1)) and peer_uid == 1000, "Wrong QEMU peer identity")
-        sock.setblocking(True)
+        sock.setblocking(False)
         send_stream(Wire(sock.fileno()), encrypted, nonce, sha, size)
     print("PASS: Exact offline guest acknowledged independently verified original backup SHA256")
     print("HOLD: Reattach guest and confirm final status; no restore")

@@ -5,6 +5,7 @@ from pathlib import Path
 import socket
 import tempfile
 import threading
+import tty
 import unittest
 from unittest.mock import patch
 
@@ -59,6 +60,41 @@ class DeliveryTests(unittest.TestCase):
             t.join(5)
             self.assertFalse(t.is_alive())
             self.assertEqual(errors,[])
+
+    def test_raw_pty_framed_stream(self):
+        master, slave = os.openpty()
+        data = b"Salted__"+b"encrypted fixture"*400
+        sha = d.digest(data)
+        nonce = "b"*32
+        errors = []
+        try:
+            tty.setraw(slave)
+            os.set_blocking(master,False)
+            os.set_blocking(slave,False)
+            with patch.object(d,"SIZE",len(data)-16):
+                def recv():
+                    try:
+                        wire = d.Wire(slave,5)
+                        self.assertEqual(d.receive_stream(wire,nonce,sha,len(data)),data)
+                        wire.put(d.PREFIX+"COMPLETE "+nonce+" "+d.SHA)
+                    except Exception as exc:
+                        errors.append(exc)
+                th = threading.Thread(target=recv)
+                th.start()
+                d.send_stream(d.Wire(master,5),data,nonce,sha,len(data))
+                th.join(5)
+                self.assertFalse(th.is_alive())
+                self.assertEqual(errors,[])
+        finally:
+            os.close(master)
+            os.close(slave)
+
+    def test_confirmation_uses_separate_nonseekable_streams(self):
+        from unittest.mock import mock_open, call
+        with patch("builtins.open", mock_open(read_data="approved\n")) as op:
+            d.confirmation("approved")
+            self.assertEqual(op.call_args_list,
+                [call("/dev/tty","w",encoding="utf-8"),call("/dev/tty","r",encoding="utf-8")])
 
     def test_wrong_sequence_and_hello_rejected(self):
         a,b=socket.socketpair()
