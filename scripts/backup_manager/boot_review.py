@@ -1,0 +1,79 @@
+"""Step 9C review-only cold boot coordinator. No live adapter or systemd unit.
+
+Requires a separately reviewed adapter, durable boot admission policy and
+exclusive existing maintenance lock. Unresolved previous attempts are held,
+not replayed. No backup, restore, remount, replacement or rollback operation.
+"""
+from pathlib import Path
+import os
+import re
+from hold_resume import APPS, DATA, DOCKER, Journal, exclusive_lock, validate_ids
+
+ORDER = DATA + APPS
+
+def need(ok, msg):
+    if not ok:
+        raise RuntimeError(msg)
+
+def plan(ids, running, *, storage_verified, journals_clear, barriers_clear,
+         ingress_held, policy_verified):
+    """Evidence must be independently collected on this boot under lock.
+    Only all-stopped cold starts qualify; partial starts require reconciliation.
+    A returned plan is never live authority.
+    """
+    validate_ids(ids)
+    need(set(running) == set(ORDER) and
+         all(type(v) is bool for v in running.values()), "Unknown service state")
+    for v in (storage_verified, journals_clear, barriers_clear,
+              ingress_held, policy_verified):
+        need(type(v) is bool and v, "Unverified boot prerequisite")
+    need(not any(running.values()), "Partial or existing startup: inspect, no replay")
+    return tuple((n, DOCKER + ("start", ids[n])) for n in ORDER)
+
+def execute(ids, boot_id, lock_path, root, adapter):
+    """Synthetic/review contract: adapter must independently authenticate
+    target and boot ID, mount LV/fs UUID and namespaces, exact proxy hold,
+    all journals and barrier releases, policy and absence of other writers.
+    assert_state rechecks exact running prefix, held routes and storage.
+    ready checks actual dependency health, not merely a running container.
+    No commands issued directly here; callbacks are not live proof.
+    """
+    validate_ids(ids)
+    need(isinstance(boot_id, str) and re.fullmatch(
+         r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", boot_id),
+         "Invalid boot identity")
+    root = Path(root)
+    need(root.is_absolute() and root.resolve() == root, "Unsafe journal root")
+    with exclusive_lock(lock_path):
+        directory = root / ("boot-" + boot_id)
+        need(not os.path.lexists(directory), "Existing boot attempt: inspect, no replay")
+        evidence = adapter.preflight(ids, boot_id)
+        commands = plan(ids, **evidence)
+        j = Journal(directory)
+        j.mark("PREFLIGHT_PASS")
+        started = ()
+        try:
+            for name, command in commands:
+                adapter.assert_state(ids, started)
+                j.mark("START_" + name.upper() + "_ATTEMPTED")
+                adapter.start(name, command, ids[name])
+                started += (name,)
+                adapter.assert_state(ids, started)
+                adapter.ready(name, ids[name])
+                j.mark("START_" + name.upper() + "_PASS")
+            adapter.assert_state(ids, started)
+            adapter.assert_ready(ids)
+            j.mark("CANDIDATE_READY")
+            adapter.assert_state(ids, started)
+            j.mark("ADMISSION_ATTEMPTED")
+            adapter.open_ingress()
+            adapter.assert_public(ids)
+            j.mark("PUBLIC_VERIFIED")
+        except BaseException:
+            try:
+                adapter.hold_on_failure()
+                j.mark("FAILURE_INGRESS_HELD")
+            except BaseException:
+                j.mark("FAILURE_INGRESS_UNVERIFIED")
+            raise
+        return "PUBLIC_VERIFIED"
