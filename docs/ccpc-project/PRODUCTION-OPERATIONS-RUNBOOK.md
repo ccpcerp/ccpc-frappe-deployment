@@ -2,6 +2,10 @@
 
 **Revision:** 2026-12-04 (Asia/Manila). **Status:** documentation approved for preparation; operational automation proposed, not installed or tested on the active server. Phase 1 cutover completed on operator evidence. This is the current day-to-day operating reference, not a grant of root access, maintenance approval or executable disaster recovery script.
 
+## Current restore correction — 2026-12-05 (Step 7C-06D)
+
+Operator read-only comparison reports only MariaDB Mounts array differs; full sorted mount dictionaries identical, import marker absent. Root cause is ordering-sensitive fingerprint, not an observed storage change. Review branch correction 6198ceeafcc99f8dc6cd6ccd32750d400acd1cf6, resume source blob 07490b40321ccde4e5bd12899441bf74d633ab4a; regression commit 0efcc3533cf94600dfd44c25e887ab599e89c4f2. Canonicalize complete mount dictionaries in both recorded checkpoint and current old_state, preserving duplicates and all other identity/stop guards at every later guard. Do not edit before.json or original executor. Reuse already verified resume-verified.py by exact deterministic two substitutions into fresh files, verify resulting Git blob and compile; no repeated backup, transfer, restart or duplicate resource creation. Hosted regression not yet verified; no actual import or restore completion. Proceed only on verified correction, existing approval and empty-DB guards. Preserve all objects on STOP. No PRODUCTION/shared DEVELOPMENT operation.
+
 ## 1. Start here: active production and authority
 
 Read [GitHub-first workflow](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) and the latest [current handoff](CURRENT-HANDOFF-5.md) before acting. [Production update runbook](PRODUCTION-UPDATE-RUNBOOK.md) governs future releases; [Phase 1 execution record](PHASE1-FINAL-EXECUTION-2026-12-03.md) preserves the one-shot deployment history. Older operations/recovery guides are historical where they conflict with the current topology.
