@@ -1,0 +1,419 @@
+{
+  "status": "OWNER_APPROVED_REVISED_ARCHITECTURE_PREPARATION_ONLY_NOT_EXECUTABLE",
+  "host": "ccpcerp-prod",
+  "site": "ccpcerp.local",
+  "old": {
+    "network": "ccpc_prod_erpnext_default",
+    "application_image": "sha256:4580454f7c43dd7c97b41f2fa1ac59b468e7d07759217a2e38e7ee711ee651d8",
+    "services": [
+      "ccpc_prod_erpnext-frontend-1",
+      "ccpc_prod_erpnext-websocket-1",
+      "ccpc_prod_erpnext-backend-1",
+      "ccpc_prod_erpnext-db-1",
+      "ccpc_prod_erpnext-redis-cache-1",
+      "ccpc_prod_erpnext-redis-queue-1"
+    ],
+    "protected_volumes": [
+      "ccpc_prod_erpnext_sites",
+      "ccpc_prod_erpnext_logs",
+      "ccpc_prod_erpnext_db-data",
+      "ccpc_prod_erpnext_redis-queue-data"
+    ]
+  },
+  "candidate": {
+    "network": {
+      "name": "ccpc_phase1_20261203_data",
+      "internal": true,
+      "ipam": "172.22.0.0/16"
+    },
+    "volumes": [
+      "ccpc_phase1_20261203_sites",
+      "ccpc_phase1_20261203_logs",
+      "ccpc_phase1_20261203_db-data",
+      "ccpc_phase1_20261203_redis-queue-data"
+    ],
+    "services": [
+      {
+        "name": "ccpc_phase1_20261203-db",
+        "image": "sha256:efb4959ef2c835cd735dbc388eb9ad6aab0c78dd64febcd51bc17481111890c4",
+        "network": "ccpc_phase1_20261203_data",
+        "alias": "phase1-db",
+        "mounts": [
+          {
+            "volume": "ccpc_phase1_20261203_db-data",
+            "destination": "/var/lib/mysql"
+          }
+        ],
+        "command": [
+          "--event-scheduler=OFF"
+        ],
+        "restart": "no",
+        "published_ports": [],
+        "secret_requirements": [
+          "new private root secret file",
+          "new scoped application database credential"
+        ],
+        "image_entrypoint": "OPERATOR_VERIFIED_DOCKER_ENTRYPOINT_SH_MARIADBD"
+      },
+      {
+        "name": "ccpc_phase1_20261203-redis-cache",
+        "image": "sha256:2cc044fc5a07c9b701f8f1255a309ae9ad7856e694ac03513bf3648c01e40763",
+        "network": "ccpc_phase1_20261203_data",
+        "alias": "phase1-cache",
+        "mounts": [],
+        "command": [
+          "redis-server",
+          "--port",
+          "6379",
+          "--appendonly",
+          "no",
+          "--save",
+          ""
+        ],
+        "restart": "no",
+        "published_ports": [],
+        "command_status": "RDB_AND_AOF_DISABLED_MATCH_ORIGINAL; TMPFS_PROPOSED; RUNTIME_AND_MEMORY_BUDGET_PENDING",
+        "tmpfs": "/data:rw,nosuid,nodev"
+      },
+      {
+        "name": "ccpc_phase1_20261203-redis-queue",
+        "image": "sha256:2cc044fc5a07c9b701f8f1255a309ae9ad7856e694ac03513bf3648c01e40763",
+        "network": "ccpc_phase1_20261203_data",
+        "alias": "phase1-queue",
+        "mounts": [
+          {
+            "volume": "ccpc_phase1_20261203_redis-queue-data",
+            "destination": "/data"
+          }
+        ],
+        "command": [
+          "redis-server",
+          "--port",
+          "6379",
+          "--appendonly",
+          "yes"
+        ],
+        "restart": "no",
+        "published_ports": [],
+        "command_status": "PORT_AOF_AND_IMAGE_METADATA_VERIFIED; OTHER_SETTINGS_AND_RUNTIME_PENDING"
+      },
+      {
+        "name": "ccpc_phase1_20261203-backend",
+        "image": "sha256:734b2ab96ad594a270a5878bd1b5d4df63325bd5ef4c6066b834661dd925209c",
+        "network": "ccpc_phase1_20261203_data",
+        "alias": "phase1-backend",
+        "mounts": [
+          {
+            "volume": "ccpc_phase1_20261203_sites",
+            "destination": "/home/frappe/frappe-bench/sites"
+          },
+          {
+            "volume": "ccpc_phase1_20261203_logs",
+            "destination": "/home/frappe/frappe-bench/logs"
+          }
+        ],
+        "command": [
+          "start.sh"
+        ],
+        "restart": "no",
+        "published_ports": []
+      },
+      {
+        "name": "ccpc_phase1_20261203-websocket",
+        "image": "sha256:734b2ab96ad594a270a5878bd1b5d4df63325bd5ef4c6066b834661dd925209c",
+        "network": "ccpc_phase1_20261203_data",
+        "alias": "phase1-websocket",
+        "mounts": [
+          {
+            "volume": "ccpc_phase1_20261203_sites",
+            "destination": "/home/frappe/frappe-bench/sites"
+          },
+          {
+            "volume": "ccpc_phase1_20261203_logs",
+            "destination": "/home/frappe/frappe-bench/logs"
+          }
+        ],
+        "command": [
+          "node",
+          "/home/frappe/frappe-bench/apps/frappe/socketio.js"
+        ],
+        "restart": "no",
+        "published_ports": []
+      },
+      {
+        "name": "ccpc_phase1_20261203-frontend",
+        "image": "sha256:734b2ab96ad594a270a5878bd1b5d4df63325bd5ef4c6066b834661dd925209c",
+        "network": "ccpc_phase1_20261203_data",
+        "alias": "phase1-frontend",
+        "mounts": [
+          {
+            "volume": "ccpc_phase1_20261203_sites",
+            "destination": "/home/frappe/frappe-bench/sites"
+          },
+          {
+            "volume": "ccpc_phase1_20261203_logs",
+            "destination": "/home/frappe/frappe-bench/logs"
+          }
+        ],
+        "command": [
+          "nginx-entrypoint.sh"
+        ],
+        "restart": "no",
+        "published_ports": [],
+        "environment": {
+          "BACKEND": "phase1-backend:8000",
+          "SOCKETIO": "phase1-websocket:9000",
+          "FRAPPE_SITE_NAME_HEADER": "ccpcerp.local"
+        },
+        "static_ipv4": "172.22.0.7"
+      }
+    ],
+    "app_entrypoint": "/usr/local/bin/entrypoint.sh",
+    "app_user": "1000:1000",
+    "app_workdir": "/home/frappe/frappe-bench",
+    "backend_environment": {
+      "GUNICORN_WORKERS": "2",
+      "GUNICORN_THREADS": "4"
+    },
+    "site_configuration": {
+      "db_host": "phase1-db",
+      "redis_cache": "redis://phase1-cache:6379",
+      "redis_queue": "redis://phase1-queue:6379",
+      "redis_socketio": "redis://phase1-queue:6379",
+      "maintenance_mode": 1,
+      "pause_scheduler": 1,
+      "db_password": "NEW_SCOPED_SECRET_NOT_IN_GIT",
+      "encryption_key": "PRESERVE_ORIGINAL_PRIVATELY",
+      "effective_config_audit": "Rewrite db_host and db_port in both candidate site/common config; redirect all Redis endpoints including redis_socketio in candidate common config; set maintenance_mode and pause_scheduler in both; verify Frappe effective config and environment overrides; reject original DB/Redis endpoints; preserve original encryption key privately, new scoped credential; confirm exact DB identity and db_user fallback behavior.",
+      "db_port": 3306,
+      "original_file_inspection": {
+        "common": {
+          "db_host": "db",
+          "db_port": 3306,
+          "redis_cache": "redis-cache:6379",
+          "redis_queue": "redis-queue:6379",
+          "redis_socketio": "redis-queue:6379",
+          "maintenance_mode": 0,
+          "pause_scheduler": 1
+        },
+        "site": {
+          "db_host": "db",
+          "db_port": 3306,
+          "maintenance_mode": 0,
+          "pause_scheduler": 1,
+          "db_name_present": true,
+          "db_user_present": false,
+          "db_password_present": true,
+          "encryption_key_present": true,
+          "redis_overrides_present": false
+        },
+        "status": "OPERATOR_REPORTED_FILE_SETTINGS_NOT_EFFECTIVE_RUNTIME",
+        "override_inspection": {
+          "backend_FRAPPE_DB_or_REDIS_environment_keys": [],
+          "common_extra_config": false,
+          "site_extra_config": false,
+          "common_db_socket": false,
+          "site_db_socket": false,
+          "status": "PASS_OPERATOR_REPORTED_BACKEND_INSPECTION"
+        },
+        "compatibility": {
+          "status": "PASS_OPERATOR_REPORTED",
+          "exact_redis_urls": true,
+          "db_identifier_format": true,
+          "default_db_user": true
+        }
+      }
+    },
+    "data_command_planner": {
+      "path": "scripts/development/operator/ccpc_phase1_data_plan.py",
+      "commit": "beb0a0f8a63c32eeb1be29ed6dd65fd830d0ecc9",
+      "blob": "d0251f7065d355a6865a5bf2a802bdca3a570f9a",
+      "status": "EMPTY_DATA_STARTUP_EXECUTED_PASS_OPERATOR_REPORTED",
+      "design_notes": "Fresh candidate volumes with volume-nocopy, internal bridge, no published ports, root password file and localhost-only root account, event scheduler OFF, cache tmpfs with no RDB or AOF persistence, queue AOF enabled. Cache tmpfs/RDB disable is a proposed policy refinement pending original cache policy and runtime verification. Must verify secret path ownership and modes, exact images/entrypoint, network and fresh resource absence before any authorized execution. Original cache RDB disabled, maxmemory 0, noeviction now confirmed; tmpfs still a proposed candidate-only mount. Empty service startup can be moved before maintenance under separate explicit authorization; no original volume mount, backup or business data import. Revalidate identities and empty target before subsequent restore."
+    },
+    "data_image_inspection": {
+      "status": "PASS_OPERATOR_REPORTED_IMAGE_METADATA_NOT_RUNTIME",
+      "mariadb": {
+        "entrypoint": [
+          "docker-entrypoint.sh"
+        ],
+        "cmd": [
+          "mariadbd"
+        ],
+        "declared_volume": "/var/lib/mysql"
+      },
+      "redis": {
+        "entrypoint": [
+          "docker-entrypoint.sh"
+        ],
+        "cmd": [
+          "redis-server"
+        ],
+        "declared_volume": "not returned by inspect template"
+      },
+      "original_cache": {
+        "port": 6379,
+        "appendonly": "no",
+        "save": "",
+        "maxmemory": 0,
+        "maxmemory_policy": "noeviction"
+      }
+    },
+    "empty_data_runtime": {
+      "status": "PASS_OPERATOR_REPORTED",
+      "private_run": "/var/lib/ccpc-phase1-private/run-1d8bed4df5d4e30f",
+      "running_containers": 21,
+      "memory_available_gib_reported": 11,
+      "original_network": "172.20.0.0/16",
+      "original_endpoints_unchanged": true,
+      "candidate_endpoints": {
+        "db": "172.22.0.2",
+        "cache": "172.22.0.3",
+        "queue": "172.22.0.4"
+      },
+      "internal": true,
+      "negative_connectivity_verified": "PASS_OPERATOR_REPORTED_BIDIRECTIONAL_TCP_TO_SIX_DATA_ENDPOINTS_ONLY"
+    }
+  },
+  "gates": [
+    {
+      "id": "inventory",
+      "requires": [
+        "Exact current images, mount bindings, service identities and network inventory",
+        "Verified DB/Redis commands, effective config keys, site schema identity and backup CLI",
+        "Verify no integration routes or direct writers; verify network IPAM and proxy boundary"
+      ]
+    },
+    {
+      "id": "empty_data_startup",
+      "requires": [
+        "Separate explicit production authorization for new empty resources only",
+        "Verify current host/daemon, resource names absent, all original and rehearsal containers unchanged, private credentials, actual nonoverlapping internal network",
+        "Create fresh candidate data services only; verify MariaDB health, event scheduler off, no application schema, Redis PONG and persistence, no published ports, isolation and capacity",
+        "Do not mount old volumes, stop original services, copy business data, or open ingress; preserve partial resources on failure; separate approval for consistent backup and restore"
+      ]
+    },
+    {
+      "id": "backup",
+      "requires": [
+        "Separate maintenance/backup authorization",
+        "Close ingress and drain in-flight requests/jobs, verify no uncontrolled writers",
+        "Original app containers stopped and preserved",
+        "Fresh native four artifacts and matching full site state and SQL dump, source and independent NAS readback verified",
+        "Capture original flags, IDs, endpoint assignments; preserve secrets privately"
+      ]
+    },
+    {
+      "id": "clone",
+      "requires": [
+        "Separate live preparation authorization",
+        "Fresh candidate resources only, never original mounts",
+        "Restore SQL only into candidate server through socket with new secret; new scoped site user",
+        "Copy sites with original key, rewrite effective config before connecting candidate; verify ownership/links and attachment references",
+        "Baseline match; old and candidate data path negative connectivity checks"
+      ]
+    },
+    {
+      "id": "migration",
+      "requires": [
+        "Separate deployment authorization",
+        "Private durable attempt marker before exact candidate native migrate once",
+        "Candidate-only network and mounts; original endpoints unreachable",
+        "Verify master, transaction, patch, permission, credential and attachment reconciliation"
+      ]
+    },
+    {
+      "id": "cutover",
+      "requires": [
+        "Original app containers stopped and retained; all six candidate services on candidate-only network",
+        "Start candidate apps sequentially; verify stable frontend IP and original data endpoint denial from all three",
+        "Separate owner-approved restricted local UAT with no business writes, public socket held, workers and scheduler held",
+        "Actual HTTP, assets, WebSocket, named-user permission and company-scope acceptance",
+        "Stage reversible proxy override while held; verify effective target; separate public admission approval and durable marker before opening"
+      ]
+    },
+    {
+      "id": "rollback",
+      "requires": [
+        "Block ingress and stop candidate writers; preserve both states",
+        "If public admission attempted, any new business writes or uncertainty: HOLD and reconcile; no automatic return to original database",
+        "Before public admission and only with verified no-business-writes owner attestation, restore exact original proxy override while held; stop only recorded candidate apps, restart exact original app IDs sequentially",
+        "Verify original .5/.6/.7, original config, counts, local HTTP and separate owner acceptance before reopening original socket; no cleanup or destructive restore"
+      ]
+    }
+  ],
+  "limitations": [
+    "Owner-approved replacement of dual-homing: no candidate service attaches to original network. Scoped host TCP reachability tested to candidate cache; candidate frontend HTTP/proxy and complete isolation remain runtime gates.",
+    "No service name collision with original containers. Old names retained without rename if actual Docker endpoint behavior permits; validate all three original IPs before reopening.",
+    "Original Redis port 6379 and cache appendonly no / queue appendonly yes confirmed by operator; candidate command pins these settings, remaining settings and runtime validation pending. Do not reuse original credentials or queue jobs.",
+    "Empty candidate data services started under consumed approval; backup, clone, migrate, acceptance, startup and proxy/recovery scripts drafted; new scripts require synthetic and runtime validation. No live execution authorized."
+  ],
+  "backup_readiness": {
+    "status": "PASS_OPERATOR_REPORTED_POINT_IN_TIME",
+    "root_socket": true,
+    "event_scheduler": "OFF",
+    "enabled_events": 0,
+    "other_sessions": 0,
+    "queue_counts": {
+      "queued": 0,
+      "wip": 0,
+      "deferred": 0,
+      "scheduled": 0
+    },
+    "same_network_tcp": true,
+    "cross_network_tcp_blocked": true,
+    "capture_draft": {
+      "path": "scripts/development/operator/ccpc_phase1_capture_backup.py",
+      "commit": "99428ddc8430a66c9d7c90d78e3f336938edd87e",
+      "blob": "5d5cfe9f24a77776c8b57defbb398c3322c4384e",
+      "status": "DRAFT_EXACT_READBACK_NOT_YET_TESTED"
+    }
+  },
+  "proxy": {
+    "original": "172.20.0.7:8080",
+    "candidate": "172.22.0.7:8080",
+    "socket": "127.0.0.1:8080",
+    "public_url": "unchanged",
+    "method": "scoped systemd ExecStart override; no change to Caddy",
+    "public_admission": "durable attempt marker before opening; no automatic rollback thereafter"
+  },
+  "boot_recovery": {
+    "observed": "All 21 restart=no; Docker enabled, Caddy/socket disabled; other mechanisms not ruled out",
+    "policy": "Controlled manual startup of verified active six services only with ingress held, data before apps, health and effective target validation before separately authorized reopening; no automatic boot policy change in this phase without separate review and live approval",
+    "status": "MANUAL_PROCEDURE_DRAFT_REBOOT_NOT_TESTED"
+  },
+  "scripts": {
+    "source_commit": "de2be963340447c8c60a1e6fa2d3963bd0837377",
+    "startup_blob": "7a1c616b81edfaa9876a3f9324369b8ef329032c",
+    "proxy_blob": "ff9dbaaa526eb99e1510d034f0c5ead8eada23a1",
+    "recovery_blob": "fd3190a40a0f7f5e8490bcf49c0221d8ed748de2",
+    "status": "SYNTHETIC_AND_SECURE_PRODUCTION_STAGING_SCOPED_PREFLIGHT_PASS_OPERATOR_REPORTED",
+    "previous_bundle": "edcddd9f0b37187dd5a0c4a702cbb67da561f60b",
+    "previous_test": "All ten hashes verified; startup synthetic PASS; proxy STOP NameError; recovery not reached. Missing __file__ in nested exec context corrected in seven scripts; retest pending.",
+    "corrected_test": {
+      "workspace": "/home/gani/.ccpc-phase1-corrected-test-L0vrVv1x",
+      "date": "2026-12-03",
+      "file_hashes": "10/10 PASS",
+      "retested_components": [
+        "hold_ingress",
+        "clone",
+        "migrate",
+        "acceptance",
+        "start_apps",
+        "proxy",
+        "recover_original"
+      ],
+      "result": "7/7 PASS",
+      "runtime": "NOT_TESTED",
+      "next": "PRODUCTION private root-owned staging and read-only preflight; no maintenance approval"
+    },
+    "production_stage": {
+      "date": "2026-12-03",
+      "directory": "/var/lib/ccpc-phase1-private/final-stage-twCEFQ45",
+      "root_copies": "10/10 PASS_OPERATOR_REPORTED",
+      "preflight": "PASS_OPERATOR_REPORTED_EXACT_INVENTORY_PROXY_IDLE_DB_QUEUE",
+      "maintenance": "NOT_STARTED",
+      "next": "Complete remaining pre-maintenance readiness checks and obtain explicit maintenance authorization"
+    }
+  }
+}
