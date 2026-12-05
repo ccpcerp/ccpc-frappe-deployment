@@ -31,19 +31,50 @@ def main():
         os.link(f,source/"hardlink")
         (source/"assets").symlink_to("/home/frappe/frappe-bench/apps/assets")
         (source/"common_site_config.json").write_text('{"fixture":true}')
+        # Explicit sub-second mtime on files, directories and symlinks.
+        for name in (".","assets","hardlink","ccpcerp.local"):
+            os.utime(source/name,ns=(1700000000123456789,1700000000123456789),follow_symlinks=False)
         before=snapshot(source)
         image=p/"fresh.img"
         with image.open("xb") as out: out.truncate(64*1024**2)
         run("mkfs.ext4","-q","-F",str(image))
+        uuid=run("blkid","-p","-s","UUID","-o","value",str(image)).decode().strip()
+        assert uuid
+        def verify_image_mount(point,mode):
+            loop=run("findmnt","-n","--mountpoint",str(point),"-o","SOURCE").decode().strip()
+            assert loop.startswith("/dev/loop")
+            backing=run("losetup","--noheadings","--output","BACK-FILE",loop).decode().strip()
+            assert backing==str(image)
+            assert run("blkid","-p","-s","UUID","-o","value",loop).decode().strip()==uuid
+            d=dev(point)
+            verify_mount(point,d,protected,mode)
+            return d
         protected=dev(source)
         run("mount","-t","ext4","-o","loop,nosuid,nodev",str(image),str(staging))
         mounted=staging
         try:
-            d=dev(staging)
-            verify_mount(staging,d,protected,"rw")
+            d=verify_image_mount(staging,"rw")
             # Only the empty mkfs-created directory in this fresh fixture.
             (staging/"lost+found").rmdir()
-            run("rsync","-aHAX","--numeric-ids",str(source)+"/",str(staging)+"/")
+            run("rsync","-aHAX","--numeric-ids","--modify-window=-1",str(source)+"/",str(staging)+"/")
+            try:
+                assert compare(source,staging)["verified"]
+            except Exception:
+                # Synthetic names/attribute categories only; never real data.
+                a,ah=snapshot(source); b,bh=snapshot(staging)
+                print("FIXTURE DIFF:", "missing", sorted(set(a)-set(b)), "extra", sorted(set(b)-set(a)),
+                      "different", [(k,[i for i,(x,y) in enumerate(zip(a[k][1],b[k][1])) if x!=y])
+                                    for k in sorted(a.keys()&b.keys()) if a[k]!=b[k]],
+                      "hardlinks_equal",ah==bh,flush=True)
+                raise
+            os.setxattr(staging/"hardlink","user.ccpc",b"changed")
+            try:
+                compare(source,staging)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("Changed metadata accepted")
+            os.setxattr(staging/"hardlink","user.ccpc",b"fixture")
             assert compare(source,staging)["verified"]
             print("PASS: Actual ext4 copy verified bytes, permissions, ownership, links and xattrs",flush=True)
             # Private fixture only; real switch requires reviewed writer hold.
@@ -58,11 +89,10 @@ def main():
                 raise AssertionError("Underlying fallback accepted")
             run("mount","-t","ext4","-o","loop,nosuid,nodev",str(image),str(source))
             mounted=source
-            d=dev(source)
-            verify_mount(source,d,protected,"rw")
+            d=verify_image_mount(source,"rw")
             assert compare(old,source)["verified"]
             run("mount","-o","remount,ro",str(source))
-            verify_mount(source,d,protected,"ro")
+            verify_image_mount(source,"ro")
             try:
                 (source/"common_site_config.json").write_bytes(b"bad")
             except OSError as e:
@@ -70,7 +100,7 @@ def main():
             else:
                 raise AssertionError("RO write allowed")
             run("mount","-o","remount,rw",str(source))
-            verify_mount(source,d,protected,"rw")
+            verify_image_mount(source,"rw")
             assert snapshot(source)==before
             print("PASS: Dedicated ext4 mount at exact sites path, missing mount rejected, RO write blocked",flush=True)
             decision=rollback_decision(phase="MOUNTED_VERIFIED",original_verified=True,mount_verified=True,

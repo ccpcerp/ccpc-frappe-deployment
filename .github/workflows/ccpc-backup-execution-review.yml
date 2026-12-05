@@ -1,5 +1,5 @@
 name: CCPC backup execution review
-# Bounded synthetic regression including receipt retention collision checks and alerts; no live access.
+# Bounded synthetic regression including ext4 nanosecond timestamp fidelity; no live access.
 on:
   push:
     branches:
