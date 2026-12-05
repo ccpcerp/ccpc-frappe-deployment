@@ -23,7 +23,7 @@ def transformed(raw):
         a=s.index(start)
         b=s.index(end,a+len(start))
         s=s[:a]+new+s[b:]
-    replace('    need(set(docker("ps","-aq","--no-trunc")', '    mounts=["--user"',
+    replace('    need(set(docker("ps","-aq","--no-trunc").decode().split())==old_ids,"Unexpected container inventory")', '    mounts=["--user"',
 '''    private(WORK)
     need(set(p.name for p in WORK.iterdir())=={"before.json","db.env","db.id","cache.id","queue.id"},"Unexpected checkpoint files")
     need(json.loads((WORK/"before.json").read_bytes())==json.loads(json.dumps(old)),"Original lab fingerprint changed")
