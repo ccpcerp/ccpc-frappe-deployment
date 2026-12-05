@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import shutil
@@ -263,6 +264,10 @@ def prepare_iso():
     image = read_file(ISO, 8*1024*1024, 1000, 0o400)
     # ISO is independently verified in the guest before decryption.
     need(image[32769:32774] == b"CD001", "ISO signature mismatch")
+    # Ensure the exact source and ciphertext are present in the actual ISO bytes
+    # before shutdown. Guest still verifies extracted bytes independently.
+    need(image.count(staged.read_bytes()) == 1 and image.count(src.read_bytes()) == 1,
+         "ISO does not contain exact staged input bytes")
     write_new(NEW / "media-receipt.json",
               json.dumps({"iso_sha256": sha(image), "source_blob": blob(src.read_bytes()),
                           "cipher_sha256": CIPHER_SHA, "cipher_bytes": CIPHER_SIZE}).encode())
@@ -288,7 +293,8 @@ def restart(approval):
     a = new_args(original)
     # Verify all three original disks and paths before touching the running guest.
     for p in (c.DISK, c.SEED, c.MEDIA):
-        need(p.resolve() == p and p.is_file() and p.stat().st_uid == 1000, "Original disk identity mismatch")
+        need(p.resolve() == p and p.is_file() and p.stat().st_uid == 1000
+             and stat.S_IMODE(p.stat().st_mode) == 0o600, "Original disk identity mismatch")
     need(not os.path.lexists(NEW), "Prior media attempt exists; preserve")
     qemu = str((Path("/proc") / str(OLD_PID) / "exe").resolve(strict=True))
     need(Path(qemu).name == "qemu-system-x86_64", "Wrong QEMU executable")
@@ -335,7 +341,7 @@ def restart(approval):
 def guest():
     need(sys.flags.isolated and sys.dont_write_bytecode and os.geteuid() == 0
          and os.environ.get("SUDO_USER") == "ccpc-restore", "Wrong guest privilege")
-    d = load(GUEST_SOURCE, DELIVERY_BLOB, 1000)
+    d = load(GUEST_SOURCE, DELIVERY_BLOB, pwd.getpwnam("ccpc-restore").pw_uid)
     d.guest_guard()
     need(DEVICE.is_symlink() and DEVICE.resolve().is_block_device(), "Exact media serial not present")
     dev = DEVICE.stat().st_rdev
