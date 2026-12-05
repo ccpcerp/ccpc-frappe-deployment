@@ -26,7 +26,10 @@ def transformed(raw):
     replace('    need(set(docker("ps","-aq","--no-trunc").decode().split())==old_ids,"Unexpected container inventory")', '    mounts=["--user"',
 '''    private(WORK)
     need(set(p.name for p in WORK.iterdir())=={"before.json","db.env","db.id","cache.id","queue.id"},"Unexpected checkpoint files")
-    need(json.loads((WORK/"before.json").read_bytes())==json.loads(json.dumps(old)),"Original lab fingerprint changed")
+    recorded=json.loads((WORK/"before.json").read_bytes())
+    for row in recorded.values():
+        row[3]=sorted(row[3],key=lambda m:json.dumps(m,sort_keys=True))
+    need(recorded==json.loads(json.dumps(old)),"Original lab fingerprint changed")
     ids='''+repr(IDS)+'''
     need(all((WORK/(n+".id")).read_text().strip()==cid for n,cid in ids.items()),"Recorded container ID mismatch")
     need(set(docker("ps","-aq","--no-trunc").decode().split())==old_ids|set(ids.values()),"Unexpected resumed inventory")
@@ -65,6 +68,10 @@ def transformed(raw):
     print("BEGIN: Native import into retained empty dedicated DB",flush=True)
     sqlroot(sql)
 ''')
+    mount_expr='o["State"]["StartedAt"],o["Mounts"])'
+    if s.count(mount_expr)!=1:
+        raise RuntimeError("Original mount fingerprint code mismatch")
+    s=s.replace(mount_expr,'o["State"]["StartedAt"],sorted(o["Mounts"],key=lambda m:json.dumps(m,sort_keys=True)))')
     return s
 
 
