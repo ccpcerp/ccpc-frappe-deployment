@@ -23,6 +23,7 @@ BRIDGE = "br-ccpcdev8b"
 SUBNET = "172.24.0.0/24"
 WORK = Path("/var/lib")/P
 SCOPE = "DEVELOPMENT-DISPOSABLE-WEBSOCKET-RESUME-ONLY"
+DIAGNOSTICS = False
 
 
 def need(ok, msg):
@@ -33,9 +34,8 @@ def need(ok, msg):
 def docker(*args, timeout=60):
     p = subprocess.run(D+args, capture_output=True, timeout=timeout)
     if p.returncode:
-        if (WORK/"resume-attempted").is_file():
-            with (WORK/"resume-docker-error.log").open("ab") as log:
-                log.write((args[0]+" exit "+str(p.returncode)+"\n").encode()+p.stderr[:32768]+b"\n")
+        if DIAGNOSTICS:
+            write_private("resume-docker-error.log",(args[0]+" exit "+str(p.returncode)+"\n").encode()+p.stderr[:32768]+b"\n")
         raise RuntimeError("Docker command failed: "+args[0]+"; private diagnostic retained if continuation started")
     return p.stdout.decode().strip()
 
@@ -183,6 +183,7 @@ def wait(fn,label,seconds=60):
 
 
 def main():
+    global DIAGNOSTICS
     need(sys.argv[1:]==[SCOPE],"Wrong disposable scope")
     isolated()
     os.umask(0o077)
@@ -252,7 +253,7 @@ def main():
         cid=docker(*args)
         need(len(cid)==64 and cid not in old and cid not in ids.values(),"Wrong new ID")
         ids[name]=cid
-        (WORK/(name+".id")).write_text(cid+"\n")
+        write_private(name+".id",(cid+"\n").encode())
         guard()
 
     guard()
@@ -275,6 +276,7 @@ def main():
     config_receipt(site/"common_site_config.json")
     guard()
     write_private("resume-attempted",b"approved continuation; no replay\n")
+    DIAGNOSTICS=True
     print("PASS: Retained failed setup, Redis, original DEVELOPMENT baseline and disposable mount identities",flush=True)
     replace_config(site,guard)
     print("PASS: Inherited configuration preserved privately; exact synthetic configuration installed",flush=True)
