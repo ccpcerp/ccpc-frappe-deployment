@@ -1,5 +1,5 @@
 name: CCPC backup execution review
-# Bounded synthetic regression including offline media reboot and restricted procfs handling; no live access.
+# Bounded synthetic regression including managed restore validation; no live access.
 on:
   push:
     branches:
