@@ -19,5 +19,5 @@ jobs:
       - name: Synthetic backup execution regression
         working-directory: scripts/backup_manager
         run: |
-          python3 -B -m unittest -v test_backup_set test_capture_local test_execution test_active_target test_nas_mount test_service_control test_signal_lifecycle test_verified_lifecycle test_websocket_authorization test_recovery_plan test_first_capture test_recover_run test_first_capture_launcher test_restore_input test_restore_stage_launcher test_restore_delivery test_restore_media test_restore_managed_guest
+          python3 -B -m unittest -v test_backup_set test_capture_local test_execution test_active_target test_nas_mount test_service_control test_signal_lifecycle test_verified_lifecycle test_websocket_authorization test_recovery_plan test_first_capture test_recover_run test_first_capture_launcher test_restore_input test_restore_stage_launcher test_restore_delivery test_restore_media test_restore_managed_guest test_resume_managed_guest
           python3 -I -B first_capture_bundle.py self-test
