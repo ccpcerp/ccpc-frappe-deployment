@@ -1,0 +1,88 @@
+"""Actual disposable ext4 copy, mount, RO and pre-admission reversal in CI.
+Only a newly created regular image in private tmp; no LVM or existing device.
+No Docker, actual production data, fstab or host namespace changes.
+"""
+import errno
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from sites_storage_review import compare,dev,snapshot,verify_mount,rollback_decision
+
+def run(*args):
+    return subprocess.run(args,check=True,capture_output=True,timeout=30).stdout
+
+def main():
+    assert os.environ.get("GITHUB_ACTIONS")=="true" and os.geteuid()==0
+    assert Path("/proc/self/ns/mnt").readlink()!=Path("/proc/1/ns/mnt").readlink()
+    for row in Path("/proc/self/mountinfo").read_text().splitlines():
+        f=row.split()
+        assert not any(x.startswith("shared:") for x in f[6:f.index("-")])
+    with tempfile.TemporaryDirectory(prefix="ccpc-sites-ext4-ci-") as tmp:
+        p=Path(tmp); source=p/"sites"; source.mkdir()
+        private=p/"rollback"; private.mkdir(mode=0o700)
+        old=private/"original"; staging=p/"stage"; staging.mkdir()
+        (source/"ccpcerp.local/public/files").mkdir(parents=True)
+        f=source/"ccpcerp.local/public/files/attachment"
+        f.write_bytes(b"synthetic attachment")
+        f.chmod(0o640)
+        os.chown(f,1000,1000)
+        os.setxattr(f,"user.ccpc",b"fixture")
+        os.link(f,source/"hardlink")
+        (source/"assets").symlink_to("/home/frappe/frappe-bench/apps/assets")
+        (source/"common_site_config.json").write_text('{"fixture":true}')
+        before=snapshot(source)
+        image=p/"fresh.img"
+        with image.open("xb") as out: out.truncate(64*1024**2)
+        run("mkfs.ext4","-q","-F",str(image))
+        protected=dev(source)
+        run("mount","-t","ext4","-o","loop,nosuid,nodev",str(image),str(staging))
+        mounted=staging
+        try:
+            d=dev(staging)
+            verify_mount(staging,d,protected,"rw")
+            # Only the empty mkfs-created directory in this fresh fixture.
+            (staging/"lost+found").rmdir()
+            run("rsync","-aHAX","--numeric-ids",str(source)+"/",str(staging)+"/")
+            assert compare(source,staging)["verified"]
+            print("PASS: Actual ext4 copy verified bytes, permissions, ownership, links and xattrs",flush=True)
+            # Private fixture only; real switch requires reviewed writer hold.
+            run("umount",str(staging)); mounted=None
+            source.rename(old)
+            source.mkdir(mode=0o000)
+            try:
+                verify_mount(source,d,protected,"rw")
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("Underlying fallback accepted")
+            run("mount","-t","ext4","-o","loop,nosuid,nodev",str(image),str(source))
+            mounted=source
+            d=dev(source)
+            verify_mount(source,d,protected,"rw")
+            assert compare(old,source)["verified"]
+            run("mount","-o","remount,ro",str(source))
+            verify_mount(source,d,protected,"ro")
+            try:
+                (source/"common_site_config.json").write_bytes(b"bad")
+            except OSError as e:
+                assert e.errno==errno.EROFS
+            else:
+                raise AssertionError("RO write allowed")
+            run("mount","-o","remount,rw",str(source))
+            verify_mount(source,d,protected,"rw")
+            assert snapshot(source)==before
+            print("PASS: Dedicated ext4 mount at exact sites path, missing mount rejected, RO write blocked",flush=True)
+            decision=rollback_decision(phase="MOUNTED_VERIFIED",original_verified=True,mount_verified=True,
+                         all_apps_held=True,admission_attempted=False,new_writes_excluded=True)
+            assert decision["action"]=="REVIEW_PRE_ADMISSION_REVERSAL"
+            run("umount",str(source));mounted=None
+            source.rmdir()
+            old.rename(source)
+            assert snapshot(source)==before
+            print("PASS: Pre-admission reversal restored original tree; new filesystem image retained in fixture",flush=True)
+        finally:
+            if mounted is not None:
+                run("umount",str(mounted))
+
+if __name__=="__main__": main()
