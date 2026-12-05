@@ -154,8 +154,15 @@ def main():
     print("PASS: Exact DEVELOPMENT host, baseline, capacity and fresh disposable scope",flush=True)
     net=docker("network","create","--internal","--subnet",SUBNET,"--opt","com.docker.network.bridge.name="+BRIDGE,
                "--label","ccpc.rehearsal="+P,NET)
+    def volume_guard(v):
+        o=obj("volume",P+"-"+v)
+        need(o["Name"]==P+"-"+v and o["Driver"]=="local"
+             and not o.get("Options") and o["Labels"].get("ccpc.rehearsal")==P,
+             "Wrong disposable volume")
+
     for v in ("sites","logs","redis"):
         need(docker("volume","create","--label","ccpc.rehearsal="+P,P+"-"+v)==P+"-"+v,"Volume create failed")
+        volume_guard(v)
 
     def guard():
         isolated()
@@ -164,6 +171,9 @@ def main():
         n=obj("network",net)
         need(n["Name"]==NET and n["Internal"] and n["Driver"]=="bridge" and n["Labels"].get("ccpc.rehearsal")==P
              and set(n["Containers"])<=set(ids.values()),"Test network changed")
+        need({c.get("Subnet") for c in n["IPAM"]["Config"]}=={SUBNET},"Test subnet changed")
+        for v in ("sites","logs","redis"):
+            volume_guard(v)
         for name,cid in ids.items():
             o=obj("container",cid)
             expected={("redis","/data")} if name=="redis" else {("sites",BENCH+"/sites"),("logs",BENCH+"/logs")}
@@ -195,7 +205,11 @@ def main():
            "type=volume,src="+P+"-redis,dst=/data",REDIS))
     guard()
     docker("start",ids["redis"])
-    wait(lambda:docker("exec",ids["redis"],"redis-cli","PING")=="PONG","Redis")
+    def redis_ready():
+        need(obj("container",ids["redis"])["State"]["Running"],"Synthetic Redis exited")
+        p=subprocess.run(D+("exec",ids["redis"],"redis-cli","PING"),capture_output=True,timeout=5)
+        return p.returncode==0 and p.stdout.strip()==b"PONG"
+    wait(redis_ready,"Redis")
     common=json.dumps({"redis_queue":"redis://phase1-queue:6379","redis_socketio":"redis://phase1-queue:6379",
                        "redis_cache":"redis://phase1-queue:6379","socketio_port":9000,"pause_scheduler":1,"disable_scheduler":1})
     create("setup",create_args("setup","none")+app_mounts()+("--entrypoint","/bin/bash",APP,
@@ -235,7 +249,18 @@ def main():
         print("PASS: Actual-image websocket init TERM cycle",cycle+1,"exit",obj("container",cid)["State"]["ExitCode"],flush=True)
     need(docker("exec",ids["redis"],"redis-cli","PING")=="PONG","Redis changed")
     guard()
-    (WORK/"PASS").write_text("two TERM cycles; same disposable websocket ID\n")
+    # Finish with no running test container; retain all objects and evidence.
+    docker("kill","--signal=TERM",ids["redis"])
+    def redis_exited():
+        s=obj("container",ids["redis"])["State"]
+        if s["Running"]:
+            return False
+        check_exit(s)
+        return True
+    wait(redis_exited,"Synthetic Redis TERM")
+    guard()
+    need(all(not obj("container",c)["State"]["Running"] for c in ids.values()),"Test service still running")
+    (WORK/"PASS").write_text("two TERM cycles; same disposable websocket ID; all test containers stopped\n")
     print("PASS: Preserved DEVELOPMENT container identities; no RECOVERY or PRODUCTION operation. HOLD: Test objects retained",flush=True)
 
 
