@@ -284,6 +284,29 @@ def adapt(c):
     return c
 
 
+def verified_executable(pid):
+    # Root read-only operator probe established the running executable path.
+    # Do not elevate QEMU or relax procfs/ptrace restrictions.
+    expected = Path("/usr/bin/qemu-system-x86_64")
+    need(pid == OLD_PID, "Wrong enrolled QEMU PID")
+    s = expected.lstat()
+    need(expected.resolve() == expected and stat.S_ISREG(s.st_mode)
+         and s.st_uid == 0 and not s.st_mode & 0o022
+         and os.access(expected, os.X_OK), "Unsafe installed QEMU executable")
+    try:
+        live = (Path("/proc") / str(pid) / "exe").resolve(strict=True)
+    except PermissionError:
+        # The pinned controller already checks the exact live argv and UID.
+        # Require an independent privileged read-only path/inode comparison.
+        print("INFO: Restricted procfs executable; verifying read-only with sudo", flush=True)
+        subprocess.run(["sudo", "/usr/bin/test", "/proc/" + str(pid) + "/exe",
+                        "-ef", str(expected)], check=True, timeout=120)
+    else:
+        need(live == expected, "Running QEMU executable mismatch")
+    need(os.access("/dev/kvm", os.R_OK | os.W_OK), "KVM access unavailable")
+    return str(expected)
+
+
 def restart(approval):
     need(approval == APPROVAL, "Exact restart approval required")
     c = host_guard()
@@ -296,8 +319,7 @@ def restart(approval):
         need(p.resolve() == p and p.is_file() and p.stat().st_uid == 1000
              and stat.S_IMODE(p.stat().st_mode) == 0o600, "Original disk identity mismatch")
     need(not os.path.lexists(NEW), "Prior media attempt exists; preserve")
-    qemu = str((Path("/proc") / str(OLD_PID) / "exe").resolve(strict=True))
-    need(Path(qemu).name == "qemu-system-x86_64", "Wrong QEMU executable")
+    qemu = verified_executable(OLD_PID)
     NEW.mkdir(mode=0o700)
     private_dir(NEW, 1000)
     write_new(NEW / "original-argv.json", json.dumps(original).encode())
