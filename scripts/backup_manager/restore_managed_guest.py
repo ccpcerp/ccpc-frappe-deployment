@@ -260,6 +260,9 @@ def main():
              and set(o["NetworkSettings"]["Networks"])=={NET}
              and {(m.get("Name"),m["Destination"]) for m in o["Mounts"]}=={(P+"-"+v,d) for v,d in want}
              and all(m["Type"]=="volume" and m["RW"] for m in o["Mounts"]),"Unexpected new container configuration")
+        if n=="frontend":
+            endpoint=o["NetworkSettings"]["Networks"][NET]
+            need((endpoint.get("IPAMConfig") or {}).get("IPv4Address")==FRONT and (not o["State"]["Running"] or endpoint["IPAddress"]==FRONT),"Frontend endpoint mismatch")
         return o
     def guard():
         isolation()
@@ -282,7 +285,10 @@ def main():
         return docker("exec","-i",ids["db"],"sh","-ec",'export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"; exec mariadb --protocol=socket -uroot -N -B',data=data,timeout=600)
     def dbready():
         p=subprocess.run(D+("exec",ids["db"],"sh","-ec",'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb --protocol=socket -uroot -N -e "SELECT @@event_scheduler"'),capture_output=True,timeout=10)
-        return p.returncode==0 and p.stdout.strip()==b"OFF"
+        if p.returncode!=0 or p.stdout.strip()!=b"OFF":
+            return False
+        h=subprocess.run(D+("exec",ids["db"],"healthcheck.sh","--connect","--innodb_initialized"),capture_output=True,timeout=10)
+        return h.returncode==0
     wait(dbready,"MariaDB")
     for n in ("cache","queue"):
         need(docker("exec",ids[n],"redis-cli","PING").strip()==b"PONG","Redis unavailable")
@@ -290,6 +296,7 @@ def main():
     guard()
     sqlroot(sql)
     need(set(sqlroot(b"SHOW DATABASES;").decode().split())=={"information_schema","mysql","performance_schema","sys",schema},"Unexpected restored schemas")
+    need(sqlroot(b"SELECT @@event_scheduler;").strip()==b"OFF","DB events enabled after import")
     sqlroot(("CREATE USER '"+schema+"'@'%' IDENTIFIED BY '"+dbpw+"'; GRANT ALL PRIVILEGES ON `"+schema+"`.* TO '"+schema+"'@'%';").encode())
     count_sql=";".join("SELECT '"+n+"',COUNT(*) FROM `"+schema+"`.`tab"+n+"`" for n in COUNTS)+";"
     counts={n:int(v) for n,v in (l.split("\t") for l in sqlroot(count_sql.encode()).decode().splitlines())}
@@ -355,7 +362,7 @@ def main():
             conn.close()
     wait(ping,"ERPNext HTTP")
     apps=docker("exec",ids["backend"],"bench","--site",SITE,"list-apps",timeout=90).decode()
-    need(all(re.search(r"(?m)^"+n+r"\s",apps) for n in ("frappe","erpnext","ccpcerp")),"Installed app set mismatch")
+    need(all(re.search(r"(?m)^\s*"+n+r"\s",apps) for n in ("frappe","erpnext","ccpcerp")),"Installed app set mismatch")
     # Ping alone is not a database health check; Frappe list-apps and SQL prove connectivity.
     guard()
     need(sqlroot(b"SELECT @@event_scheduler;").strip()==b"OFF","DB events enabled")
