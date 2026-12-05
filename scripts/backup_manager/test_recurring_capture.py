@@ -154,6 +154,29 @@ class IntegratedTests(unittest.TestCase):
         self.assertEqual(self.run_one(capture=wrong)["status"],"CAPTURE_FAILED_PUBLIC_RESUMED")
         self.assertFalse(self.published)
 
+    def test_changed_local_after_public_resumed_is_not_valid_copy(self):
+        original=self.a.assert_public
+        def tamper(ids):
+            original(ids)
+            p=next((self.runroot/"candidate-quarantine").iterdir())/"database.sql.gz"
+            p.write_bytes(b"changed")
+        self.a.assert_public=tamper
+        r=self.run_one()
+        self.assertEqual(r["status"],"LOCAL_REVERIFY_FAILED")
+        self.assertIsNone(r["receipt"])
+        self.assertTrue(self.a.ingress)
+        self.assertNotIn("NAS_ATTEMPTED",self.phases())
+        self.assertFalse((self.runroot/"publication-eligible.json").exists())
+        self.assertFalse(self.published)
+
+    def test_mismatched_nas_receipt_not_success(self):
+        r=self.run_one(publish=lambda p,r:dict(r,manifest="0"*64))
+        self.assertEqual(r["status"],"NAS_FAILED_LOCAL_PRESERVED")
+        self.assertTrue(self.a.ingress)
+        self.assertIn("PUBLICATION_ELIGIBLE",self.phases())
+        self.assertNotIn("NAS_VERIFIED",self.phases())
+        self.assertFalse(r["retry_authorized"])
+
 
 if __name__=="__main__":
     unittest.main()

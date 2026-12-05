@@ -201,6 +201,16 @@ def execute(ids, target, slot_date, lock_path, runs_root, adapter, capture, publ
                     "receipt":None,"retry_authorized":False}
         try:
             need(verify(local,target)==receipt,"Verified candidate changed before publication")
+        except Exception:
+            phase("LOCAL_REVERIFY_FAILED")
+            return {"status":"LOCAL_REVERIFY_FAILED","alert_required":True,
+                    "receipt":None,"retry_authorized":False}
+        # This is admission evidence, not permission for a later blind retry.
+        # A recovery reviewer must reverify target, journal, local bytes and NAS.
+        write(directory/"publication-eligible.json",encode(receipt))
+        syncdir(directory)
+        phase("PUBLICATION_ELIGIBLE")
+        try:
             phase("NAS_ATTEMPTED")
             result=publish(local,receipt)
             need(result==receipt,"Independent NAS receipt mismatch")
