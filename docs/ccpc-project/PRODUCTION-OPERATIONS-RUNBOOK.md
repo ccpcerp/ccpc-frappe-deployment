@@ -1,8 +1,12 @@
 # CCPC ERPNext — Production operations runbook
 
-**Revision:** 2026-12-04 (Asia/Manila). **Status:** documentation approved for preparation; operational automation proposed, not installed or tested on the active server. Phase 1 cutover completed on operator evidence. This is the current day-to-day operating reference, not a grant of root access, maintenance approval or executable disaster recovery script.
+**Revision:** 2026-12-05 (Asia/Manila). **Status:** documentation approved for preparation; operational automation proposed, not installed or tested on the active server. Phase 1 cutover completed on operator evidence. This is the current day-to-day operating reference, not a grant of root access, maintenance approval or executable disaster recovery script.
 
-## Current restore correction — 2026-12-05 (Step 7C-06D)
+## Latest operational milestone — actual isolated restoration PASS (2026-12-05, Step 7C-06E)
+
+Operator journal for ccpc-managed-7c06-resume-corrected.service, PID2968: 07:19:34 UTC retained checkpoint/images/volumes/backup PASS and native import BEGIN; 07:20:11 actual native SQL PASS; 07:20:13 site configuration and attachment byte checks PASS; 07:20:16 installed apps, ERPNext HTTP and unchanged restored counts/old lab containers PASS; unit deactivated successfully. Backup set b8233230eba346c38f202b0ec5f923af, manifest 84d38fb12e6d3f5ef3e6b056875f24225339ed6c4e79b553e676408c1d2aaf69, corrected resume blob 07490b40321ccde4e5bd12899441bf74d633ab4a and original executor blob 0fdfb57db04e80b2499f6103c87d33a1d27e9145. Native import 37s; import through smoke checks 42s, not a full disaster recovery RTO. Eleven representative counts verified stable; actual data and counts remain in private operator receipts, not copied here. No workers/scheduler, migration, production action, or existing lab overwrite. This closes first active backup/NAS-to-isolated-restore smoke gate on operator evidence. Not a named-user recovery login, full financial/permission/transaction reconciliation or live disaster cutover test. Hosted correction regression result not independently available; actual corrected path passed. Preserve isolated guest and original archive/receipts; no repeat capture, transfer, reboot or import. Next review/design/test recurring host backup timer, noninteractive consistency/authorization, failure alerts and retention dry-run; separate explicit approval for production scheduling or any unattended service interruption, no reuse of consumed one-time websocket exception. Boot recovery and workers/scheduler remain separate gates.
+
+## Historical restore correction — 2026-12-05 (Step 7C-06D)
 
 Operator read-only comparison reports only MariaDB Mounts array differs; full sorted mount dictionaries identical, import marker absent. Root cause is ordering-sensitive fingerprint, not an observed storage change. Review branch correction 6198ceeafcc99f8dc6cd6ccd32750d400acd1cf6, resume source blob 07490b40321ccde4e5bd12899441bf74d633ab4a; regression commit 0efcc3533cf94600dfd44c25e887ab599e89c4f2. Canonicalize complete mount dictionaries in both recorded checkpoint and current old_state, preserving duplicates and all other identity/stop guards at every later guard. Do not edit before.json or original executor. Reuse already verified resume-verified.py by exact deterministic two substitutions into fresh files, verify resulting Git blob and compile; no repeated backup, transfer, restart or duplicate resource creation. Hosted regression not yet verified; no actual import or restore completion. Proceed only on verified correction, existing approval and empty-DB guards. Preserve all objects on STOP. No PRODUCTION/shared DEVELOPMENT operation.
 
@@ -198,13 +202,13 @@ For each incident/operation record timestamp, environment, active release/target
 | Original pre-cutover backup/NAS and isolated restoration | Verified previous checkpoint; not active-target backup |
 | Active target identity, backup directory, existing schedules, NAS mount/capacity | Read-only inspection and enrollment PASS; refresh volatile checks |
 | Active-target consistent backup script and isolated tests | Review modules, isolated lifecycle and 122 synthetic/filesystem tests PASS; live gates/recovery pending |
-| First active local + independent NAS backup and isolated restore | Pending separate approval |
+| First active local + independent NAS backup and isolated restore | PASS on operator evidence, 2026-12-05; smoke scope only |
 | Host timer, retention dry-run and failure alerts | Pending design/test/activation approval |
 | Active-target boot record, controlled boot helper and offline rehearsal | Pending |
 | Live recovery/boot test | Pending separate maintenance approval |
 | Workers, scheduler | Held; pending separate readiness and approval |
 | Permanent Department migration patch integration | Pending GitHub-first DEVELOPMENT |
 
-Next action: complete the pending gates/recovery in GitHub, then one consolidated live pre-maintenance verification and separate scoped maintenance approval. No repeat cutover or completed setup. See the current backup readiness table above.
+Next action: review recurring backup safety and implement/test the host timer, failure alerts and retention dry-run in GitHub/isolated environment before separate production activation approval. No repeat capture, restore, cutover or completed setup. No unattended service interruption under the consumed one-time authorization.
 
 **Document boundary:** this runbook records verified historical milestones and proposed operational policy, not independently verified current host health or approved destructive retention. Review and update after each tested milestone.
