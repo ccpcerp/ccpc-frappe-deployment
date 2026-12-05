@@ -110,6 +110,22 @@ def websocket_args():
         "--entrypoint","/usr/local/bin/entrypoint.sh",APP,"node",BENCH+"/apps/frappe/socketio.js")
 
 
+def process_identity(o, proc=Path("/proc")):
+    pid=o["State"]["Pid"]
+    need(type(pid) is int and pid>1,"Invalid init PID")
+    p=proc/str(pid)
+    need((p/"exe").readlink().name=="docker-init","PID1 not Docker init")
+    children=(p/"task"/str(pid)/"children").read_text().split()
+    need(len(children)==1 and children[0].isdecimal(),"Unexpected init child inventory")
+    child=proc/children[0]
+    argv=(child/"cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+    need((child/"exe").readlink().name=="node" and len(argv)==2
+         and Path(os.fsdecode(argv[0])).name=="node"
+         and argv[1]==os.fsencode(BENCH+"/apps/frappe/socketio.js"),"Unexpected Node process")
+    ticks=lambda path:int((path/"stat").read_text().rsplit(")",1)[1].split()[19])
+    return pid,o["State"]["StartedAt"],ticks(p),int(children[0]),ticks(child)
+
+
 def check_exit(s):
     need(s["Running"] is False and s["Paused"] is False and s["OOMKilled"] is False
          and s["ExitCode"] in (0,143),"TERM exit unacceptable; no escalation")
@@ -202,11 +218,12 @@ def main():
         wait(listening,"Websocket listener")
         guard()
         o=obj("container",cid)
-        pid=o["State"]["Pid"]
-        need(pid>1 and Path("/proc/%d/exe"%pid).readlink().name=="docker-init","PID1 not Docker init")
+        identity=process_identity(o)
+        pid=identity[0]
         quiet="from pathlib import Path\nfor n in ('tcp','tcp6'):\n p=Path('/proc/net')/n\n if p.exists():\n  for line in p.read_text().splitlines()[1:]:\n   f=line.split()\n   if f[1].endswith(':2328') and f[3] not in ('0A','06'): raise SystemExit(1)"
         docker("exec",cid,BENCH+"/env/bin/python","-c",quiet)
         guard()
+        need(process_identity(obj("container",cid))==identity,"Init or Node process changed")
         docker("kill","--signal=TERM",cid)
         def exited():
             state=obj("container",cid)["State"]
