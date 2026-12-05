@@ -83,7 +83,7 @@ def preview(now,current_target,approved_targets,local,nas,monthly,protected=()):
         for run in sorted(older):
             row=store[run]
             # The other NAS tier is not independent of NAS itself.
-            paired=run in n or run in m if name=="local" else run in l
+            paired=(run in n or run in m) if name=="local" else run in l
             if reasons:
                 held[run]="GLOBAL_PREVIEW_HOLD"
             elif run in protected:
@@ -95,6 +95,15 @@ def preview(now,current_target,approved_targets,local,nas,monthly,protected=()):
         result[name]={"keep_periods":plan["keep_periods"],"older_for_review":eligible,
                       "held_older":held,"verified_count":len(store),
                       "pre_upgrade_protected":sorted(k for k,r in store.items() if r["class"]=="pre-upgrade")}
+    # Never suggest removal of every independently stored copy in one plan.
+    # Prefer the local daily window. If a local copy is listed for review,
+    # preserve BOTH NAS tiers for that run. A later preview must use fresh
+    # inventories, not concatenate historical candidates into a prune batch.
+    local_review=set(result["local"]["older_for_review"])
+    for name in ("nas","monthly"):
+        collisions=local_review.intersection(result[name]["older_for_review"])
+        result[name]["older_for_review"]=[r for r in result[name]["older_for_review"] if r not in collisions]
+        result[name]["held_older"].update({r:"LOCAL_COPY_UNDER_REVIEW" for r in sorted(collisions)})
     return {"mode":"PREVIEW_ONLY","slot":due.isoformat(),"hold_reasons":reasons,
             "monthly_copy_review_run":recommendation,"stores":result,
             "deletion_authorized":False,"copy_authorized":False}

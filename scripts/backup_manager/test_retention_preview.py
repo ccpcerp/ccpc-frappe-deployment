@@ -25,7 +25,8 @@ class PreviewTests(unittest.TestCase):
         r=preview(NOW,TARGET,[TARGET,OLD],d,d,m)
         self.assertEqual([len(r["stores"][s]["keep_periods"]) for s in ("local","nas","monthly")],[7,30,12])
         self.assertEqual(len(r["stores"]["local"]["older_for_review"]),33)
-        self.assertEqual(len(r["stores"]["nas"]["older_for_review"]),10)
+        self.assertEqual(len(r["stores"]["nas"]["older_for_review"]),0)
+        self.assertEqual(len(r["stores"]["nas"]["held_older"]),10)
         self.assertEqual(len(r["stores"]["monthly"]["older_for_review"]),0)
         self.assertEqual(len(r["stores"]["monthly"]["held_older"]),2)
         self.assertFalse(r["deletion_authorized"])
@@ -71,6 +72,24 @@ class PreviewTests(unittest.TestCase):
         historic=row(999,NOW-timedelta(days=90),OLD)
         r=preview(NOW,TARGET,[TARGET,OLD],d+[historic],d,m)
         self.assertEqual(r["stores"]["local"]["held_older"][historic["run_id"]],"NO_INDEPENDENT_COPY")
+
+    def test_local_under_review_preserves_both_nas_tiers(self):
+        d,m=self.fixture()
+        historic=row(999,NOW-timedelta(days=500),OLD)
+        r=preview(NOW,TARGET,[TARGET,OLD],d+[historic],d+[historic],m+[historic])
+        run=historic["run_id"]
+        self.assertIn(run,r["stores"]["local"]["older_for_review"])
+        for name in ("nas","monthly"):
+            self.assertNotIn(run,r["stores"][name]["older_for_review"])
+            self.assertEqual(r["stores"][name]["held_older"][run],"LOCAL_COPY_UNDER_REVIEW")
+
+    def test_nas_review_possible_with_explicitly_protected_local(self):
+        d,m=self.fixture()
+        run=d[-1]["run_id"]
+        r=preview(NOW,TARGET,[TARGET,OLD],d,d,m,protected=[run])
+        # A protected run is held in all tiers, not just local.
+        self.assertEqual(r["stores"]["nas"]["held_older"][run],"PROTECTED")
+        self.assertNotIn(run,r["stores"]["local"]["older_for_review"])
 
 
 if __name__=="__main__": unittest.main()

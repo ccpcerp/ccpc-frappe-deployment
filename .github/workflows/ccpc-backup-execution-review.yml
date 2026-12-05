@@ -1,5 +1,5 @@
 name: CCPC backup execution review
-# Bounded synthetic regression including integrated quarantine and publication checks; no live access.
+# Bounded synthetic regression including receipt retention collision checks and alerts; no live access.
 on:
   push:
     branches:
