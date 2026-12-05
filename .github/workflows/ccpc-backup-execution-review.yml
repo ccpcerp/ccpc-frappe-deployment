@@ -11,7 +11,7 @@ permissions:
 jobs:
   synthetic:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -30,3 +30,7 @@ jobs:
       - name: Actual synthetic attachment filesystem barrier (private mount namespace)
         working-directory: scripts/backup_manager
         run: sudo -n env GITHUB_ACTIONS=true unshare --mount --propagation private /usr/bin/python3 -B test_attachment_write_barrier_actual.py
+
+      - name: Integrated actual DB and filesystem backup and interruption proof
+        working-directory: scripts/backup_manager
+        run: sudo -n env GITHUB_ACTIONS=true GITHUB_RUN_ID="$GITHUB_RUN_ID" unshare --mount --propagation private /usr/bin/python3 -B test_recurring_capture_actual.py
