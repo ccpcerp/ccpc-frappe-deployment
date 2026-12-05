@@ -71,12 +71,26 @@ class RestoreInputTests(unittest.TestCase):
         self.assertFalse(report["restore_verified"])
         archive = self.root / "transfer.tar"
         ri.package(self.p, archive, self.expected)
+        self.assertEqual(ri.verify_transfer(archive, self.p, self.expected)["bytes"], archive.stat().st_size)
         restored = self.root / "received"
         self.assertEqual(ri.unpack(archive, restored, self.expected), report)
         with self.assertRaises(ValueError):
             ri.unpack(archive, restored, self.expected)
         with self.assertRaises(ValueError):
             ri.package(self.p, archive, self.expected)
+
+    def test_verified_transfer_rejects_corrupted_member(self):
+        archive = self.root / "transfer.tar"
+        ri.package(self.p, archive, self.expected)
+        with tarfile.open(archive, "r:") as tf:
+            offset = tf.getmember("site-config.json").offset_data
+        with archive.open("r+b") as f:
+            f.seek(offset)
+            b = f.read(1)
+            f.seek(offset)
+            f.write(bytes([b[0] ^ 1]))
+        with self.assertRaisesRegex(ValueError, "Transfer member mismatch"):
+            ri.verify_transfer(archive, self.p, self.expected)
 
     def test_wrong_pin_and_tamper(self):
         with self.assertRaises(ValueError):

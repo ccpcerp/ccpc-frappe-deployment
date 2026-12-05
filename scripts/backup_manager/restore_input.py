@@ -168,6 +168,44 @@ def package(directory, destination, expected=EXPECTED, maintenance_run=MAINTENAN
     return report
 
 
+
+def verify_transfer(archive, source, expected=EXPECTED):
+    """Verify exact packaged bytes against independently authenticated source.
+    No second extracted copy or mutation. Source and archive parent are private.
+    """
+    archive, source = Path(archive), Path(source)
+    private(archive.parent)
+    private(source)
+    need(verify(source, expected["target"], expected["manifest"]) == expected,
+         "Transfer source receipt mismatch")
+    members = {n: read_file(source / n)[:2] for n in MEMBERS}
+    fd = os.open(archive, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as inp:
+        s = os.fstat(inp.fileno())
+        need(stat.S_ISREG(s.st_mode) and s.st_uid == os.geteuid() and
+             stat.S_IMODE(s.st_mode) == 0o600 and
+             0 < s.st_size <= MAX_BYTES + 1024**2, "Invalid private transfer archive")
+        with tarfile.open(fileobj=inp, mode="r:") as tf:
+            seen = set()
+            for m in tf:
+                need(m.name in members and m.name not in seen and m.isfile()
+                     and not m.issparse() and m.size == members[m.name][0],
+                     "Unexpected transfer member")
+                seen.add(m.name)
+                with tf.extractfile(m) as f:
+                    need(read_stream(f, m.size) == members[m.name], "Transfer member mismatch")
+            need(seen == MEMBERS, "Missing transfer members")
+        inp.seek(0)
+        size, digest = read_stream(inp, MAX_BYTES + 1024**2)
+        after = os.fstat(inp.fileno())
+        fingerprint = lambda x: (x.st_dev, x.st_ino, x.st_size, x.st_mtime_ns, x.st_ctime_ns)
+        need(size == s.st_size and fingerprint(s) == fingerprint(after) ==
+             fingerprint(archive.lstat()), "Transfer archive changed")
+    need(verify(source, expected["target"], expected["manifest"]) == expected,
+         "Transfer source changed")
+    return {"bytes": size, "sha256": digest}
+
+
 def unpack(archive, directory, expected=EXPECTED, maintenance_run=MAINTENANCE_RUN):
     """Exclusive private unpack for an independently verified transfer archive.
     No extractall, arbitrary path, link, mode or overwrite. Preserve failed state.
