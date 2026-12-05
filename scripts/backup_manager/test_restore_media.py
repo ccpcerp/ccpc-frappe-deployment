@@ -85,6 +85,27 @@ class MediaTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "empty drive"):
             q.disks()
 
+    def test_restricted_procfs_uses_only_readonly_inode_probe(self):
+        expected = Path("/usr/bin/qemu-system-x86_64")
+        live = Path("/proc") / str(m.OLD_PID) / "exe"
+        def resolve(path, *args, **kwargs):
+            if path == live:
+                raise PermissionError("synthetic")
+            return path
+        s = Mock(st_mode=0o100755, st_uid=0)
+        with patch.object(Path, "lstat", return_value=s), patch.object(Path, "resolve", resolve), patch.object(m.os, "access", return_value=True), patch.object(m.subprocess, "run") as run:
+            self.assertEqual(m.verified_executable(m.OLD_PID), str(expected))
+            run.assert_called_once_with(["sudo", "/usr/bin/test", str(live), "-ef", str(expected)], check=True, timeout=120)
+            run.side_effect = m.subprocess.CalledProcessError(1, ["sudo", "test"])
+            with self.assertRaises(m.subprocess.CalledProcessError):
+                m.verified_executable(m.OLD_PID)
+
+    def test_wrong_pid_rejected_before_probe(self):
+        with patch.object(m.subprocess, "run") as run:
+            with self.assertRaisesRegex(RuntimeError, "Wrong enrolled"):
+                m.verified_executable(m.OLD_PID + 1)
+            run.assert_not_called()
+
     def test_wrong_approval_no_host_access(self):
         with patch.object(m, "host_guard") as guard:
             with self.assertRaisesRegex(RuntimeError, "approval"):
