@@ -1,5 +1,5 @@
 name: CCPC backup execution review
-# Bounded synthetic regression including actual private journal inventory and explicit private receipt creation; no live access.
+# Bounded hosted regression including actual boot UUID and systemd process interruption; no live access.
 on:
   push:
     branches:
@@ -38,3 +38,7 @@ jobs:
       - name: Actual dedicated ext4 sites migration and pre-admission reversal (private namespace)
         working-directory: scripts/backup_manager
         run: sudo -n env GITHUB_ACTIONS=true unshare --mount --propagation private /usr/bin/python3 -B test_sites_storage_actual.py
+
+      - name: Actual disposable systemd process interruption and durable journal proof
+        working-directory: scripts/backup_manager
+        run: sudo -n env GITHUB_ACTIONS=true /usr/bin/python3 -B test_boot_process_actual.py

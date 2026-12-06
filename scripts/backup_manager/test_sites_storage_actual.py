@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from boot_evidence import verify_boot_mount
 from sites_storage_review import compare,dev,snapshot,verify_mount,rollback_decision
 
 def run(*args):
@@ -50,6 +51,13 @@ def main():
             verify_mount(point,d,protected,mode)
             return d
         protected=dev(source)
+        protected_paths=(Path("/"),p)
+        def reject(check):
+            try:
+                check()
+            except RuntimeError:
+                return
+            raise AssertionError("Unsafe boot mount accepted")
         run("mount","-t","ext4","-o","loop,nosuid,nodev",str(image),str(staging))
         mounted=staging
         try:
@@ -91,7 +99,14 @@ def main():
             mounted=source
             d=verify_image_mount(source,"rw")
             assert compare(old,source)["verified"]
+            loop=run("findmnt","-n","--mountpoint",str(source),"-o","SOURCE").decode().strip()
+            assert verify_boot_mount(source,loop,protected_paths,uuid)==d
+            wrong="00000000-0000-0000-0000-000000000000"
+            assert wrong!=uuid
+            reject(lambda:verify_boot_mount(source,loop,protected_paths,wrong))
+            reject(lambda:verify_boot_mount(source,loop,protected_paths+(source,),uuid))
             run("mount","-o","remount,ro",str(source))
+            reject(lambda:verify_boot_mount(source,loop,protected_paths,uuid))
             verify_image_mount(source,"ro")
             try:
                 (source/"common_site_config.json").write_bytes(b"bad")
@@ -101,6 +116,8 @@ def main():
                 raise AssertionError("RO write allowed")
             run("mount","-o","remount,rw",str(source))
             verify_image_mount(source,"rw")
+            assert verify_boot_mount(source,loop,protected_paths,uuid)==d
+            print("PASS: Actual boot verifier accepted ext4 block UUID, rejected wrong UUID, shared device and RO mount",flush=True)
             assert snapshot(source)==before
             print("PASS: Dedicated ext4 mount at exact sites path, missing mount rejected, RO write blocked",flush=True)
             decision=rollback_decision(phase="MOUNTED_VERIFIED",original_verified=True,mount_verified=True,
