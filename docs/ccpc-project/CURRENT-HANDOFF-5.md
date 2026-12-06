@@ -11,6 +11,11 @@
 
 
 
+
+## 2026-12-06 — Step 9C fixture signal correction and automatic CI trigger
+
+Run47616802091/job145978670755 verified all previous 275 tests and actual integration stages, plus safe OomKillDisable normalization and rejection of True. New identity fixture timed out waiting for TERM exit of backend PID1 exec sleep; not a live application failure. Review tip cfcf2095a8d6c18c49b9f43d57073eae82875657 replaces fixture with explicit TERM-aware shell PID1, checks caught signal via /proc/1/status and requires clean exit 0, without weakening identity comparisons. CI now triggers on all scripts/backup_manager/** source changes on review branch, not only workflow changes. Run47619933090 in progress; final new evidence not yet verified. Next verify complete run and bind durable boot intent/runtime receipt under the existing lock, then integrate actual gate and backup lifecycle and consolidated package. No live changes, operator commands or additional backups. Owner reported ChatGPT input stream issue; GitHub commits and handoff remain authoritative.
+
 ## 2026-12-06 — Step 9C precise Docker identity correction
 
 Diagnostic run47616686943/job145978303470 reproduced the fingerprint mismatch on all six fixtures. Changed field paths: HostConfig.OomKillDisable, and already excluded dynamic NetworkSettings EndpointID, NetworkID, SandboxID/Key; Config and Mounts unchanged. Review tip d5d19c236202387aeb2d1c4ebaea948575d8d0df permits only None or False OomKillDisable and canonicalizes these to False; True or any nonboolean alternative rejected, all other launch comparisons retained. Fixture additionally verifies safe default representations, rejects explicit True, verifies stopped data service fingerprint before restarting. Corrected run47616802091 queued; no new PASS until verified. Separate actual network identity/membership, persistent enrollment and gate/backup integration still required. All earlier integration stages passed diagnostic run. No server access, commands, backup replay or production changes.
