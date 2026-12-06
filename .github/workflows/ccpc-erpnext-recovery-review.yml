@@ -1,0 +1,241 @@
+name: CCPC synthetic ERPNext recovery review
+on:
+  push:
+    branches: [review/production-backup-foundation-2026-12-04]
+    paths:
+      - .github/workflows/ccpc-erpnext-recovery-review.yml
+      - scripts/erpnext_recovery_ci/**
+permissions:
+  contents: read
+concurrency:
+  group: ccpc-synthetic-erpnext-recovery
+  cancel-in-progress: true
+jobs:
+  recovery:
+    if: github.repository == 'ccpcerp/ccpc-frappe-deployment'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      CI: "true"
+      BENCH_DIR: ${{ github.workspace }}/../ccpc-recovery-disposable-bench
+      CCPC_RECOVERY_APP_SHA: 4bdd16a6f82f3f6a4a244a32eb686dd23d0f151a
+      CI_DB_ROOT_PASSWORD: ci-recovery-db-${{ github.run_id }}-${{ github.run_attempt }}
+      CI_ADMIN_PASSWORD: ci-recovery-admin-${{ github.run_id }}-${{ github.run_attempt }}
+      RECOVERY_BACKUP: ${{ runner.temp }}/ccpc-native-recovery
+    services:
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_ROOT_PASSWORD: ci-recovery-db-${{ github.run_id }}-${{ github.run_attempt }}
+        ports:
+          - "127.0.0.1:3306:3306"
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+      recovery-db:
+        image: mariadb:11.8
+        env:
+          MARIADB_ROOT_PASSWORD: ci-recovery-db-${{ github.run_id }}-${{ github.run_attempt }}
+        ports:
+          - 127.0.0.1:3307:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+      redis-cache:
+        image: redis:7-alpine
+        ports:
+          - 127.0.0.1:13000:6379
+      redis-queue:
+        image: redis:7-alpine
+        ports:
+          - 127.0.0.1:11000:6379
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact hosted scope
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REF" = refs/heads/review/production-backup-foundation-2026-12-04
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          test ! -e "$BENCH_DIR"
+          test ! -e "$RECOVERY_BACKUP"
+      - name: Provision Frappe v16-compatible disposable runner
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Setup Node.js 24 for Frappe build dependencies
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Check installed runner prerequisites and install missing packages
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=()
+          for pkg in cron mariadb-client libmariadb-dev libmariadb-dev-compat pkg-config; do
+            if ! dpkg-query -W -f='${Status}\n' "$pkg" 2>/dev/null | grep -qx 'install ok installed'; then
+              missing+=("$pkg")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            printf 'Missing package: %s\n' "${missing[@]}"
+            echo "::group::Refresh APT indexes (bounded)"
+            sudo timeout --kill-after=15s 180s apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=30 -o APT::Update::Error-Mode=any update
+            echo "::endgroup::"
+            echo "::group::Install missing APT packages (bounded)"
+            sudo timeout --kill-after=15s 240s env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=30 install -y --no-install-recommends "${missing[@]}"
+            echo "::endgroup::"
+          else
+            echo "PASS: all required APT packages already installed"
+          fi
+          command -v mariadb
+          command -v pkg-config
+
+      - name: Verify Yarn and install bench CLI
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v yarn >/dev/null; then
+            timeout --kill-after=15s 120s npm install -g yarn@1.22.22 --fetch-retries=1 --fetch-timeout=30000
+          fi
+          yarn --version
+          timeout --kill-after=15s 180s python -m pip install --timeout 20 --retries 1 frappe-bench==5.31.1
+          bench --version
+
+      - name: Verify disposable MariaDB connectivity and collation
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          MYSQL_PWD="$CI_DB_ROOT_PASSWORD" timeout --kill-after=5s 30s mariadb --connect-timeout=10 --host=127.0.0.1 --user=root \
+            -e "SET GLOBAL character_set_server = 'utf8mb4'; SET GLOBAL collation_server = 'utf8mb4_unicode_ci'; SELECT VERSION();"
+
+      - name: Prepare clean pre-pinned source repositories before Bench or Yarn
+        shell: bash
+        run: |
+          set -euo pipefail
+          SOURCE_ROOT="$RUNNER_TEMP/ccpc-recovery-pinned-sources"
+          test ! -e "$SOURCE_ROOT"
+          mkdir -m 700 "$SOURCE_ROOT"
+
+          prepare_pin() {
+            local app="$1" remote="$2" sha="$3" ref="$4" source="$5"
+            local dir="$SOURCE_ROOT/$app"
+            git init --quiet "$dir"
+            git -C "$dir" remote add origin "$remote"
+            git -C "$dir" fetch --quiet --no-tags --depth=1 "$source" "$sha"
+            test "$(git -C "$dir" rev-parse FETCH_HEAD)" = "$sha"
+            git -C "$dir" switch --quiet --create "$ref" FETCH_HEAD
+            test "$(git -C "$dir" rev-parse HEAD)" = "$sha"
+            test -z "$(git -C "$dir" status --porcelain)"
+            test "$(git ls-remote --heads "file://$dir" "$ref" | cut -f1)" = "$sha"
+            echo "PASS: clean pre-pinned $app $sha ($ref)"
+          }
+
+          # These branch names exist only in disposable runner-local repositories.
+          prepare_pin frappe https://github.com/frappe/frappe.git 988e54f3c4c291e2077a83809663f123731abe76 version-16 https://github.com/frappe/frappe.git
+          prepare_pin erpnext https://github.com/frappe/erpnext.git 4048fb70e14d1843956fcdabb7c3cca75a1cbcdd version-16 https://github.com/frappe/erpnext.git
+          prepare_pin ccpcerp https://github.com/ccpcerp/ccpcerp.git "$CCPC_RECOVERY_APP_SHA" ci-recovery-pinned https://github.com/ccpcerp/ccpcerp.git
+
+      - name: Initialize Bench directly from exact pre-pinned source repositories
+        shell: bash
+        run: |
+          set -euo pipefail
+          SOURCE_ROOT="$RUNNER_TEMP/ccpc-recovery-pinned-sources"
+          test ! -e "$BENCH_DIR"
+          test "$(git -C "$SOURCE_ROOT/frappe" rev-parse HEAD)" = "988e54f3c4c291e2077a83809663f123731abe76"
+          test "$(git -C "$SOURCE_ROOT/erpnext" rev-parse HEAD)" = "4048fb70e14d1843956fcdabb7c3cca75a1cbcdd"
+          test "$(git -C "$SOURCE_ROOT/ccpcerp" rev-parse HEAD)" = "$CCPC_RECOVERY_APP_SHA"
+
+          # Bench install_app can run Yarn even with --skip-assets.
+          # Clone the exact named local branch from the start; never switch
+          # an installed app's revision after Yarn has modified lockfiles.
+          bench init --frappe-path "file://$SOURCE_ROOT/frappe" --frappe-branch version-16 \
+            --skip-assets --skip-redis-config-generation --no-backups \
+            --python "$(command -v python)" "$BENCH_DIR"
+          cd "$BENCH_DIR"
+          test "$(git -C apps/frappe rev-parse HEAD)" = "988e54f3c4c291e2077a83809663f123731abe76"
+          bench set-config -g redis_cache redis://127.0.0.1:13000
+          bench set-config -g redis_queue redis://127.0.0.1:11000
+          bench set-config -g redis_socketio redis://127.0.0.1:11000
+          bench get-app --skip-assets --branch version-16 erpnext "file://$SOURCE_ROOT/erpnext"
+          test "$(git -C apps/erpnext rev-parse HEAD)" = "4048fb70e14d1843956fcdabb7c3cca75a1cbcdd"
+          bench get-app --skip-assets --branch ci-recovery-pinned ccpcerp "file://$SOURCE_ROOT/ccpcerp"
+          test "$(git -C apps/ccpcerp rev-parse HEAD)" = "$CCPC_RECOVERY_APP_SHA"
+          bench setup requirements --dev
+          test "$(git -C apps/frappe rev-parse HEAD)" = "988e54f3c4c291e2077a83809663f123731abe76"
+          test "$(git -C apps/erpnext rev-parse HEAD)" = "4048fb70e14d1843956fcdabb7c3cca75a1cbcdd"
+          test "$(git -C apps/ccpcerp rev-parse HEAD)" = "$CCPC_RECOVERY_APP_SHA"
+          echo "PASS: all three apps installed from exact pre-pinned source; no post-install checkout"
+
+      - name: Build assets only after all exact source pins are installed
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$BENCH_DIR"
+          test "$(git -C apps/frappe rev-parse HEAD)" = "988e54f3c4c291e2077a83809663f123731abe76"
+          test "$(git -C apps/erpnext rev-parse HEAD)" = "4048fb70e14d1843956fcdabb7c3cca75a1cbcdd"
+          test "$(git -C apps/ccpcerp rev-parse HEAD)" = "$CCPC_RECOVERY_APP_SHA"
+          bench build
+          test "$(git -C apps/frappe rev-parse HEAD)" = "988e54f3c4c291e2077a83809663f123731abe76"
+          test "$(git -C apps/erpnext rev-parse HEAD)" = "4048fb70e14d1843956fcdabb7c3cca75a1cbcdd"
+          test "$(git -C apps/ccpcerp rev-parse HEAD)" = "$CCPC_RECOVERY_APP_SHA"
+          # Only report generated tracked-file changes; never overwrite them.
+          git -C apps/frappe status --short
+          git -C apps/erpnext status --short
+          echo "PASS: independent disposable Frappe bench and exact source commit"
+
+      - name: Create synthetic source and native Frappe backup
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$BENCH_DIR"
+          export MYSQL_PWD="$CI_DB_ROOT_PASSWORD"
+          for port in 3306 3307; do
+            mariadb -h 127.0.0.1 -P "$port" -u root -Nse "SET GLOBAL character_set_server='utf8mb4'; SET GLOBAL collation_server='utf8mb4_unicode_ci';"
+            test "$(mariadb -h 127.0.0.1 -P "$port" -u root -Nse "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME IN ('ci_ccpc_recovery_source','ci_ccpc_recovery_target')")" = 0
+          done
+          test ! -e sites/ci-ccpc-recovery-source.localhost
+          bench new-site ci-ccpc-recovery-source.localhost --db-name ci_ccpc_recovery_source --db-type mariadb --db-host 127.0.0.1 --db-port 3306 --db-root-username root --db-root-password "$CI_DB_ROOT_PASSWORD" --admin-password "$CI_ADMIN_PASSWORD"
+          bench --site ci-ccpc-recovery-source.localhost install-app erpnext
+          bench --site ci-ccpc-recovery-source.localhost install-app ccpcerp
+          cd sites
+          "$BENCH_DIR/env/bin/python" -B "$GITHUB_WORKSPACE/scripts/erpnext_recovery_ci/recovery_fixture.py" seed
+          "$BENCH_DIR/env/bin/python" -B "$GITHUB_WORKSPACE/scripts/erpnext_recovery_ci/recovery_fixture.py" source
+          cd ..
+          mkdir -m 700 "$RECOVERY_BACKUP"
+          bench --site ci-ccpc-recovery-source.localhost backup --with-files --ignore-backup-conf --backup-path-db "$RECOVERY_BACKUP/database.sql.gz" --backup-path-files "$RECOVERY_BACKUP/public.tar" --backup-path-private-files "$RECOVERY_BACKUP/private.tar" --backup-path-conf "$RECOVERY_BACKUP/config.json"
+          for name in database.sql.gz public.tar private.tar config.json; do
+            test -s "$RECOVERY_BACKUP/$name"
+          done
+          (cd "$RECOVERY_BACKUP"; sha256sum database.sql.gz public.tar private.tar config.json > SHA256SUMS)
+      - name: Restore native SQL into fresh independent ERPNext site and validate application
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$BENCH_DIR"
+          test ! -e sites/ci-ccpc-recovery-target.localhost
+          export MYSQL_PWD="$CI_DB_ROOT_PASSWORD"
+          test "$(mariadb -h 127.0.0.1 -P 3307 -u root -Nse "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME IN ('ci_ccpc_recovery_source','ci_ccpc_recovery_target')")" = 0
+          (cd "$RECOVERY_BACKUP"; sha256sum -c SHA256SUMS)
+          bench new-site ci-ccpc-recovery-target.localhost --source-sql "$RECOVERY_BACKUP/database.sql.gz" --db-name ci_ccpc_recovery_target --db-type mariadb --db-host 127.0.0.1 --db-port 3307 --db-root-username root --db-root-password "$CI_DB_ROOT_PASSWORD" --admin-password "$CI_ADMIN_PASSWORD"
+          cd sites
+          "$BENCH_DIR/env/bin/python" -B "$GITHUB_WORKSPACE/scripts/erpnext_recovery_ci/recovery_fixture.py" transfer
+          "$BENCH_DIR/env/bin/python" -B "$GITHUB_WORKSPACE/scripts/erpnext_recovery_ci/recovery_fixture.py" target
+          "$BENCH_DIR/env/bin/python" -B "$GITHUB_WORKSPACE/scripts/erpnext_recovery_ci/recovery_fixture.py" source
+          (cd "$RECOVERY_BACKUP"; sha256sum -c SHA256SUMS)
+          test "$(mariadb -h 127.0.0.1 -P 3306 -u root -Nse "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='ci_ccpc_recovery_target'")" = 0
+          test "$(mariadb -h 127.0.0.1 -P 3307 -u root -Nse "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='ci_ccpc_recovery_source'")" = 0
+          echo "PASS: independent source and recovery applications, original backup unchanged"
+      - name: Record exact scope
+        if: always()
+        run: |
+          echo "Synthetic-only Frappe native backup and fresh-site SQL restoration, exact app pins, two disposable database services. No actual CCPC data, credentials, artifact publication, production or DEVELOPMENT operations. Not managed-backup or live acceptance." >> "$GITHUB_STEP_SUMMARY"
