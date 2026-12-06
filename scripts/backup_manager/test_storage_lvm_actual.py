@@ -32,6 +32,93 @@ def reject(fn):
     raise AssertionError("Wrong fixture identity accepted")
 
 
+def exercise_release_writers(root,mount):
+    """Actual ext4 + exact cgroup + writer scan; no production daemon enrollment."""
+    import time
+    from boot_identity import digest
+    from boot_evidence import kernel_boot_id
+    from storage_identity import process_identity
+    from filesystem_release import observe,verify as verify_fs
+    from cgroup_writers import hierarchy,observe_leaf,verify_group_writers
+    unit="ccpc-lvm-writer-"+uuid.uuid4().hex+".service"
+    control=root/"writer-control"
+    control.mkdir(mode=0o700)
+    target=mount/"writer-fixture"
+    target.write_bytes(b"fixture-only")
+    # systemd starts in the host namespace. Enter only this existing private
+    # hosted fixture mount namespace, never propagate its mount to the host.
+    code=(
+        "from pathlib import Path; import sys,time; "
+        "p=Path(sys.argv[1]); target=Path(sys.argv[2]); "
+        "exec(\"while not (p/'open').exists(): time.sleep(.05)\\n"
+        "with target.open('r+b') as f:\\n"
+        " (p/'opened').touch()\\n"
+        " while not (p/'close').exists(): time.sleep(.05)\\n"
+        "(p/'closed').touch()\\n"
+        "while True: time.sleep(.05)\")"
+    )
+    def await_file(name):
+        end=time.monotonic()+8
+        while time.monotonic()<end:
+            if (control/name).is_file():
+                return
+            time.sleep(.05)
+        raise RuntimeError("Writer fixture marker timeout: "+name)
+    try:
+        run("systemd-run","--unit="+unit,"--property=Type=exec",
+            "--property=Restart=no","--property=RuntimeMaxSec=90",
+            "/usr/bin/nsenter","--mount=/proc/"+str(os.getpid())+"/ns/mnt",
+            "--","/usr/bin/python3","-B","-c",code,str(control),str(target))
+        end=time.monotonic()+8
+        while True:
+            pid=int(run("systemctl","show",unit,"-p","MainPID","--value"))
+            if pid>1:
+                proc=Path("/proc")/str(pid)
+                if (proc/"ns/mnt").stat().st_ino==Path("/proc/self/ns/mnt").stat().st_ino:
+                    # nsenter exec must complete before enrolling stable FDs.
+                    if (proc/"exe").resolve()==Path("/usr/bin/python3").resolve():
+                        break
+            assert time.monotonic()<end,"Private namespace writer not ready"
+            time.sleep(.05)
+        group=run("systemctl","show",unit,"-p","ControlGroup","--value")
+        identity=list(process_identity(pid))
+        leaf=observe_leaf(group)
+        assert leaf["processes"]==[identity]
+        fs=observe(mount,root,"ext4",[identity],"rw")
+        fp=digest(fs)
+        writers=dict(schema=1,boot_id=kernel_boot_id(),hierarchy=hierarchy(),
+                     filesystem=fp,groups=[leaf])
+        wp=digest(writers)
+        def clean():
+            result=verify_group_writers(writers,wp,fs,fp)
+            assert result["enrolled_leaf_membership_verified"]
+            assert result["writable_handles_absent_in_observations"]
+            for key in ("complete_writer_inventory_verified","writers_independently_excluded",
+                        "all_barriers_clear","authorized"):
+                assert result[key] is False
+        clean()
+        run("mount","-o","remount,ro",str(mount))
+        assert verify_fs(fs,fp,"ro")["readonly_observed"]
+        reject(clean)
+        run("mount","-o","remount,rw",str(mount))
+        clean()
+        (control/"open").touch()
+        await_file("opened")
+        try:
+            clean()
+        except RuntimeError as e:
+            assert str(e)=="Writable descriptor or shared writable mapping present",str(e)
+        else:
+            raise AssertionError("Actual enrolled ext4 writer was accepted")
+        (control/"close").touch()
+        await_file("closed")
+        clean()
+        assert target.read_bytes()==b"fixture-only"
+        print("PASS: Actual dedicated ext4 release and exact cgroup writer scan; RO and live writable descriptor denied, clean release reverified without authority",flush=True)
+    finally:
+        run("systemctl","stop",unit)
+
+
 def main():
     assert os.geteuid()==0 and os.environ.get("GITHUB_ACTIONS")=="true"
     assert os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
@@ -111,6 +198,7 @@ def main():
             run("mount","-o","remount,rw",str(mount))
             assert guard()==guard()
             print("PASS: Actual pinned combined storage and process view; wrong scope and RO mount rejected",flush=True)
+            exercise_release_writers(root,mount)
             (mount/"fixture").write_bytes(b"disposable")
             print("PASS: Actual LVM VG/LV kernel UUID, single linear loop-backed fixture, ext4 mount; wrong LV and raw PV rejected",flush=True)
         finally:
