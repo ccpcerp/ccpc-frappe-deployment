@@ -42,3 +42,7 @@ jobs:
       - name: Actual disposable systemd process interruption and durable journal proof
         working-directory: scripts/backup_manager
         run: sudo -n env GITHUB_ACTIONS=true /usr/bin/python3 -B test_boot_process_actual.py
+
+      - name: Actual systemd socket admission and gate failure propagation
+        working-directory: scripts/backup_manager
+        run: sudo -n env GITHUB_ACTIONS=true /usr/bin/python3 -B test_admission_actual.py
