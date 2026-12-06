@@ -55,6 +55,31 @@ def closed(port):
             return False
     except ConnectionRefusedError:
         return True
+    except (ConnectionResetError, TimeoutError):
+        # A reset during asynchronous shutdown or a timed-out connect
+        # is inconclusive, never proof of a closed listener. The bounded
+        # caller may observe again; unknown errors still fail the test.
+        return False
+
+def check_closed_contract():
+    """Deterministic negative/positive probe cases before actual fixture."""
+    from unittest.mock import patch
+    with patch.object(socket,"create_connection") as connect:
+        connect.side_effect=ConnectionRefusedError()
+        assert closed(1) is True
+        for error in (ConnectionResetError(),TimeoutError()):
+            connect.side_effect=error
+            assert closed(1) is False
+        connect.side_effect=None
+        assert closed(1) is False
+        connect.side_effect=PermissionError("fixture unexpected error")
+        try:
+            closed(1)
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError("Unexpected connection failure was hidden")
+    print("PASS: Probe contract: only refusal proves closure; reset and timeout inconclusive; unexpected errors propagate",flush=True)
 
 def wait(check):
     deadline=time.monotonic()+10
@@ -64,6 +89,7 @@ def wait(check):
 
 def main():
     assert os.environ.get("GITHUB_ACTIONS")=="true" and os.geteuid()==0
+    check_closed_contract()
     script=Path(__file__).resolve()
     assert not any(c.isspace() for c in str(script))
     for mode in ("fail","kill","stop"):
