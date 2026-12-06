@@ -32,6 +32,74 @@ def reject(fn):
     raise AssertionError("Wrong fixture identity accepted")
 
 
+from contextlib import contextmanager
+
+@contextmanager
+def fixture_db():
+    """One exact new isolated MariaDB container, never a live DB selector."""
+    from fixture_db_ready import await_fixture
+    from test_db_write_barrier_actual import call
+    from db_write_barrier import GlobalReadLock
+    from boot_identity import digest,profile
+    from boot_evidence import kernel_boot_id
+    from barrier_release import verify_db_release
+    base=("/usr/bin/docker","--host","unix:///run/docker.sock")
+    name="ccpc-lvm-db-"+uuid.uuid4().hex
+    label="ccpc.fixture="+name
+    cid=call(*base,"create","--name",name,"--label",label,"--network","none",
+             "--restart=no","--tmpfs","/var/lib/mysql",
+             "-e","MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1","mariadb:11.8",
+             timeout=120).stdout.decode().strip()
+    assert re.fullmatch("[0-9a-f]{64}",cid)
+    def inspect():
+        o=json.loads(call(*base,"inspect",cid).stdout)[0]
+        assert o["Id"]==cid and o["Name"]=="/"+name
+        assert o["Config"]["Labels"]["ccpc.fixture"]==name
+        assert o["HostConfig"]["NetworkMode"]=="none" and not o["HostConfig"].get("PortBindings")
+        assert o["Mounts"] and all(m["Type"]=="tmpfs" for m in o["Mounts"])
+        return o
+    try:
+        inspect()
+        call(*base,"start",cid)
+        client=base+("exec","-i",cid,"mariadb","--protocol=socket","-uroot",
+                     "--skip-reconnect","--batch","--skip-column-names","--unbuffered")
+        def sql(statement,check=True):
+            return call(*client,"-e",statement,check=check,timeout=15)
+        await_fixture(call,base,cid,sql)
+        sql("CREATE DATABASE ccpc_fixture; CREATE TABLE ccpc_fixture.proof (id INT PRIMARY KEY); INSERT INTO ccpc_fixture.proof VALUES(1)")
+        with GlobalReadLock(client) as lock:
+            o=inspect()
+            state=o["State"]
+            db=dict(schema=1,container=cid,profile=profile(o,cid,True),
+                    boot_id=kernel_boot_id(),pid=state["Pid"],started_at=state["StartedAt"],
+                    connection_id=lock.connection_id)
+            pin=digest(db)
+            def held():
+                lock.check()
+                try:
+                    verify_db_release(db,pin,quiet=True)
+                except RuntimeError as e:
+                    assert str(e)=="Exact DB lock session still present",str(e)
+                else:
+                    raise AssertionError("Live DB barrier accepted as released")
+                blocked=sql("SET SESSION lock_wait_timeout=1; INSERT INTO ccpc_fixture.proof VALUES(2)",False)
+                assert blocked.returncode!=0 and b"ERROR 1205" in blocked.stderr
+                lock.check()
+            yield held
+        result=verify_db_release(db,pin,quiet=True)
+        assert result["specific_session_absent"] and result["strict_quiet_observed"]
+        assert result["all_barriers_clear"] is False and result["authorized"] is False
+        assert sql("SELECT COUNT(*) FROM ccpc_fixture.proof").stdout.strip()==b"1"
+        sql("INSERT INTO ccpc_fixture.proof VALUES(2)")
+        assert sql("SELECT COUNT(*) FROM ccpc_fixture.proof").stdout.strip()==b"2"
+        assert verify_db_release(db,pin,quiet=True)==result
+        print("PASS: Actual same-epoch DB release, strict quiet, restored synthetic writing and no authority",flush=True)
+    finally:
+        # Remove only the exact verified disposable container; no prune.
+        inspect()
+        call(*base,"rm","-f","-v",cid)
+
+
 def exercise_release_writers(root,mount):
     """Actual ext4 + exact cgroup + writer scan; no production daemon enrollment."""
     import time
@@ -66,7 +134,7 @@ def exercise_release_writers(root,mount):
         raise RuntimeError("Writer fixture marker timeout: "+name)
     try:
         run("systemd-run","--unit="+unit,"--property=Type=exec",
-            "--property=Restart=no","--property=RuntimeMaxSec=90",
+            "--property=Restart=no","--property=RuntimeMaxSec=180",
             "/usr/bin/nsenter","--mount=/proc/"+str(os.getpid())+"/ns/mnt",
             "--","/usr/bin/python3","-B","-c",code,str(control),str(target))
         end=time.monotonic()+8
@@ -98,11 +166,18 @@ def exercise_release_writers(root,mount):
                         "all_barriers_clear","authorized"):
                 assert result[key] is False
         clean()
-        run("mount","-o","remount,ro",str(mount))
-        assert verify_fs(fs,fp,"ro")["readonly_observed"]
-        reject(clean)
-        run("mount","-o","remount,rw",str(mount))
+        with fixture_db() as held_db:
+            run("mount","-o","remount,ro",str(mount))
+            assert verify_fs(fs,fp,"ro")["readonly_observed"]
+            reject(clean)
+            held_db()
+            # Both barriers were independently observed in the same interval.
+            assert verify_fs(fs,fp,"ro")["readonly_observed"]
+            run("mount","-o","remount,rw",str(mount))
+            clean()
+            held_db()
         clean()
+        print("PASS: Actual dedicated ext4 and DB barrier overlap; filesystem released before DB; both independently reverified",flush=True)
         (control/"open").touch()
         await_file("opened")
         try:
