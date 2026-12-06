@@ -46,3 +46,7 @@ jobs:
       - name: Actual systemd socket admission and gate failure propagation
         working-directory: scripts/backup_manager
         run: sudo -n env GITHUB_ACTIONS=true /usr/bin/python3 -B test_admission_actual.py
+
+      - name: Actual six-container permanent identity and runtime epoch proof
+        working-directory: scripts/backup_manager
+        run: python3 -B test_boot_identity_actual.py
