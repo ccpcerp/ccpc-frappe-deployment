@@ -1,8 +1,8 @@
 """Actual scoped systemd enforcement with six real disposable Docker objects.
 
 Hosted-only. Real journal, worker identity, container epoch, topology and
-loopback socket/service. Storage/route/application health remain explicit
-synthetic fixture callbacks, not production evidence.
+loopback socket/service and actual private HTTP health on synthetic responder.
+Storage and public route/barrier callbacks remain synthetic, not production evidence.
 """
 import os
 from pathlib import Path
@@ -31,14 +31,17 @@ from test_storage_identity import VG, LV
 from storage_identity import validate_storage_scope
 
 from runtime_inspector import inspect_containers as inspect, inspect_topology as topology, daemon_observation, DaemonInspector
+from frontend_health import FrontendHealth
+from test_frontend_health_actual import launch_health,stop_health
 
 def load(root,pin):
     config=intent(root/"fixture.json")
     assert digest(config)==pin
     inspector=DaemonInspector(config["daemons"],config["scope"]["daemons"],config["storage"]["daemon_roles"])
     guard=StorageGuard(config["storage"],digest(config["storage"]),inspector)
+    health=FrontendHealth(config["health"],config["scope"]["health"])
     scope=RuntimeScope(config["scope"],digest(config["scope"]),guard,topology,
-                       legacy_scope=config["legacy"])
+                       legacy_scope=config["legacy"],frontend_health=health)
     binding=Binding(root,root/"lock",config["enrollment"],inspect,runtime_scope=scope)
     return RuntimeAdmission(binding,lambda ids: (root/"route-ok").is_file())
 
@@ -78,8 +81,10 @@ def exercise(ids,network,prefix,spec,topology_pin):
     print("PASS: Actual systemd daemon role, process identity and wrong argv rejection",flush=True)
     legacy=LegacyTests("test_complete_history")
     legacy.setUp()
+    responder=None
     try:
-        for mode in ("boot-crash","daily-crash","data-restart"):
+        responder,healthscope=launch_health(ids,network,prefix)
+        for mode in ("boot-crash","daily-crash","data-restart","health-failure"):
             with tempfile.TemporaryDirectory(prefix="ccpc-scoped-ci-") as tmp:
                 root=Path(tmp)
                 for n in ("boots","daily"):
@@ -91,14 +96,14 @@ def exercise(ids,network,prefix,spec,topology_pin):
                     offset=2048,sectors=131072,fs_uuid="00000000-0000-0000-0000-000000000001",
                     protected_paths=["/","/var/lib/docker"],daemon_roles=["dockerd"])
                 validate_storage_scope(storage,digest(storage))
-                scope=dict(schema=3,ids=ids,storage=digest(storage),topology=topology_pin,daemons=digest(ds),
+                scope=dict(schema=4,ids=ids,storage=digest(storage),topology=topology_pin,daemons=digest(ds),health=digest(healthscope),
                            network_name=prefix,volume_mounts=spec,legacy=legacy.pin)
                 objects=inspect(ids)
                 running={n:True for n in ids}
                 record=make_enrollment(ids,objects,running,digest(scope))
                 pin=digest(record)
                 enroll(root,root/"lock",record,pin,"ENROLL-REVIEWED-PERMANENT-IDENTITY")
-                config=dict(storage=storage,scope=scope,legacy=legacy.scope,enrollment=pin,daemons=ds)
+                config=dict(storage=storage,scope=scope,legacy=legacy.scope,enrollment=pin,daemons=ds,health=healthscope)
                 configpin=digest(config)
                 write_private(root/"fixture.json",encode(config))
                 boot=kernel_boot_id()
@@ -188,13 +193,19 @@ def exercise(ids,network,prefix,spec,topology_pin):
                         wait(held)
                         reject_direct()
                         print("PASS: Actual scoped maintenance hold and pending reopen worker SIGKILL revoke socket",flush=True)
-                    else:
+                    elif mode=="data-restart":
                         assert probe(port)
                         assert one("inspect",ids["db"])["Config"]["Labels"]["ccpc.fixture"]==prefix
                         call("restart","--time","1",ids["db"])
                         wait(held)
                         reject_direct()
                         print("PASS: Actual data container restart invalidates scoped public ingress and denies replay",flush=True)
+                    else:
+                        assert probe(port)
+                        stop_health(responder)
+                        wait(held)
+                        reject_direct()
+                        print("PASS: Actual enrolled frontend health loss revokes ingress and denies direct activation",flush=True)
                 except Exception:
                     # Limit diagnostics to the exact disposable units; do not
                     # print inspect objects, credentials or unrelated logs.
@@ -215,6 +226,8 @@ def exercise(ids,network,prefix,spec,topology_pin):
                         f.unlink()
                     run("systemctl","daemon-reload")
     finally:
+        if responder is not None:
+            stop_health(responder)
         legacy.doCleanups()
 
 if __name__=="__main__":

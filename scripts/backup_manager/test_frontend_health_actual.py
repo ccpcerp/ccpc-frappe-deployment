@@ -17,7 +17,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self,*args): pass
 http.server.ThreadingHTTPServer((sys.argv[1],8080),H).serve_forever()
 """
-def exercise_health(ids,network,prefix):
+def launch_health(ids,network,prefix):
     assert os.geteuid()==0 and os.environ.get("GITHUB_ACTIONS")=="true"
     assert os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
     assert one("network","inspect",network)["Labels"]["ccpc.fixture"]==prefix
@@ -37,6 +37,20 @@ def exercise_health(ids,network,prefix):
             except (OSError,RuntimeError):
                 return False
         wait(ready)
+        return responder,scope
+    except BaseException:
+        stop_health(responder)
+        raise
+
+def stop_health(responder):
+    if responder.poll() is None:
+        responder.terminate()
+        responder.wait(timeout=5)
+
+def exercise_health(ids,network,prefix):
+    responder,scope=launch_health(ids,network,prefix)
+    h=FrontendHealth(scope,digest(scope))
+    try:
         for bad in (dict(scope,host="wrong.local"),dict(scope,bridge="wrong-bridge")):
             try:
                 FrontendHealth(bad,digest(bad))(ids)
@@ -46,9 +60,7 @@ def exercise_health(ids,network,prefix):
                 raise AssertionError("Incorrect route or HTTP host accepted")
         print("PASS: Actual private frontend bridge and HTTP ping; wrong route/Host rejected",flush=True)
     finally:
-        if responder.poll() is None:
-            responder.terminate()
-            responder.wait(timeout=5)
+        stop_health(responder)
     try:
         h(ids)
     except OSError:
