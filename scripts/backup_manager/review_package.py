@@ -21,7 +21,7 @@ MODULES=tuple(sorted((
     "backup_set","boot_evidence","boot_history","boot_identity","boot_review","boot_topology",
     "capture_local","daily_policy","db_write_barrier","hold_resume","maintenance_admission","nas_mount",
     "recurring_capture","recurring_lifecycle","retention_preview","runtime_binding",
-    "service_control","signal_lifecycle","sites_storage_review","verified_lifecycle",
+    "service_control","signal_lifecycle","sites_storage_review","storage_identity","verified_lifecycle",
     "review_package")))
 NAMES=tuple(n+".py" for n in MODULES)
 README=b"""CCPC backup-manager source review package.
@@ -131,7 +131,7 @@ def main():
         subprocess.run((sys.executable,"-I","-B","-c",
                         "import sys;sys.path.insert(0,sys.argv[1]);"
                         "import runtime_binding,boot_review,boot_topology,recurring_capture,admission_review,"
-                        "db_write_barrier,nas_mount,retention_preview,backup_alerts,maintenance_admission",temp),
+                        "db_write_barrier,nas_mount,retention_preview,backup_alerts,maintenance_admission,storage_identity",temp),
                        check=True,timeout=30)
     out.mkdir(mode=0o700)
     with (out/"ccpc-review-source.zip").open("xb") as f:

@@ -101,6 +101,31 @@ def main():
             assert compare(old,source)["verified"]
             loop=run("findmnt","-n","--mountpoint",str(source),"-o","SOURCE").decode().strip()
             assert verify_boot_mount(source,loop,protected_paths,uuid)==d
+            # A real host-root child shares the enrolled mount namespace.
+            import sys
+            from storage_identity import process_identity, verify_host_namespaces
+            identity=process_identity(os.getpid())
+            assert verify_host_namespaces(source,d,protected,(identity,))
+            stale=(identity[0],identity[1]+1,*identity[2:])
+            reject(lambda:verify_host_namespaces(source,d,protected,(stale,)))
+            # Child has a separate private mount namespace with sites absent.
+            code=("import subprocess,sys; subprocess.run(['umount',sys.argv[1]],"
+                  "check=True); print('READY',flush=True); sys.stdin.read()")
+            child=subprocess.Popen(("unshare","--mount","--propagation","private",
+                                    sys.executable,"-B","-c",code,str(source)),
+                                   stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                                   text=True)
+            try:
+                import select
+                assert select.select([child.stdout],[],[],10)[0], "Child readiness timeout"
+                assert child.stdout.readline().strip()=="READY"
+                reject(lambda:verify_host_namespaces(source,d,protected,
+                                                    (process_identity(child.pid),)))
+                assert verify_host_namespaces(source,d,protected,(identity,))
+            finally:
+                child.communicate(timeout=10)
+                assert child.returncode==0
+            print("PASS: Actual namespace mount accepted; stale PID receipt and private missing mount rejected",flush=True)
             wrong="00000000-0000-0000-0000-000000000000"
             assert wrong!=uuid
             reject(lambda:verify_boot_mount(source,loop,protected_paths,wrong))
