@@ -8,7 +8,7 @@ from pathlib import Path
 from http.server import HTTPServer,BaseHTTPRequestHandler
 from unittest.mock import patch
 from boot_identity import digest
-from public_route import PublicRoute,validate,tls_ping,stable_exec,COMMON,GATE,SOCKET,SERVICE
+from public_route import PublicRoute,validate,tls_ping,stable_exec,watchdog_config,watchdog_runtime,COMMON,GATE,SOCKET,SERVICE
 
 class RouteTests(unittest.TestCase):
     def setUp(self):
@@ -40,12 +40,28 @@ class RouteTests(unittest.TestCase):
         for bad in (raw+raw,raw.replace("ignore_errors=no","ignore_errors=yes")):
             with self.assertRaises(RuntimeError):
                 stable_exec(bad)
-        self.scope.update(schema=2,upstream="10.253.1.7:8080",listen="127.0.0.1:8080")
+        self.scope.update(schema=2,upstream="10.253.1.7:8080",listen="127.0.0.1:8080",watchdog_seconds=12)
+        self.scope["properties"][self.scope["gate"]].pop("WatchdogUSec")
+        p_socket=self.scope["properties"][self.scope["socket"]]
+        p_socket["Triggers"]=p_socket.pop("Service")
         self.scope["properties"][self.scope["service"]]["ExecStart"]=expected
         validate(self.scope,digest(self.scope))
         for bad in (dict(self.scope,upstream="10.253.1.8:8080"),dict(self.scope,listen="0.0.0.0:8080")):
             with self.assertRaises(RuntimeError):
                 validate(bad,digest(bad))
+
+    def test_watchdog_state_and_config(self):
+        watchdog_config(b"[Service]\nWatchdogSec=12s\n",12)
+        for raw in (b"[Service]\nWatchdogSec=0\n",b"WatchdogSec=12s\nWatchdogSec=0\n"):
+            with self.assertRaises(RuntimeError):
+                watchdog_config(raw,12)
+        with patch("public_route.unit_properties",return_value={"ActiveState":"inactive","WatchdogUSec":"infinity"}):
+            watchdog_runtime("ccpc-test-gate.service",12)
+        with patch("public_route.unit_properties",return_value={"ActiveState":"active","WatchdogUSec":"12s"}):
+            watchdog_runtime("ccpc-test-gate.service",12)
+        with patch("public_route.unit_properties",return_value={"ActiveState":"active","WatchdogUSec":"infinity"}):
+            with self.assertRaises(RuntimeError):
+                watchdog_runtime("ccpc-test-gate.service",12)
 
     def test_configuration_and_dns(self):
         h=PublicRoute(self.scope,self.pin)

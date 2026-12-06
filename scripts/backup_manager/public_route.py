@@ -60,21 +60,50 @@ def unit_properties(unit,keys):
     for line in raw.splitlines():
         key,sep,value=line.partition("=")
         need(sep and key in keys and key not in result,"Unexpected unit property")
-        result[key]=stable_exec(value) if key=="ExecStart" else value
-    need(set(result)==set(keys),"Missing loaded unit property")
+        if key=="ExecStart":
+            value=stable_exec(value)
+        elif key in ("After","BindsTo","Triggers"):
+            value=" ".join(sorted(value.split()))
+        result[key]=value
+    need(set(result)==set(keys),"Missing loaded unit property: "+",".join(sorted(set(keys)-set(result))))
     return result
 
 COMMON=("Id","LoadState","NeedDaemonReload","FragmentPath","DropInPaths","BindsTo","After")
 SOCKET=COMMON+("Listen","Accept","Service")
 SERVICE=COMMON+("ExecStart","Restart","PrivateNetwork","NetworkNamespacePath","IPAddressAllow","IPAddressDeny")
 GATE=COMMON+("ExecStart","Type","NotifyAccess","Restart","WatchdogUSec")
+# Schema 1 is legacy mock/review compatibility only. Socket.Service is a
+# unit-file directive, not a portable loaded D-Bus property. Triggers is
+# the actual activation relationship. WatchdogUSec is state-dependent.
+SOCKET_V2=COMMON+("Listen","Accept","Triggers")
+GATE_V2=COMMON+("ExecStart","Type","NotifyAccess","Restart")
+def policy_keys(schema):
+    return (("gate",GATE_V2),("socket",SOCKET_V2),("service",SERVICE)) if schema==2 else (
+        ("gate",GATE),("socket",SOCKET),("service",SERVICE))
+
+def watchdog_config(raw,seconds):
+    # Constrained reviewed gate unit: one literal positive interval, no
+    # drop-ins. This does not attempt to implement the systemd file parser.
+    values=re.findall(rb"(?m)^[ \t]*WatchdogSec[ \t]*=[ \t]*([^\r\n]*)",raw)
+    need(values==[str(seconds).encode()+b"s"],"Reviewed watchdog directive mismatch")
+
+def watchdog_runtime(unit,seconds):
+    p=unit_properties(unit,("ActiveState","WatchdogUSec"))
+    state=p["ActiveState"]
+    need(state in ("inactive","activating","active"),"Unexpected gate state")
+    expected=str(seconds)+"s"
+    if state=="active":
+        need(p["WatchdogUSec"]==expected,"Active gate watchdog interval mismatch")
+    else:
+        need(p["WatchdogUSec"] in ("infinity",expected),"Unexpected pre-admission watchdog interval")
+
 
 def validate(scope,pinned):
     fields={"schema","host","address","port","ca","files","gate","socket","service","properties"}
     need(type(scope) is dict and type(scope.get("schema")) is int and scope["schema"] in (1,2),
          "Unknown public route schema")
     if scope["schema"]==2:
-        fields.update(("upstream","listen"))
+        fields.update(("upstream","listen","watchdog_seconds"))
     need(set(scope)==fields and sha(pinned) and digest(scope)==pinned,"Public route pin mismatch")
     host=scope["host"]
     need(isinstance(host,str) and "." in host and len(host)<=253
@@ -93,7 +122,8 @@ def validate(scope,pinned):
          and re.fullmatch(r"ccpc-[a-z0-9-]+\.service",g) and g!=a,"Invalid unit pair")
     props=scope["properties"]
     need(type(props) is dict and set(props)=={g,s,a},"Missing unit inventory")
-    for u,keys in ((g,GATE),(s,SOCKET),(a,SERVICE)):
+    for role,keys in policy_keys(scope["schema"]):
+        u=scope[role]
         p=props[u]
         need(type(p) is dict and set(p)==set(keys) and all(isinstance(v,str) for v in p.values())
              and p["Id"]==u and p["LoadState"]=="loaded" and p["NeedDaemonReload"]=="no"
@@ -103,12 +133,17 @@ def validate(scope,pinned):
          and {g,s}<=set(props[a]["BindsTo"].split()) and {g,s}<=set(props[a]["After"].split())
          and props[g]["Type"]=="notify" and props[g]["NotifyAccess"]=="main"
          and props[g]["Restart"]==props[a]["Restart"]=="no"
-         and props[g]["WatchdogUSec"] not in ("","0","0us","infinity")
-         and props[s]["Accept"]=="no" and props[s]["Service"]==a
+         and props[s]["Accept"]=="no"
          and props[a]["PrivateNetwork"]=="no" and not props[a]["NetworkNamespacePath"]
          and not props[a]["IPAddressAllow"] and not props[a]["IPAddressDeny"],
          "Required fail-closed unit policy missing")
+    if scope["schema"]==1:
+        need(props[g]["WatchdogUSec"] not in ("","0","0us","infinity")
+             and props[s]["Service"]==a,"Legacy reviewed watchdog or service mismatch")
     if scope["schema"]==2:
+        need(type(scope["watchdog_seconds"]) is int and 1<=scope["watchdog_seconds"]<=120
+             and not props[g]["DropInPaths"] and props[s]["Triggers"].split()==[a],
+             "Invalid reviewed watchdog or socket activation relationship")
         def endpoint(value):
             need(type(value) is str and re.fullmatch(r"[0-9.]+:[0-9]+",value),"Invalid reviewed endpoint")
             ip,port=value.rsplit(":",1)
@@ -161,9 +196,12 @@ class PublicRoute:
             files={p:trusted_bytes(p) for p in s["files"]}
             need(all(hashlib.sha256(data).hexdigest()==s["files"][p] for p,data in files.items()),
                  "Reviewed route file changed")
-            for role,keys in (("gate",GATE),("socket",SOCKET),("service",SERVICE)):
+            for role,keys in policy_keys(s["schema"]):
                 unit=s[role]
-                need(unit_properties(unit,keys)==s["properties"][unit],"Loaded ingress policy changed")
+                need(unit_properties(unit,keys)==s["properties"][unit],"Loaded ingress policy changed: "+role)
+            if s["schema"]==2:
+                watchdog_config(files[s["properties"][s["gate"]]["FragmentPath"]],s["watchdog_seconds"])
+                watchdog_runtime(s["gate"],s["watchdog_seconds"])
             return files[s["ca"]]
         first=snapshot()
         need(snapshot()==first,"Route evidence changed")

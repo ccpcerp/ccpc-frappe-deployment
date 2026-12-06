@@ -13,7 +13,7 @@ import tempfile
 import uuid
 from admission_review import admission_dependencies
 from boot_identity import digest
-from public_route import PublicRoute,unit_properties,GATE,SOCKET,SERVICE
+from public_route import PublicRoute,unit_properties,GATE_V2,SOCKET_V2,SERVICE
 from test_admission_actual import run
 from test_frontend_health_actual import launch_health,stop_health
 
@@ -48,7 +48,7 @@ def exercise_proxy(ids,network,prefix):
                         out.write(content)
                     created.append(p)
                 run("systemctl","daemon-reload")
-                props={u:unit_properties(u,k) for u,k in ((g,GATE),(s,SOCKET),(a,SERVICE))}
+                props={u:unit_properties(u,k) for u,k in ((g,GATE_V2),(s,SOCKET_V2),(a,SERVICE))}
                 # Dummy CA bytes only for pre-admission configuration test;
                 # no TLS test or trust authorization is implied.
                 ca=root/"fixture-ca.pem"
@@ -56,7 +56,7 @@ def exercise_proxy(ids,network,prefix):
                 files={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in created+[ca]}
                 scope=dict(schema=2,host="erp.example.test",address="127.0.0.1",port=443,
                            ca=str(ca),files=files,gate=g,socket=s,service=a,properties=props,
-                           upstream=upstream,listen=listener)
+                           upstream=upstream,listen=listener,watchdog_seconds=30)
                 route=PublicRoute(scope,digest(scope))
                 assert route.configuration()==b"fixture-only"
                 run("systemctl","start",s)
@@ -83,12 +83,15 @@ def exercise_proxy(ids,network,prefix):
                         raise AssertionError("Changed proxy unit accepted")
                 print("PASS: Actual socket-proxyd forwards enrolled private HTTP; loaded policy and changed unit rejection",flush=True)
             except Exception:
-                for u,k in ((g,GATE),(s,SOCKET),(a,SERVICE)):
+                for u,k in ((g,GATE_V2),(s,SOCKET_V2),(a,SERVICE)):
                     if Path("/run/systemd/system")/u in created:
                         try:
                             print(u,unit_properties(u,k),flush=True)
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            print(u,type(exc).__name__,str(exc),flush=True)
+                # Only exact disposable fixture unit fields are reported.
+                print("Gate state/watchdog:",run("systemctl","show",g,"-p","ActiveState","-p","WatchdogUSec",check=False).stdout.decode(),flush=True)
+                print("Socket state/activation:",run("systemctl","show",s,"-p","Listen","-p","Accept","-p","Triggers",check=False).stdout.decode(),flush=True)
                 raise
             finally:
                 run("systemctl","stop",s,a,g,check=False)
