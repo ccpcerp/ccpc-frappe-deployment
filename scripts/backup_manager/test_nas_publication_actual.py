@@ -49,8 +49,11 @@ def main():
         root=Path(tmp)
         share=root/"share";share.mkdir(mode=0o700)
         (share/"daily").mkdir(mode=0o700)
-        for n in ("private","state","cache","lock","pid","mounts","sets"):
+        for n in ("private","state","cache","lock","pid","rpc","mounts","sets"):
             (root/n).mkdir(mode=0o700)
+        # Samba RPC runtime defaults may depend on service-created /run/samba.
+        # The fixture deliberately blocks service startup; use private paths.
+        (root/"rpc").chmod(0o755)
         config=root/"smb.conf"
         config.write_text(f"""[global]
 server role = standalone server
@@ -69,9 +72,12 @@ state directory = {root}/state
 cache directory = {root}/cache
 lock directory = {root}/lock
 pid directory = {root}/pid
+ncalrpc dir = {root}/rpc
+netbios name = CCPCFIXTURE
 passdb backend = tdbsam
 log file = {root}/samba.log
 logging = file
+log level = 2
 load printers = no
 printing = bsd
 printcap name = /dev/null
@@ -81,6 +87,7 @@ read only = no
 valid users = root
 admin users = root
 """)
+        run("/usr/bin/testparm","-s",str(config))
         password="disposable-ci-smb-fixture-only"
         run("/usr/bin/smbpasswd","-c",str(config),"-s","-a","root",
             stdin=(password+"\n"+password+"\n").encode())
@@ -88,12 +95,12 @@ admin users = root
         credentials.write_text("username=root\npassword="+password+"\n")
         credentials.chmod(0o600)
         with (root/"server.log").open("wb") as log:
-            daemon=subprocess.Popen(("/usr/sbin/smbd","--foreground","--no-process-group",
+            daemon=subprocess.Popen(("/usr/sbin/smbd","--foreground","--no-process-group","--debug-stdout","-d","2",
                 "--configfile="+str(config)),stdout=log,stderr=log,start_new_session=True)
             try:
                 end=time.monotonic()+10
                 while True:
-                    assert daemon.poll() is None,"Disposable Samba exited"
+                    assert daemon.poll() is None,"Disposable Samba exited: "+str(daemon.returncode)
                     try:
                         with socket.create_connection(("127.0.0.1",445),timeout=.2):
                             break
@@ -153,7 +160,14 @@ admin users = root
                     assert verify(local,target)==receipt
                     print("PASS: Actual encrypted SMB3.1.1 RW publication, atomic collision refusal, separate RO remount/readback, preserved local and remote bytes",flush=True)
             except BaseException:
-                print("Disposable Samba fixture output:",(root/"server.log").read_text(errors="replace")[-2000:],flush=True)
+                print("Disposable Samba exit status:",daemon.poll(),flush=True)
+                for name in ("server.log","samba.log"):
+                    path=root/name
+                    if path.is_file():
+                        print("Disposable Samba "+name+":",path.read_text(errors="replace")[-6000:],flush=True)
+                # Never print credentials or general host logs. Only exact
+                # synthetic fixture mount options and kernel mount result.
+                print("Fixture CIFS mounts:",[r for r in nas_mount.records() if r["source"]=="//127.0.0.1/fixture"],flush=True)
                 raise
             finally:
                 if daemon.poll() is None:
