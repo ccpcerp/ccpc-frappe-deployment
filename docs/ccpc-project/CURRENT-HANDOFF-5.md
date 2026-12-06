@@ -9,6 +9,11 @@
 
 
 
+
+## 2026-12-06 — Step 9C identity diagnostic checkpoint
+
+Corrected run47612345646/job145964628799: 275 unit tests PASS and all actual DB/files/combined/ext4/systemd admission and interruption stages PASS; six-container test failed initial permanent fingerprint comparison between newly created and running fixture. No identity normalization guessed. Review tip 32cdf48baf8082e1bb8ce6aae15a80bb1f1e867d adds fixture-only changed field path diagnostics, no configuration values and no verifier changes; run47616686943 pending final evidence. Next classify exact changed fields from logs, preserve all immutable comparisons, test stopped/running/restarted real containers and then durable runtime binding. No live operation, terminal commands or backup replay.
+
 ## 2026-12-06 — Step 9C permanent identity and runtime epoch review
 
 Owner approved continued hosted-first work. Commit 85d65ddf340f4fa7493d2c3688858fd65ca8ba8d adds boot_identity.py and real six-container shell fixture test: digest full Config/HostConfig, exact ID/image/name, canonical mounts, configured network endpoint attributes; exclude dynamic endpoint fields only, separately require authenticated network identity/membership and actual volume identity. Current kernel boot ID plus data PID/start timestamps bound to permanent digest; app restarts may preserve data epoch, data restart invalidates old receipt. No record issuer, persistent enrollment, automatic authorization rebind, or legacy verifier change. First run47612261934/job145964356844 passed 275 unit tests but existing MariaDB fixture SELECT VERSION failed immediately after its previous readiness check; stderr not captured in log, root cause not proven. New Docker test skipped. Corrective review tip 7382f91a3d2ec2d0af160036085bf66351f4ba00 shares sustained three-sample final PID1 and read-only SQL version readiness across both hosted DB fixtures, no retry of writes or weakened assertions. Corrected CI status at checkpoint: [{"id":47612345646,"status":"in_progress","conclusion":null}]. Next verify full corrected CI, then bind durable enrollment/boot history and gate lifecycle with backup hold/resume, actual network/volume/LVM identity and authenticated legacy history. No full ERPNext runtime, production changes, operator commands, transfers or backups. Prior actual admission and 275 regression evidence retained.
