@@ -13,7 +13,7 @@ import re
 
 from backup_set import verify
 from capture_local import encode, private_dir, syncdir
-from hold_resume import APPS, Journal, exclusive_lock, start_plan, validate_ids
+from hold_resume import APPS, Journal, exclusive_lock, start_plan, validate_ids, journal_guard
 from recurring_lifecycle import stop_command
 from maintenance_admission import worker_receipt
 
@@ -186,8 +186,9 @@ def execute(ids, target, slot_date, lock_path, runs_root, adapter, capture, publ
                     local=receipt=None
                     phase("CAPTURE_REJECTED")
                 else:
-                    write_private(directory/"local-verified.json",encode(receipt))
-                    syncdir(directory)
+                    with journal_guard(root,write=True):
+                        write_private(directory/"local-verified.json",encode(receipt))
+                        syncdir(directory)
                     phase("CAPTURE_VERIFIED")
             finally:
                 release_known()
@@ -258,8 +259,9 @@ def execute(ids, target, slot_date, lock_path, runs_root, adapter, capture, publ
                     "receipt":None,"retry_authorized":False}
         # This is admission evidence, not permission for a later blind retry.
         # A recovery reviewer must reverify target, journal, local bytes and NAS.
-        write_private(directory/"publication-eligible.json",encode(receipt))
-        syncdir(directory)
+        with journal_guard(root,write=True):
+            write_private(directory/"publication-eligible.json",encode(receipt))
+            syncdir(directory)
         phase("PUBLICATION_ELIGIBLE")
         recheck_public()
         phase("NAS_ATTEMPTED")

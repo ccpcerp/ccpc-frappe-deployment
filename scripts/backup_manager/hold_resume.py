@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import time
 
 from capture_local import private_dir, syncdir
 
@@ -66,6 +67,47 @@ def exclusive_lock(path):
         os.close(fd)
 
 
+@contextmanager
+def journal_guard(root, *, write):
+    """Cooperative short-lived lock on the existing journal parent inode.
+
+    Separate from the maintenance operation lock, which may be held for the
+    entire backup. Never hold this guard across external service or network
+    operations. The admission reader must obtain a fresh complete snapshot,
+    or deny; contention timeout is not permission to reuse old evidence.
+    Requires local Linux filesystem flock semantics and cooperating writers.
+    """
+    require(type(write) is bool,"Invalid journal guard mode")
+    root=Path(root)
+    require(root.is_absolute() and root.resolve()==root,"Unsafe journal guard path")
+    fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    try:
+        st=os.fstat(fd)
+        require(stat.S_ISDIR(st.st_mode) and st.st_uid==os.geteuid()
+                and stat.S_IMODE(st.st_mode)==0o700,"Unsafe journal guard directory")
+        identity=(st.st_dev,st.st_ino)
+        def check():
+            now=root.lstat()
+            require((now.st_dev,now.st_ino)==identity and stat.S_ISDIR(now.st_mode)
+                    and now.st_uid==os.geteuid() and stat.S_IMODE(now.st_mode)==0o700
+                    and root.resolve()==root,"Journal guard directory changed")
+        deadline=time.monotonic()+.5
+        op=(fcntl.LOCK_EX if write else fcntl.LOCK_SH)|fcntl.LOCK_NB
+        while True:
+            require(time.monotonic()<deadline,"Journal guard contention timeout")
+            try:
+                fcntl.flock(fd,op)
+                break
+            except BlockingIOError:
+                time.sleep(.01)
+        require(time.monotonic()<deadline,"Journal guard contention timeout")
+        check()
+        yield
+        check()
+    finally:
+        os.close(fd)
+
+
 class Journal:
     """Exclusive root-private directory; immutable per-phase records."""
     def __init__(self, directory):
@@ -77,14 +119,15 @@ class Journal:
 
     def mark(self, phase):
         require(re.fullmatch("[A-Z0-9_-]+", phase), "Invalid phase")
-        self.seq += 1
-        p = self.directory / ("%03d-%s" % (self.seq, phase))
-        with os.fdopen(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                               0o600), "wb") as f:
-            f.write(b"\n")
-            f.flush()
-            os.fsync(f.fileno())
-        syncdir(self.directory)
+        with journal_guard(self.directory.parent,write=True):
+            self.seq += 1
+            p = self.directory / ("%03d-%s" % (self.seq, phase))
+            with os.fdopen(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                   0o600), "wb") as f:
+                f.write(b"\n")
+                f.flush()
+                os.fsync(f.fileno())
+            syncdir(self.directory)
 
 
 def execute(ids, lock_path, journal_path, adapter, capture, publish):

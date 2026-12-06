@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 from boot_evidence import kernel_boot_id,private,intent,BOOT_ID
 from boot_history import DAILY_OK,DAILY_BAD,TERMINAL,read_markers
-from hold_resume import validate_ids
+from hold_resume import validate_ids,journal_guard
 
 def need(ok,msg):
     if not ok:
@@ -67,6 +67,12 @@ def permit(root,target,ids,known_epochs,current_epoch):
     This is an ingress decision, not authority to retry backups or start apps.
     Caller must still prove runtime and route independently.
     """
+    # Guard the complete inventory and both reads, not just an individual
+    # marker. A racing or unavailable snapshot still fails closed.
+    with journal_guard(root,write=False):
+        return _permit(root,target,ids,known_epochs,current_epoch)
+
+def _permit(root,target,ids,known_epochs,current_epoch):
     validate_ids(ids)
     need(hex_digest(target) and hex_digest(current_epoch)
          and current_epoch in known_epochs,"Wrong permit scope")

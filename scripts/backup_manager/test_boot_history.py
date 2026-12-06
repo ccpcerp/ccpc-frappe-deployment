@@ -40,6 +40,31 @@ class HistoryTests(unittest.TestCase):
             (p/"999-UNKNOWN").touch(mode=0o600)
             with self.assertRaises(RuntimeError):
                 read_markers(p,"boot")
+    def test_journal_guard_timeout_denies_even_empty_valid_inventory(self):
+        from hold_resume import journal_guard,APPS,DATA
+        from maintenance_admission import permit,allowed
+        ids={n:format(i+1,"064x") for i,n in enumerate(APPS+DATA)}
+        epoch="b"*64
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            args=(root,"a"*64,ids,{epoch},epoch)
+            self.assertTrue(permit(*args))
+            with journal_guard(root,write=True):
+                with self.assertRaisesRegex(RuntimeError,"Journal guard contention timeout"):
+                    permit(*args)
+                self.assertFalse(allowed(*args))
+            self.assertTrue(permit(*args))
+            self.assertEqual(list(root.iterdir()),[])
+
+    def test_journal_guard_refuses_unsafe_directory(self):
+        from hold_resume import journal_guard
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"unsafe"
+            p.mkdir(mode=0o755)
+            with self.assertRaisesRegex(RuntimeError,"Unsafe journal guard directory"):
+                with journal_guard(p,write=False):
+                    self.fail("Unsafe guard entered")
+
     def test_symlink_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"boot"

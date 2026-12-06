@@ -63,6 +63,42 @@ def worker(directory):
     while True:
         signal.pause()
 
+def commit_resume_with_overlap(journal,root):
+    """Force a real permit reader to contend while the durable marker is
+    being committed; no mock permit, no service restart or retry."""
+    import fcntl
+    import threading
+    from unittest.mock import patch
+    import hold_resume
+    observed=threading.Event()
+    result=[]
+    real_flock=fcntl.flock
+    real_sync=hold_resume.syncdir
+    def flock(fd,op):
+        try:
+            return real_flock(fd,op)
+        except BlockingIOError:
+            if op==fcntl.LOCK_SH|fcntl.LOCK_NB:
+                observed.set()
+            raise
+    def read():
+        try:
+            result.append(evaluate_permit(root,TARGET,IDS,{EPOCH},EPOCH))
+        except BaseException as exc:
+            result.append(exc)
+    reader=threading.Thread(target=read,daemon=True)
+    def sync(path):
+        real_sync(path)
+        reader.start()
+        assert observed.wait(.25),"Reader did not contend on actual journal lock"
+    with patch.object(hold_resume.fcntl,"flock",flock),patch.object(hold_resume,"syncdir",sync):
+        journal.mark("PUBLIC_RESUMED")
+        reader.join(2)
+        assert not reader.is_alive()
+    assert result==[True],str(result)
+    print("PASS: Actual journal reader contended during durable PUBLIC_RESUMED commit and verified fresh complete permit",flush=True)
+
+
 def main():
     assert os.environ.get("GITHUB_ACTIONS")=="true" and os.geteuid()==0
     script=Path(__file__).resolve()
@@ -118,7 +154,7 @@ def main():
                 run("systemctl","start",s)
                 wait(lambda:probe(port))
                 if not crash:
-                    j.mark("PUBLIC_RESUMED")
+                    commit_resume_with_overlap(j,root)
                     j.mark("CAPTURE_FAILED_PUBLIC_RESUMED")
                 child.kill()
                 child.wait(timeout=5)
