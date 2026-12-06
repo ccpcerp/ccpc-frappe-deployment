@@ -10,6 +10,7 @@ import tempfile
 from boot_evidence import verify_boot_mount
 from filesystem_release import observe as observe_release,verify as verify_release
 from boot_identity import digest
+from writer_observation import verify as verify_writers
 from sites_storage_review import (compare,dev,snapshot,verify_mount,rollback_decision,
     installation_review,original_evidence,review_digest,INSTALL_PHASES)
 
@@ -164,6 +165,44 @@ def main():
             print("PASS: Actual boot verifier accepted ext4 block UUID, rejected wrong UUID, shared device and RO mount",flush=True)
             assert snapshot(source)==before
             assert verify_release(scope,release_pin)["readwrite_observed"]
+            # Actual enrolled child: read-only, writable, and shared writable
+            # mapping after closing its original descriptor. All disposable.
+            import select
+            writer_file=source/"writer-fixture"
+            writer_file.write_bytes(b"x"*4096)
+            code=("import os,sys,mmap; mode=sys.argv[1]; "
+                  "fd=os.open(sys.argv[2],os.O_RDONLY if mode=='read' else os.O_RDWR); "
+                  "mapping=mmap.mmap(fd,4096,access=mmap.ACCESS_WRITE) if mode=='map' else None; "
+                  "os.close(fd) if mode=='map' else None; "
+                  "print('READY',flush=True); sys.stdin.read()")
+            for mode in ("read","write","map"):
+                worker=subprocess.Popen((sys.executable,"-B","-c",code,mode,str(writer_file)),
+                      stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+                try:
+                    assert select.select([worker.stdout],[],[],10)[0]
+                    assert worker.stdout.readline().strip()=="READY"
+                    writer_scope=dict(schema=1,filesystem=release_pin,
+                                       processes=[list(process_identity(worker.pid))])
+                    writer_pin=digest(writer_scope)
+                    if mode=="read":
+                        checked=verify_writers(writer_scope,writer_pin,scope,release_pin)
+                        assert checked["writable_handles_absent_in_observations"]
+                        assert not checked["writers_independently_excluded"]
+                    else:
+                        try:
+                            verify_writers(writer_scope,writer_pin,scope,release_pin)
+                        except RuntimeError as e:
+                            assert str(e)=="Writable descriptor or shared writable mapping present",str(e)
+                        else:
+                            raise AssertionError("Live writer accepted")
+                finally:
+                    worker.communicate(timeout=10)
+                    assert worker.returncode==0
+            writer_file.unlink()
+            # Restore original directory mtime before later tree comparison.
+            os.utime(source,ns=(1700000000123456789,1700000000123456789))
+            assert snapshot(source)==before
+            print("PASS: Actual enrolled read-only handle accepted; writable descriptor and shared mapping denied",flush=True)
             # Same filesystem/contents but an alternate mount instance.
             # Keep the original mounted so the kernel cannot reuse its ID.
             alias=p/"replacement"; alias.mkdir()
