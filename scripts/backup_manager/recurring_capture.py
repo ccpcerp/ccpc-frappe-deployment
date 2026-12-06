@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 
 from backup_set import verify
-from capture_local import encode, private_dir, syncdir, write
+from capture_local import encode, private_dir, syncdir
 from hold_resume import APPS, Journal, exclusive_lock, start_plan, validate_ids
 from recurring_lifecycle import stop_command
 
@@ -24,6 +24,14 @@ class RunHeld(RuntimeError):
 def need(ok, msg):
     if not ok:
         raise RunHeld(msg)
+
+
+def write_private(path, data):
+    """Exclusive private receipt creation, independent of process umask."""
+    with os.fdopen(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600),"wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def trusted_dir(p):
@@ -72,7 +80,7 @@ def execute(ids, target, slot_date, lock_path, runs_root, adapter, capture, publ
         need(not os.path.lexists(directory),"Daily attempt already exists; inspect, no replay")
         adapter.preflight(ids,target,slot_date)
         j=Journal(directory)
-        write(directory/"intent.json",encode({"schema":1,"target":target,
+        write_private(directory/"intent.json",encode({"schema":1,"target":target,
                     "slot":slot_date.isoformat(),"ids":ids,"mode":"recurring-review"}))
         candidate=directory/"candidate-quarantine"
         candidate.mkdir(mode=0o700)
@@ -160,7 +168,7 @@ def execute(ids, target, slot_date, lock_path, runs_root, adapter, capture, publ
                     local=receipt=None
                     phase("CAPTURE_REJECTED")
                 else:
-                    write(directory/"local-verified.json",encode(receipt))
+                    write_private(directory/"local-verified.json",encode(receipt))
                     syncdir(directory)
                     phase("CAPTURE_VERIFIED")
             finally:
@@ -207,7 +215,7 @@ def execute(ids, target, slot_date, lock_path, runs_root, adapter, capture, publ
                     "receipt":None,"retry_authorized":False}
         # This is admission evidence, not permission for a later blind retry.
         # A recovery reviewer must reverify target, journal, local bytes and NAS.
-        write(directory/"publication-eligible.json",encode(receipt))
+        write_private(directory/"publication-eligible.json",encode(receipt))
         syncdir(directory)
         phase("PUBLICATION_ELIGIBLE")
         try:

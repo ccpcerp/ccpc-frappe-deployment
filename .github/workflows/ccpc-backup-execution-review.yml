@@ -1,5 +1,5 @@
 name: CCPC backup execution review
-# Bounded synthetic regression including actual private journal inventory; no live access.
+# Bounded synthetic regression including actual private journal inventory and explicit private receipt creation; no live access.
 on:
   push:
     branches:

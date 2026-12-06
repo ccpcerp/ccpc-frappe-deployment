@@ -4,7 +4,8 @@ from pathlib import Path
 from boot_evidence import daily_inventory,kernel_boot_id,verify_boot_mount
 from boot_history import DAILY_BAD
 from hold_resume import Journal,APPS,DATA
-from capture_local import encode,write
+from capture_local import encode
+from recurring_capture import write_private
 
 IDS={n:format(i+1,"064x") for i,n in enumerate(APPS+DATA)}
 TARGET="a"*64
@@ -16,7 +17,8 @@ class EvidenceTests(unittest.TestCase):
         p=root/"daily-2026-12-06"
         j=Journal(p)
         record=dict(schema=1,target=TARGET,slot="2026-12-06",ids=IDS,mode="recurring-review")
-        write(p/"intent.json",encode(record))
+        write_private(p/"intent.json",encode(record))
+        self.assertEqual((p/"intent.json").stat().st_mode&0o777,0o600)
         (p/"candidate-quarantine").mkdir(mode=0o700)
         return j,record
     def test_actual_inventory_and_partial(self):
