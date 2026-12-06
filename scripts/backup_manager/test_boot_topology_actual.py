@@ -135,6 +135,8 @@ def main():
         print("PASS: Exact network membership and volume identity survive actual application stop and same-ID restart",flush=True)
         from test_frontend_health_actual import exercise_health
         exercise_health(ids,network,prefix)
+        from test_public_route_actual import exercise_proxy
+        exercise_proxy(ids,network,prefix)
         from test_scoped_admission_actual import exercise
         exercise(ids,network,prefix,spec,pin)
     finally:

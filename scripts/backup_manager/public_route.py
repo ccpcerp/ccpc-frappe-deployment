@@ -43,6 +43,14 @@ def trusted_bytes(path):
              ==fingerprint(p.lstat()),"Reviewed file changed")
     return raw
 
+def stable_exec(value):
+    """Exclude changing execution status, not the launch command.
+    Reject multiple commands, ignored failures or ambiguous formatting.
+    """
+    m=re.fullmatch(r"\{\s*path=(\S+)\s*;\s*argv\[\]=(.*?)\s*;\s*ignore_errors=no\s*;[^{}]*\}",value)
+    need(m is not None and m[2] and ";" not in m[2],"Unexpected loaded executable")
+    return m[1]+" | "+m[2]
+
 def unit_properties(unit,keys):
     need(isinstance(unit,str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}\.(service|socket)",unit),
          "Invalid reviewed unit")
@@ -52,7 +60,7 @@ def unit_properties(unit,keys):
     for line in raw.splitlines():
         key,sep,value=line.partition("=")
         need(sep and key in keys and key not in result,"Unexpected unit property")
-        result[key]=value
+        result[key]=stable_exec(value) if key=="ExecStart" else value
     need(set(result)==set(keys),"Missing loaded unit property")
     return result
 
@@ -62,9 +70,12 @@ SERVICE=COMMON+("ExecStart","Restart","PrivateNetwork","NetworkNamespacePath","I
 GATE=COMMON+("ExecStart","Type","NotifyAccess","Restart","WatchdogUSec")
 
 def validate(scope,pinned):
-    need(type(scope) is dict and set(scope)=={"schema","host","address","port","ca","files",
-         "gate","socket","service","properties"} and type(scope["schema"]) is int and scope["schema"]==1
-         and sha(pinned) and digest(scope)==pinned,"Public route pin mismatch")
+    fields={"schema","host","address","port","ca","files","gate","socket","service","properties"}
+    need(type(scope) is dict and type(scope.get("schema")) is int and scope["schema"] in (1,2),
+         "Unknown public route schema")
+    if scope["schema"]==2:
+        fields.update(("upstream","listen"))
+    need(set(scope)==fields and sha(pinned) and digest(scope)==pinned,"Public route pin mismatch")
     host=scope["host"]
     need(isinstance(host,str) and "." in host and len(host)<=253
          and all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?",p)
@@ -97,6 +108,23 @@ def validate(scope,pinned):
          and props[a]["PrivateNetwork"]=="no" and not props[a]["NetworkNamespacePath"]
          and not props[a]["IPAddressAllow"] and not props[a]["IPAddressDeny"],
          "Required fail-closed unit policy missing")
+    if scope["schema"]==2:
+        def endpoint(value):
+            need(type(value) is str and re.fullmatch(r"[0-9.]+:[0-9]+",value),"Invalid reviewed endpoint")
+            ip,port=value.rsplit(":",1)
+            addr=ipaddress.IPv4Address(ip)
+            need(str(addr)==ip and str(int(port))==port and 1<=int(port)<=65535,
+                 "Invalid reviewed endpoint")
+            return addr,int(port)
+        upstream,_=endpoint(scope["upstream"])
+        listen,_=endpoint(scope["listen"])
+        need(upstream.is_private and not upstream.is_loopback and not upstream.is_link_local
+             and not upstream.is_unspecified and not upstream.is_multicast and str(listen)=="127.0.0.1",
+             "Expected private upstream and loopback listener")
+        need(props[s]["Listen"]==scope["listen"]+" (Stream)","Unexpected proxy listener")
+        executables=("/usr/lib/systemd/systemd-socket-proxyd","/lib/systemd/systemd-socket-proxyd")
+        need(any(props[a]["ExecStart"]==exe+" | "+exe+" "+scope["upstream"]
+                 for exe in executables),"Unexpected proxy executable or destination")
     return scope
 
 def tls_ping(host,address,port,ca_bytes):

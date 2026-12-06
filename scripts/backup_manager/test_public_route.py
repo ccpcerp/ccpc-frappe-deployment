@@ -8,7 +8,7 @@ from pathlib import Path
 from http.server import HTTPServer,BaseHTTPRequestHandler
 from unittest.mock import patch
 from boot_identity import digest
-from public_route import PublicRoute,validate,tls_ping,COMMON,GATE,SOCKET,SERVICE
+from public_route import PublicRoute,validate,tls_ping,stable_exec,COMMON,GATE,SOCKET,SERVICE
 
 class RouteTests(unittest.TestCase):
     def setUp(self):
@@ -31,6 +31,22 @@ class RouteTests(unittest.TestCase):
         self.scope["properties"][self.scope["socket"]]["BindsTo"]=""
         with self.assertRaises(RuntimeError):
             validate(self.scope,digest(self.scope))
+    def test_stable_loaded_exec_and_proxy_destination(self):
+        p="/usr/lib/systemd/systemd-socket-proxyd"
+        raw="{ path="+p+" ; argv[]="+p+" 10.253.1.7:8080 ; ignore_errors=no ; start_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"
+        expected=p+" | "+p+" 10.253.1.7:8080"
+        self.assertEqual(stable_exec(raw),expected)
+        self.assertEqual(stable_exec(raw.replace("pid=0","pid=123")),expected)
+        for bad in (raw+raw,raw.replace("ignore_errors=no","ignore_errors=yes")):
+            with self.assertRaises(RuntimeError):
+                stable_exec(bad)
+        self.scope.update(schema=2,upstream="10.253.1.7:8080",listen="127.0.0.1:8080")
+        self.scope["properties"][self.scope["service"]]["ExecStart"]=expected
+        validate(self.scope,digest(self.scope))
+        for bad in (dict(self.scope,upstream="10.253.1.8:8080"),dict(self.scope,listen="0.0.0.0:8080")):
+            with self.assertRaises(RuntimeError):
+                validate(bad,digest(bad))
+
     def test_configuration_and_dns(self):
         h=PublicRoute(self.scope,self.pin)
         with patch("public_route.trusted_bytes",return_value=self.data),patch(
