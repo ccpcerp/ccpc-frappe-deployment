@@ -2,6 +2,11 @@
 
 **Adopted 2026-10-12 by the project owner.** This is the current default working rule for the **CCPC custom ERPNext application** and supersedes older proposals to develop primarily inside the Docker DEVELOPMENT container or to restart automatic Codex-reporting work.
 
+
+## Hosted-first automation and operator effort — owner direction 2026-12-06
+
+Owner cannot access servers at present and explicitly wants development to rely more on automation, not increasing manual tasks. Use existing authorized bounded GitHub Actions for actual disposable integration, failure injection and exact-source package verification wherever feasible. Consolidate verified implementation, automatic checks and sanitized receipts into a single staged procedure for the next operator session; reuse prior evidence and request only live facts or approvals that hosted CI cannot establish. Keep credentials, business data and production access out of hosted CI; no self-hosted production runner, autonomous reporting, paid automation, deployment or bypass of explicit production authorization implied. Separate actual runtime evidence from simulated adapters and never claim a hosted fixture proves physical power recovery. Record failures and corrections in the current runbook/handoff, not separate competing procedures.
+
 ## Continuous improvement — evidence reuse and fewer operator round trips (owner direction 2026-12-04)
 
 Treat the workflow and relevant runbooks as living procedures, not only historical notes. After meaningful milestones or a failed procedure that reveals a reusable lesson, update the applicable runbook in the same active chat, verify the commit, and put only the latest state/next action in the rolling handoff. Do not create a new competing runbook for each investigation.
