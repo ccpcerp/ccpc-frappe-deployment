@@ -1,0 +1,232 @@
+"""Actual scoped systemd enforcement with six real disposable Docker objects.
+
+Hosted-only. Real journal, worker identity, container epoch, topology and
+loopback socket/service. Storage/route/application health remain explicit
+synthetic fixture callbacks, not production evidence.
+"""
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from unittest.mock import patch
+from admission_review import admission_dependencies
+from boot_evidence import intent,kernel_boot_id
+from boot_history import BOOT,DAILY_BAD
+from boot_identity import digest,data_epoch
+from capture_local import encode,syncdir
+from hold_resume import Journal
+from maintenance_admission import worker_receipt
+from recurring_capture import write_private
+from runtime_binding import Binding,RuntimeScope,RuntimeAdmission,make_enrollment,enroll
+from storage_identity import StorageGuard
+from test_admission_actual import run,serve,probe,closed,wait
+from test_boot_topology_actual import call,one
+from test_legacy_history import LegacyTests
+
+def inspect(ids):
+    return {n:one("inspect",cid) for n,cid in ids.items()}
+
+def topology(name,mounts):
+    return one("network","inspect",name),{n:one("volume","inspect",n)
+                  for n in {v for m in mounts.values() for v in m.values()}}
+
+def load(root,pin):
+    config=intent(root/"fixture.json")
+    assert digest(config)==pin
+    guard=StorageGuard(config["storage"],digest(config["storage"]),lambda: {})
+    scope=RuntimeScope(config["scope"],digest(config["scope"]),guard,topology,
+                       legacy_scope=config["legacy"])
+    binding=Binding(root,root/"lock",config["enrollment"],inspect,runtime_scope=scope)
+    return RuntimeAdmission(binding,lambda ids: (root/"route-ok").is_file())
+
+def guard(root,pin):
+    # Only the storage observation is substituted. All actual Docker and
+    # journal checks run in RuntimeAdmission, including current worker PID.
+    with patch("storage_identity.verify_storage_scope",return_value=("synthetic-storage",)):
+        return load(root,pin).allowed()
+
+def bounded(root,pin):
+    try:
+        p=subprocess.run((sys.executable,"-B",str(Path(__file__).resolve()),"guard",
+                          str(root),pin),timeout=5,stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL)
+        return p.returncode==0
+    except (OSError,subprocess.TimeoutExpired):
+        return False
+
+def gate(root,pin,s,a):
+    if not bounded(root,pin):
+        raise SystemExit(1)
+    addr=os.environ["NOTIFY_SOCKET"]
+    if addr.startswith("@"):
+        addr="\0"+addr[1:]
+    with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as sock:
+        sock.connect(addr)
+        sock.sendall(b"READY=1")
+        while True:
+            if not bounded(root,pin):
+                # A denied check never starts or reopens a route.
+                p=subprocess.run(("systemctl","stop","--no-block",s,a),timeout=3,
+                                 capture_output=True)
+                if p.returncode:
+                    raise SystemExit(1)
+            sock.sendall(b"WATCHDOG=1")
+            time.sleep(.15)
+
+def worker(directory,epoch):
+    write_private(directory/"admission-worker.json",encode(worker_receipt(epoch)))
+    syncdir(directory)
+    while True:
+        signal.pause()
+
+def exercise(ids,network,prefix,spec,topology_pin):
+    assert os.geteuid()==0 and os.environ.get("GITHUB_ACTIONS")=="true"
+    assert os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
+    assert one("network","inspect",network)["Labels"]["ccpc.fixture"]==prefix
+    assert all(o["Config"]["Labels"]["ccpc.fixture"]==prefix for o in inspect(ids).values())
+    legacy=LegacyTests("test_complete_history")
+    legacy.setUp()
+    try:
+        for mode in ("boot-crash","daily-crash","data-restart"):
+            with tempfile.TemporaryDirectory(prefix="ccpc-scoped-ci-") as tmp:
+                root=Path(tmp)
+                for n in ("boots","daily"):
+                    (root/n).mkdir(mode=0o700)
+                (root/"lock").touch(mode=0o600)
+                (root/"route-ok").touch(mode=0o600)
+                storage=dict(schema=1,sites="/synthetic-sites",block="/dev/vg/lv",pv="/dev/sda1",
+                    vg_uuid="abcdef-abcd-abcd-abcd-abcd-abcdef",
+                    lv_uuid="ABCDEF-ABCD-ABCD-ABCD-ABCD-ABCDEF",
+                    pv_uuid="abcdef-abcd-abcd-abcd-abcd-abcdeg",
+                    offset=2048,sectors=131072,fs_uuid="00000000-0000-0000-0000-000000000001",
+                    protected_paths=["/","/var/lib/docker"],daemon_roles=["dockerd"])
+                scope=dict(schema=2,ids=ids,storage=digest(storage),topology=topology_pin,
+                           network_name=prefix,volume_mounts=spec,legacy=legacy.pin)
+                objects=inspect(ids)
+                running={n:True for n in ids}
+                record=make_enrollment(ids,objects,running,digest(scope))
+                pin=digest(record)
+                enroll(root,root/"lock",record,pin,"ENROLL-REVIEWED-PERMANENT-IDENTITY")
+                config=dict(storage=storage,scope=scope,legacy=legacy.scope,enrollment=pin)
+                configpin=digest(config)
+                write_private(root/"fixture.json",encode(config))
+                boot=kernel_boot_id()
+                directory=root/"boots"/("boot-"+boot)
+                j=Journal(directory)
+                write_private(directory/"intent.json",encode(dict(schema=1,enrollment=pin,
+                               boot_id=boot,ids=ids)))
+                epoch=data_epoch(ids,record["profiles"],objects,running,boot)
+                eid=digest(epoch)
+                write_private(directory/"runtime-epoch.json",encode(epoch))
+                script=Path(__file__).resolve()
+                assert not any(c.isspace() for c in str(script))
+                children=[]
+                created=[]
+                unit="ccpc-scoped-"+uuid.uuid4().hex
+                g,s,a=unit+"-gate.service",unit+".socket",unit+".service"
+                dep=admission_dependencies(g,s)
+                with socket.socket() as reserve:
+                    reserve.bind(("127.0.0.1",0))
+                    port=reserve.getsockname()[1]
+                cmd="/usr/bin/python3 -B "+str(script)
+                args=tmp+" "+configpin
+                files={
+                    g:"[Service]\nType=notify\nNotifyAccess=main\nRestart=no\nTimeoutStartSec=12\nWatchdogSec=12\nExecStart="+cmd+" gate "+args+" "+s+" "+a+"\n",
+                    s:dep["socket"]+"[Socket]\nExecStartPre="+cmd+" guard "+args+"\nTimeoutSec=8\nListenStream=127.0.0.1:"+str(port)+"\n",
+                    a:dep["service"]+"[Service]\nExecStartPre="+cmd+" guard "+args+"\nTimeoutStartSec=8\nExecStart="+cmd+" serve\nRestart=no\n",
+                }
+                def launch(p):
+                    child=subprocess.Popen((sys.executable,"-B",str(script),"worker",str(p),eid))
+                    children.append(child)
+                    wait(lambda:(p/"admission-worker.json").exists())
+                    return child
+                def stop_child(child):
+                    child.kill()
+                    child.wait(timeout=5)
+                def held():
+                    return closed(port) and all(run("systemctl","is-active",u,check=False).returncode!=0
+                                                for u in (s,a))
+                def reject_direct():
+                    assert run("systemctl","start",s,check=False).returncode!=0
+                    assert run("systemctl","start",a,check=False).returncode!=0
+                    assert closed(port)
+                try:
+                    child=launch(directory)
+                    for phase in BOOT[:-1]:
+                        j.mark(phase)
+                    assert guard(root,configpin)
+                    for name,content in files.items():
+                        f=Path("/run/systemd/system")/name
+                        with f.open("x") as out:
+                            out.write(content)
+                        created.append(f)
+                    run("systemctl","daemon-reload")
+                    run("systemctl","start",s)
+                    wait(lambda:probe(port))
+                    if mode=="boot-crash":
+                        stop_child(child)
+                        wait(held)
+                        reject_direct()
+                        print("PASS: Actual scoped socket revoked after pending boot worker SIGKILL",flush=True)
+                        continue
+                    j.mark("PUBLIC_VERIFIED")
+                    stop_child(child)
+                    assert guard(root,configpin)
+                    if mode=="daily-crash":
+                        p=root/"daily/daily-2026-12-06"
+                        d=Journal(p)
+                        write_private(p/"intent.json",encode(dict(schema=2,target=pin,ids=ids,
+                                      slot="2026-12-06",mode="recurring-review",epoch=eid)))
+                        (p/"candidate-quarantine").mkdir(mode=0o700)
+                        child=launch(p)
+                        d.mark("PREFLIGHT_PASS")
+                        d.mark("HOLD_ATTEMPTED")
+                        wait(held)
+                        reject_direct()
+                        for phase in DAILY_BAD[2:-1]:
+                            d.mark(phase)
+                        assert guard(root,configpin)
+                        # The gate stays alive during maintenance, and the
+                        # coordinator (not supervisor) initiates reopening.
+                        time.sleep(0.5)
+                        run("systemctl","reset-failed",s,a,check=False)
+                        run("systemctl","start",s)
+                        wait(lambda:probe(port))
+                        stop_child(child)
+                        wait(held)
+                        reject_direct()
+                        print("PASS: Actual scoped maintenance hold and pending reopen worker SIGKILL revoke socket",flush=True)
+                    else:
+                        assert probe(port)
+                        assert one("inspect",ids["db"])["Config"]["Labels"]["ccpc.fixture"]==prefix
+                        call("restart","--time","1",ids["db"])
+                        wait(held)
+                        reject_direct()
+                        print("PASS: Actual data container restart invalidates scoped public ingress and denies replay",flush=True)
+                finally:
+                    for child in children:
+                        if child.poll() is None:
+                            stop_child(child)
+                    run("systemctl","stop",s,a,g,check=False)
+                    for f in created:
+                        f.unlink()
+                    run("systemctl","daemon-reload")
+    finally:
+        legacy.doCleanups()
+
+if __name__=="__main__":
+    if len(sys.argv)==4 and sys.argv[1]=="guard":
+        raise SystemExit(0 if guard(Path(sys.argv[2]),sys.argv[3]) else 1)
+    elif len(sys.argv)==6 and sys.argv[1]=="gate":
+        gate(Path(sys.argv[2]),*sys.argv[3:])
+    elif len(sys.argv)==4 and sys.argv[1]=="worker":
+        worker(Path(sys.argv[2]),sys.argv[3])
+    elif sys.argv[1:]==["serve"]:
+        serve()
+    else:
+        raise SystemExit("Hosted fixture invocation only")

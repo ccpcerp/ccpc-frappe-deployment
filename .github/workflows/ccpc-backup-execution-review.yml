@@ -60,7 +60,7 @@ jobs:
 
       - name: Actual isolated Docker network and named volume topology proof
         working-directory: scripts/backup_manager
-        run: python3 -B test_boot_topology_actual.py
+        run: sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 -B test_boot_topology_actual.py
 
       - name: Actual maintenance admission hold, resume and worker interruption
         working-directory: scripts/backup_manager
