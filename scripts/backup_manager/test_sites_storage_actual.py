@@ -8,7 +8,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 from boot_evidence import verify_boot_mount
-from sites_storage_review import compare,dev,snapshot,verify_mount,rollback_decision
+from sites_storage_review import (compare,dev,snapshot,verify_mount,rollback_decision,
+    installation_review,original_evidence,review_digest,INSTALL_PHASES)
 
 def run(*args):
     return subprocess.run(args,check=True,capture_output=True,timeout=30).stdout
@@ -36,6 +37,7 @@ def main():
         for name in (".","assets","hardlink","ccpcerp.local"):
             os.utime(source/name,ns=(1700000000123456789,1700000000123456789),follow_symlinks=False)
         before=snapshot(source)
+        original=original_evidence(source)
         image=p/"fresh.img"
         with image.open("xb") as out: out.truncate(64*1024**2)
         run("mkfs.ext4","-q","-F",str(image))
@@ -62,6 +64,14 @@ def main():
         mounted=staging
         try:
             d=verify_image_mount(staging,"rw")
+            plan=dict(schema=1,sites=str(source),retained=str(old),original=original,
+                      device=d,protected=protected)
+            pin=review_digest(plan)
+            def review(n):
+                phases=list(INSTALL_PHASES[:n])
+                return installation_review(plan,pin,phases,review_digest({"plan":pin,"phases":phases}),
+                        all_apps_held=True,new_writes_excluded=True)
+            assert review(1)["action"]=="REVIEW_ORIGINAL_PATH_RESUME"
             # Only the empty mkfs-created directory in this fresh fixture.
             (staging/"lost+found").rmdir()
             run("rsync","-aHAX","--numeric-ids","--modify-window=-1",str(source)+"/",str(staging)+"/")
@@ -148,6 +158,16 @@ def main():
             decision=rollback_decision(phase="MOUNTED_VERIFIED",original_verified=True,mount_verified=True,
                          all_apps_held=True,admission_attempted=False,new_writes_excluded=True)
             assert decision["action"]=="REVIEW_PRE_ADMISSION_REVERSAL"
+            assert review(3)["action"]=="INSPECT_ACTUAL_MOUNT_AND_PATHS"
+            checked=review(4)
+            assert checked["original_bytes_verified"] and checked["mount_verified"] and not checked["authorized"]
+            assert review(5)["action"]=="HOLD_RECONCILE_CURRENT_DATA_NO_STALE_ROLLBACK"
+            (source/"common_site_config.json").write_bytes(b"changed")
+            reject(lambda:review(4))
+            # Restore the synthetic file's original bytes and metadata before reversal.
+            run("rsync","-aHAX","--numeric-ids","--modify-window=-1",str(old)+"/",str(source)+"/")
+            assert review(4)["action"]=="REVIEW_PRE_ADMISSION_REVERSAL"
+            print("PASS: Exact original inode and tree, mounted copy and phase-bound reversal; changed copy and post-admission rollback denied",flush=True)
             run("umount",str(source));mounted=None
             source.rmdir()
             old.rename(source)

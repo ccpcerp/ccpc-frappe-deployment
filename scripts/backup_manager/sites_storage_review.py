@@ -138,3 +138,99 @@ def rollback_decision(*,phase,original_verified,mount_verified,all_apps_held,
     else:
         action="HOLD_INCONSISTENT_EVIDENCE"
     return {"action":action,"authorized":False}
+
+# Initial installation review uses the SAME original directory inode and
+# complete tree digest across the rename. These are observations, never
+# commands or proof of writer exclusion. No stale rollback after admission.
+INSTALL_PHASES=("BASELINE_VERIFIED","COPY_VERIFIED","SWITCH_ATTEMPTED",
+                "MOUNTED_VERIFIED","ADMISSION_ATTEMPTED","PUBLIC")
+
+def review_digest(value):
+    import json
+    return hashlib.sha256(json.dumps(value,sort_keys=True,allow_nan=False,
+                                     separators=(",",":")).encode()).hexdigest()
+
+def path_identity(path):
+    p=Path(path)
+    need(p.is_absolute() and p.resolve()==p and p!=Path("/")
+         and stat.S_ISDIR(p.lstat().st_mode),"Unsafe installation path")
+    s=p.stat()
+    return (s.st_dev,s.st_ino)
+
+def original_evidence(path):
+    identity=path_identity(path)
+    tree=review_digest(snapshot(path))
+    need(path_identity(path)==identity,"Original identity changed")
+    return {"device":identity[0],"inode":identity[1],"tree":tree}
+
+def installation_review(plan,pin,history,history_pin,*,all_apps_held,new_writes_excluded):
+    """Read-only installation/reversal contract. The plan and COMPLETE current
+    history must be obtained from independent trusted custody under the
+    maintenance lock. The caller must independently establish both hold
+    predicates and authenticate the device/LVM/UUID. This function cannot
+    establish those prerequisites, prevent journal truncation by the caller,
+    or authorize actions. The source-only fixture is not a live installer.
+    """
+    import re
+    need(type(plan) is dict and set(plan)=={"schema","sites","retained","original","device","protected"}
+         and type(plan["schema"]) is int and plan["schema"]==1
+         and review_digest(plan)==pin,"Installation plan pin mismatch")
+    need(type(history) is list and 0<len(history)<=len(INSTALL_PHASES)
+         and history==list(INSTALL_PHASES[:len(history)])
+         and review_digest({"plan":pin,"phases":history})==history_pin,
+         "Installation history invalid")
+    need(type(all_apps_held) is bool and type(new_writes_excluded) is bool,
+         "Missing independent hold observations")
+    original=plan["original"]
+    need(type(original) is dict and set(original)=={"device","inode","tree"}
+         and type(original["device"]) is int and original["device"]>=0
+         and type(original["inode"]) is int and original["inode"]>0
+         and isinstance(original["tree"],str) and re.fullmatch("[0-9a-f]{64}",original["tree"]),
+         "Invalid original evidence")
+    for key in ("device","protected"):
+        need(isinstance(plan[key],str) and re.fullmatch("[0-9]+:[0-9]+",plan[key]),"Invalid device")
+    need(plan["device"]!=plan["protected"] and
+         plan["protected"]=="%d:%d"%(os.major(original["device"]),os.minor(original["device"])),
+         "Original device mismatch")
+    sites,retained=Path(plan["sites"]),Path(plan["retained"])
+    need(all(p.is_absolute() and p.resolve()==p and p!=Path("/") for p in (sites,retained))
+         and str(sites)==plan["sites"] and str(retained)==plan["retained"]
+         and sites!=retained and sites not in retained.parents and retained not in sites.parents,
+         "Unsafe installation paths")
+    phase=history[-1]
+    result={"phase":phase,"authorized":False,"deployment_authorized":False,
+            "original_bytes_verified":False,"mount_verified":False,
+            "independent_hold_verified":False,"history_custody_verified":False}
+    if phase in ("ADMISSION_ATTEMPTED","PUBLIC") or not new_writes_excluded:
+        result["action"]="HOLD_RECONCILE_CURRENT_DATA_NO_STALE_ROLLBACK"
+        return result
+    if not all_apps_held:
+        result["action"]="HOLD_VERIFY_ORIGINAL_AND_WRITERS"
+        return result
+    if phase=="SWITCH_ATTEMPTED":
+        result["action"]="INSPECT_ACTUAL_MOUNT_AND_PATHS"
+        return result
+    if phase in ("BASELINE_VERIFIED","COPY_VERIFIED"):
+        need(not os.path.lexists(retained),"Retained path already exists")
+        def verify_original():
+            rows=parse_mountinfo(Path("/proc/self/mountinfo").read_text())
+            need(not any(r.point==sites or sites in r.point.parents for r in rows),
+                 "Original path unexpectedly mounted")
+            need(original_evidence(sites)==original,"Original tree or inode changed")
+        verify_original()
+        verify_original()
+        result.update(action="REVIEW_ORIGINAL_PATH_RESUME",original_bytes_verified=True)
+    else:
+        def verify_reversal():
+            need(original_evidence(retained)==original,"Retained original tree or inode changed")
+            mount=verify_mount(sites,plan["device"],plan["protected"],"rw")
+            need(compare(retained,sites)["verified"],"Migrated copy differs")
+            need(original_evidence(retained)==original and
+                 verify_mount(sites,plan["device"],plan["protected"],"rw")==mount,
+                 "Reversal evidence changed")
+        verify_reversal()
+        result.update(action="REVIEW_PRE_ADMISSION_REVERSAL",
+                      original_bytes_verified=True,mount_verified=True)
+    need(review_digest(plan)==pin and review_digest({"plan":pin,"phases":history})==history_pin,
+         "Installation evidence changed")
+    return result
