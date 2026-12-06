@@ -18,6 +18,10 @@ import subprocess
 import time
 from db_write_barrier import GlobalReadLock, BarrierError
 from fixture_db_ready import await_fixture
+from barrier_release import verify_db_release
+from boot_identity import digest,profile
+from boot_evidence import kernel_boot_id
+from runtime_inspector import docker_rows
 
 
 def call(*a,timeout=20,check=True):
@@ -32,7 +36,7 @@ def main():
         assert not any(x.startswith("shared:") for x in f[6:f.index("-")])
     name="ccpc-integrated-ci-"+os.environ["GITHUB_RUN_ID"]
     base=("docker","--host","unix:///var/run/docker.sock")
-    cid=call(*base,"run","-d","--network","none","--name",name,"--label","ccpc.fixture=db-write-barrier",
+    cid=call(*base,"run","-d","--restart=no","--network","none","--name",name,"--label","ccpc.fixture=db-write-barrier",
              "--tmpfs","/var/lib/mysql","-e","MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1","mariadb:11.8",
              timeout=120).stdout.decode().strip()
     assert re.fullmatch("[0-9a-f]{64}",cid)
@@ -79,6 +83,18 @@ def main():
                 def acquire_db(self):
                     self.session.acquire()
                     self.db=True
+                    current=docker_rows("container",(cid,))[cid]
+                    state=current["State"]
+                    self.release_scope=dict(schema=1,container=cid,profile=profile(current,cid,True),
+                       boot_id=kernel_boot_id(),pid=state["Pid"],started_at=state["StartedAt"],
+                       connection_id=self.session.connection_id)
+                    self.release_pin=digest(self.release_scope)
+                    try:
+                        verify_db_release(self.release_scope,self.release_pin)
+                    except RuntimeError as e:
+                        assert str(e)=="Exact DB lock session still present", str(e)
+                    else:
+                        raise AssertionError("Active lock session accepted as released")
                 def check_db(self):
                     self.session.check()
                 def acquire_files(self):
@@ -103,8 +119,8 @@ def main():
                     self.db=False
                 def check_db_released(self):
                     assert self.session.connection_id is not None
-                    query="SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID="+str(self.session.connection_id)
-                    assert sql(query).stdout.strip()==b"0"
+                    observed=verify_db_release(self.release_scope,self.release_pin)
+                    assert observed["specific_session_absent"] and not observed["all_barriers_clear"]
                     sql("SET SESSION lock_wait_timeout=1; UPDATE ccpc_fixture.proof SET id=id WHERE id=1")
 
             def capture(root,quiet):
@@ -160,6 +176,19 @@ def main():
             assert len(list((failed/"candidate-quarantine").iterdir()))==1
             assert sql("SELECT COUNT(*) FROM ccpc_fixture.proof").stdout.strip()==b"1"
             print("PASS: Actual lost DB lock after complete artifact creation rejected candidate; independently proven releases allowed synthetic service recovery; no second copy",flush=True)
+            quiet=verify_db_release(adapter.release_scope,adapter.release_pin,quiet=True)
+            assert quiet["strict_quiet_observed"] and not quiet["writers_independently_excluded"]
+            # A different live lock session must not be mistaken for complete quiet.
+            with GlobalReadLock(client):
+                assert verify_db_release(adapter.release_scope,adapter.release_pin)["specific_session_absent"]
+                try:
+                    verify_db_release(adapter.release_scope,adapter.release_pin,quiet=True)
+                except RuntimeError as e:
+                    assert str(e)=="Other database sessions present", str(e)
+                else:
+                    raise AssertionError("Unrelated session accepted as quiet")
+            assert verify_db_release(adapter.release_scope,adapter.release_pin,quiet=True)["strict_quiet_observed"]
+            print("PASS: Independent exact DB epoch and PROCESS privilege, active lock rejection, release and other-session quiet denial",flush=True)
         finally:
             # Dedicated disposable CI mount only; no host remount.
             call("umount",str(dataset))
