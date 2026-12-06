@@ -30,12 +30,7 @@ from test_legacy_history import LegacyTests
 from test_storage_identity import VG, LV
 from storage_identity import validate_storage_scope
 
-def inspect(ids):
-    return {n:one("inspect",cid) for n,cid in ids.items()}
-
-def topology(name,mounts):
-    return one("network","inspect",name),{n:one("volume","inspect",n)
-                  for n in {v for m in mounts.values() for v in m.values()}}
+from runtime_inspector import inspect_containers as inspect, inspect_topology as topology, daemon_observation, DaemonInspector
 
 def load(root,pin):
     config=intent(root/"fixture.json")
@@ -92,6 +87,18 @@ def exercise(ids,network,prefix,spec,topology_pin):
     assert os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
     assert one("network","inspect",network)["Labels"]["ccpc.fixture"]==prefix
     assert all(o["Config"]["Labels"]["ccpc.fixture"]==prefix for o in inspect(ids).values())
+    # Enrollment discovery is permitted ONLY for disposable hosted fixture.
+    candidate,identity=daemon_observation("docker.service")
+    ds=dict(schema=1,roles={"dockerd":candidate})
+    assert DaemonInspector(ds,digest(ds),("dockerd",))()=={"dockerd":identity}
+    try:
+        bad=dict(schema=1,roles={"dockerd":dict(candidate,argv_sha256="0"*64)})
+        DaemonInspector(bad,digest(bad),("dockerd",))()
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("Wrong daemon argv pin accepted")
+    print("PASS: Actual systemd daemon role, process identity and wrong argv rejection",flush=True)
     legacy=LegacyTests("test_complete_history")
     legacy.setUp()
     try:
