@@ -4,6 +4,11 @@
 
 
 
+
+## 2026-12-06 — Step 9C journal reader correction
+
+Initial run47601842334/job145931601935 failed one of 266 unit tests: reader regex rejected hyphens in Redis service phase names accepted by existing Journal writer. Corrected review tip 6bf7c4666de63b01d70b287ade12231df2cfe268, matching writer alphabet while exact terminal sequences remain required. Corrected CI status at checkpoint: [{"id":47601918255,"status":"in_progress","conclusion":null}]. Do not claim new regression PASS until verified. Next independently verify corrected run, then authenticated journal inventory/binding and actual boot/mount evidence. No server mutation or operator action.
+
 ## 2026-12-06 — Step 9C journal classification review
 
 Previous run47507051776/job145633642199 decoded logs verified 264 tests PASS (260+4), including all five boot tests and actual DB/files/combined capture/ext4 regression. Review branch advanced to c941489a1b95effa6d9c54eda875c292568ca878: boot_history.py and six synthetic tests, existing bounded CI workflow updated. Exact complete normal boot and recurring daily terminal sequences classify historical completion; all prefixes, unknown or failure states hold, completed alert-only paths preserve quarantine and never authorize replay. Private no-follow marker parser checks sequence, ownership, mode, link count, contents, bounded names and recognized daily sidecars. Sidecar contents, root inventory completeness, target binding and actual barrier release/ingress are NOT proven by parser; require independent live adapter evidence. Prior incomplete journals still need explicit reconciliation, no auto-clear or automatic recovery from them. New CI result not yet verified. Next actual authenticated journal inventory/binding and boot/LV/fs identity adapter, then isolated systemd/default-deny boot test. No live changes, backup replay or terminal action.
