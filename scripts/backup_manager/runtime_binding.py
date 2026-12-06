@@ -18,7 +18,7 @@ from boot_topology import validate_runtime_scope, verify_scope_topology
 from storage_identity import StorageGuard
 from runtime_inspector import DaemonInspector, validate_daemon_scope
 from frontend_health import FrontendHealth, validate as validate_health
-from public_route import PublicRoute, validate as validate_public_route
+from public_route import PublicRoute, verify_frontend_binding
 from legacy_history import validate_scope as validate_legacy_scope, verify_inventory as verify_legacy_inventory
 from maintenance_admission import check_worker, worker_alive, worker_receipt, permit
 
@@ -88,9 +88,11 @@ class RuntimeScope:
             p=self.public_route
             need(type(p) is PublicRoute and p.pinned==self.scope["public_route"],
                  "Enrolled public route verifier required")
-            validate_public_route(p.scope,p.pinned)
-            # Public and private Host may intentionally differ; their mapping
-            # must be independently reviewed. Both scopes are pinned.
+            self.check_health_pin()
+            verify_frontend_binding(p.scope,p.pinned,self.frontend_health.scope,
+                                    self.frontend_health.pinned)
+            # The public/private Host mapping still requires independent
+            # review of the actual Caddy route; destination is now exact.
         else:
             need(self.public_route is None,"Public route must be pinned")
 
@@ -208,7 +210,8 @@ class Binding:
                  and not item["started_at"].startswith("0001-"),"Invalid data epoch receipt")
 
     def history(self,record,*,pending_boot=None):
-        need(pending_boot is None or pending_boot==kernel_boot_id(),"Wrong pending boot scope")
+        need(pending_boot is None or (pending_boot==kernel_boot_id() and self.runtime_scope is not None
+             and self.runtime_scope.scope["schema"]>=2),"Wrong or unscoped pending boot")
         root=self.root/"boots"
         identity=private(root)
         names=sorted(os.listdir(root))

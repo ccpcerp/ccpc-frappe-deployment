@@ -162,6 +162,16 @@ def validate(scope,pinned):
                  for exe in executables),"Unexpected proxy executable or destination")
     return scope
 
+def verify_frontend_binding(scope,pinned,health,health_pin):
+    """Reject independently valid but mismatched private/public scopes."""
+    from frontend_health import validate as validate_health
+    validate(scope,pinned)
+    validate_health(health,health_pin)
+    need(scope["schema"]==2,"Exact upstream policy required")
+    need(scope["upstream"]==health["address"]+":"+str(health["port"]),
+         "Proxy upstream differs from enrolled frontend health endpoint")
+    return True
+
 def tls_ping(host,address,port,ca_bytes):
     """Direct fixed IPv4 TCP connection; normal SNI, hostname and CA checks."""
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)

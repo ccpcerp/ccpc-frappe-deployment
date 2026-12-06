@@ -8,7 +8,7 @@ from pathlib import Path
 from http.server import HTTPServer,BaseHTTPRequestHandler
 from unittest.mock import patch
 from boot_identity import digest
-from public_route import PublicRoute,validate,tls_ping,stable_exec,watchdog_config,watchdog_runtime,COMMON,GATE,SOCKET,SERVICE
+from public_route import PublicRoute,validate,tls_ping,stable_exec,watchdog_config,watchdog_runtime,verify_frontend_binding,COMMON,GATE,SOCKET,SERVICE
 
 class RouteTests(unittest.TestCase):
     def setUp(self):
@@ -31,6 +31,27 @@ class RouteTests(unittest.TestCase):
         self.scope["properties"][self.scope["socket"]]["BindsTo"]=""
         with self.assertRaises(RuntimeError):
             validate(self.scope,digest(self.scope))
+    def upgrade_exact(self):
+        proxy="/usr/lib/systemd/systemd-socket-proxyd"
+        self.scope.update(schema=2,upstream="10.253.1.7:8080",listen="127.0.0.1:8080",watchdog_seconds=12)
+        self.scope["properties"][self.scope["gate"]].pop("WatchdogUSec")
+        p_socket=self.scope["properties"][self.scope["socket"]]
+        p_socket["Triggers"]=p_socket.pop("Service")
+        self.scope["properties"][self.scope["service"]]["ExecStart"]=proxy+" | "+proxy+" "+self.scope["upstream"]
+        self.pin=digest(self.scope)
+
+    def test_frontend_binding(self):
+        health=dict(schema=1,frontend="a"*64,network="fixture",address="10.253.1.7",
+                    source="10.253.1.1",bridge="br-fixture",port=8080,host="ccpcerp.local")
+        with self.assertRaisesRegex(RuntimeError,"Exact upstream"):
+            verify_frontend_binding(self.scope,self.pin,health,digest(health))
+        self.upgrade_exact()
+        self.assertTrue(verify_frontend_binding(self.scope,self.pin,health,digest(health)))
+        for change in (dict(address="10.253.1.8"),dict(port=8081)):
+            wrong=dict(health,**change)
+            with self.assertRaisesRegex(RuntimeError,"Proxy upstream differs"):
+                verify_frontend_binding(self.scope,self.pin,wrong,digest(wrong))
+
     def test_stable_loaded_exec_and_proxy_destination(self):
         p="/usr/lib/systemd/systemd-socket-proxyd"
         raw="{ path="+p+" ; argv[]="+p+" 10.253.1.7:8080 ; ignore_errors=no ; start_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }"

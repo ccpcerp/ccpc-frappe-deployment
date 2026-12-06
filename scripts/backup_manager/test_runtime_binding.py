@@ -234,6 +234,7 @@ class BindingTests(unittest.TestCase):
         self.addCleanup(legacy.doCleanups)
         route=RouteTests("test_policy_and_pin")
         route.setUp()
+        route.upgrade_exact()
         public=PublicRoute(route.scope,route.pin)
         entry=dict(unit="docker.service",exe="/usr/bin/dockerd",argv_sha256="a"*64,
                    cgroup="/system.slice/docker.service")
@@ -254,6 +255,12 @@ class BindingTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             RuntimeScope(rs,digest(rs),guard,lambda n,m: ({},{}),
                          legacy_scope=legacy.scope,frontend_health=health)
+        wrong_hs=dict(hs,address="10.253.1.8")
+        wrong_health=FrontendHealth(wrong_hs,digest(wrong_hs))
+        wrong_rs=dict(rs,health=digest(wrong_hs))
+        with self.assertRaisesRegex(RuntimeError,"Proxy upstream differs"):
+            RuntimeScope(wrong_rs,digest(wrong_rs),guard,lambda n,m: ({},{}),
+                         legacy_scope=legacy.scope,frontend_health=wrong_health,public_route=public)
         runtime=RuntimeScope(rs,digest(rs),guard,lambda n,m: ({},{}),
                              legacy_scope=legacy.scope,frontend_health=health,public_route=public)
         root=self.root/"public-scoped"

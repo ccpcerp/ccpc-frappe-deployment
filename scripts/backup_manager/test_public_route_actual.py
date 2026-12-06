@@ -13,7 +13,7 @@ import tempfile
 import uuid
 from admission_review import admission_dependencies
 from boot_identity import digest
-from public_route import PublicRoute,unit_properties,GATE_V2,SOCKET_V2,SERVICE
+from public_route import PublicRoute,verify_frontend_binding,unit_properties,GATE_V2,SOCKET_V2,SERVICE
 from test_admission_actual import run
 from test_frontend_health_actual import launch_health,stop_health
 
@@ -58,6 +58,14 @@ def exercise_proxy(ids,network,prefix):
                            ca=str(ca),files=files,gate=g,socket=s,service=a,properties=props,
                            upstream=upstream,listen=listener,watchdog_seconds=30)
                 route=PublicRoute(scope,digest(scope))
+                assert verify_frontend_binding(scope,digest(scope),health,digest(health))
+                other=dict(health,port=8081)
+                try:
+                    verify_frontend_binding(scope,digest(scope),other,digest(other))
+                except RuntimeError:
+                    pass
+                else:
+                    raise AssertionError("Mismatched actual proxy destination accepted")
                 assert route.configuration()==b"fixture-only"
                 run("systemctl","start",s)
                 c=http.client.HTTPConnection("127.0.0.1",port,timeout=4)
@@ -81,7 +89,7 @@ def exercise_proxy(ids,network,prefix):
                         pass
                     else:
                         raise AssertionError("Changed proxy unit accepted")
-                print("PASS: Actual socket-proxyd forwards enrolled private HTTP; loaded policy and changed unit rejection",flush=True)
+                print("PASS: Actual socket-proxyd forwards enrolled private HTTP; loaded policy, bound frontend destination and changed unit rejection",flush=True)
             except Exception:
                 for u,k in ((g,GATE_V2),(s,SOCKET_V2),(a,SERVICE)):
                     if Path("/run/systemd/system")/u in created:
