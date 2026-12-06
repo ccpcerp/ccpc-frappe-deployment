@@ -22,6 +22,8 @@ from barrier_release import verify_db_release
 from boot_identity import digest,profile
 from boot_evidence import kernel_boot_id
 from runtime_inspector import docker_rows
+from filesystem_release import observe as observe_release,verify as verify_release
+from storage_identity import process_identity
 
 
 def call(*a,timeout=20,check=True):
@@ -62,6 +64,8 @@ def main():
                 d=p.stat().st_dev
                 return "%d:%d"%(os.major(d),os.minor(d))
             d,protected=device(dataset),device(parent)
+            file_scope=observe_release(dataset,parent,"tmpfs",[list(process_identity(os.getpid()))],"rw",synthetic=True)
+            file_pin=digest(file_scope)
             site=dataset/"ccpcerp.local"
             for folder in ("public","private"):
                 p=site/folder/"files"
@@ -103,12 +107,13 @@ def main():
                     self.check_files()
                 def check_files(self):
                     verify_readonly(dataset,d,protected,synthetic=True)
+                    assert verify_release(file_scope,file_pin,"ro",synthetic=True)["readonly_observed"]
                 def release_files(self):
                     self.check_files()
                     call("mount","-o","remount,rw",str(dataset))
                     self.files=False
                 def check_files_released(self):
-                    assert device(dataset)==d and not os.statvfs(dataset).f_flag&os.ST_RDONLY
+                    assert verify_release(file_scope,file_pin,synthetic=True)["readwrite_observed"]
                     # Actual write, not just command success; only synthetic fixture.
                     (dataset/"rw-proof").write_bytes(b"writable")
                 def release_db(self):

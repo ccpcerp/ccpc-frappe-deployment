@@ -8,6 +8,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 from boot_evidence import verify_boot_mount
+from filesystem_release import observe as observe_release,verify as verify_release
+from boot_identity import digest
 from sites_storage_review import (compare,dev,snapshot,verify_mount,rollback_decision,
     installation_review,original_evidence,review_digest,INSTALL_PHASES)
 
@@ -116,6 +118,9 @@ def main():
             from storage_identity import process_identity, verify_host_namespaces
             identity=process_identity(os.getpid())
             assert verify_host_namespaces(source,d,protected,(identity,))
+            scope=observe_release(source,p,"ext4",[list(identity)],"rw")
+            release_pin=digest(scope)
+            assert verify_release(scope,release_pin)["readwrite_observed"]
             stale=(identity[0],identity[1]+1,*identity[2:])
             reject(lambda:verify_host_namespaces(source,d,protected,(stale,)))
             # Child has a separate private mount namespace with sites absent.
@@ -132,6 +137,8 @@ def main():
                 reject(lambda:verify_host_namespaces(source,d,protected,
                                                     (process_identity(child.pid),)))
                 assert verify_host_namespaces(source,d,protected,(identity,))
+                reject(lambda:observe_release(source,p,"ext4",
+                          [list(process_identity(child.pid))],"rw"))
             finally:
                 child.communicate(timeout=10)
                 assert child.returncode==0
@@ -143,6 +150,8 @@ def main():
             run("mount","-o","remount,ro",str(source))
             reject(lambda:verify_boot_mount(source,loop,protected_paths,uuid))
             verify_image_mount(source,"ro")
+            assert verify_release(scope,release_pin,"ro")["readonly_observed"]
+            reject(lambda:verify_release(scope,release_pin))
             try:
                 (source/"common_site_config.json").write_bytes(b"bad")
             except OSError as e:
@@ -154,6 +163,20 @@ def main():
             assert verify_boot_mount(source,loop,protected_paths,uuid)==d
             print("PASS: Actual boot verifier accepted ext4 block UUID, rejected wrong UUID, shared device and RO mount",flush=True)
             assert snapshot(source)==before
+            assert verify_release(scope,release_pin)["readwrite_observed"]
+            # Same filesystem/contents but an alternate mount instance.
+            # Keep the original mounted so the kernel cannot reuse its ID.
+            alias=p/"replacement"; alias.mkdir()
+            run("mount","--bind",str(source),str(alias))
+            try:
+                reject(lambda:verify_release(scope,release_pin))
+            finally:
+                run("umount",str(alias))
+            assert verify_release(scope,release_pin)["readwrite_observed"]
+            # Pin a wrong mount ID even though all other evidence matches.
+            wrong_scope=dict(scope,mount=[scope["mount"][0]+1,scope["mount"][1]])
+            reject(lambda:verify_release(wrong_scope,digest(wrong_scope)))
+            print("PASS: Independent ext4 release scope, RO denial, alias and wrong mount ID rejection",flush=True)
             print("PASS: Dedicated ext4 mount at exact sites path, missing mount rejected, RO write blocked",flush=True)
             decision=rollback_decision(phase="MOUNTED_VERIFIED",original_verified=True,mount_verified=True,
                          all_apps_held=True,admission_attempted=False,new_writes_excluded=True)
