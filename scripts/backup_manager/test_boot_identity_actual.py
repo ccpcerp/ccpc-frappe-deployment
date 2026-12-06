@@ -47,7 +47,19 @@ def main():
             call("start",cid)
         running=inspect()
         boot=kernel_boot_id()
-        verify_permanent(ids,expected,running,states(True))
+        def differences(a,b,path=""):
+            if isinstance(a,dict) and isinstance(b,dict):
+                for k in sorted(a.keys()|b.keys()):
+                    yield from differences(a.get(k),b.get(k),path+"/"+k)
+            elif a!=b:
+                yield path
+        try:
+            verify_permanent(ids,expected,running,states(True))
+        except RuntimeError:
+            for n in ids:
+                for key in ("Config","HostConfig","Mounts","NetworkSettings"):
+                    print("FIXTURE DIFF",n,key,list(differences(before[n][key],running[n][key])),flush=True)
+            raise
         epoch=data_epoch(ids,expected,running,states(True),boot)
         verify_epoch(epoch,ids,expected,inspect(),states(True),boot)
         # Restart one application without invalidating data epoch.
