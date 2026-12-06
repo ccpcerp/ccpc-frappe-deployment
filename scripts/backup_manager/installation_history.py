@@ -1,0 +1,163 @@
+"""Durable initial installation history, REVIEW ONLY.
+
+The trusted controller must independently retain the latest anchor outside
+this journal, before any corresponding irreversible action. A crash between
+append and external anchor acknowledgment is a HOLD, never an automatic
+retry. Hashes are integrity checks, not protection against a privileged
+actor who can replace BOTH the journal and external anchor. No live installer,
+external anchor storage, phase evidence provider or deployment authority.
+"""
+import json
+import os
+import re
+import stat
+from pathlib import Path
+from capture_local import syncdir
+from hold_resume import exclusive_lock
+from sites_storage_review import INSTALL_PHASES,installation_review,review_digest
+
+def need(ok,msg):
+    if not ok:
+        raise RuntimeError(msg)
+
+def canonical(p):
+    need(isinstance(p,str) and Path(p).is_absolute() and str(Path(p))==p
+         and Path(p).resolve()==Path(p) and p!="/","Unsafe installation custody path")
+    return Path(p)
+
+def hex64(v):
+    return isinstance(v,str) and re.fullmatch("[0-9a-f]{64}",v) is not None
+
+def scope_paths(scope,pin):
+    need(type(scope) is dict and set(scope)=={"schema","journal","lock","plan","attempt"}
+         and type(scope["schema"]) is int and scope["schema"]==1
+         and hex64(scope["plan"]) and hex64(scope["attempt"]) and hex64(pin)
+         and review_digest(scope)==pin,"Installation custody scope mismatch")
+    journal,lock=canonical(scope["journal"]),canonical(scope["lock"])
+    need(journal!=lock and journal not in lock.parents and lock not in journal.parents,
+         "Overlapping installation custody paths")
+    return journal,lock
+
+def ident(s):
+    return (s.st_dev,s.st_ino)
+
+def private(s):
+    need(stat.S_ISDIR(s.st_mode) and s.st_uid==os.geteuid()
+         and stat.S_IMODE(s.st_mode)==0o700,"Nonprivate installation journal")
+    return ident(s)
+
+def encode(v):
+    return (json.dumps(v,sort_keys=True,separators=(",",":"),allow_nan=False)+"\n").encode()
+
+def name(seq):
+    return "%03d.json"%seq
+
+def record(pin,seq,prev):
+    return {"schema":1,"scope":pin,"seq":seq,"phase":INSTALL_PHASES[seq-1],"previous":prev}
+
+def anchor(pin,identity,seq,head):
+    return {"schema":1,"scope":pin,"device":identity[0],"inode":identity[1],"seq":seq,"head":head}
+
+def read_at(fd,entry):
+    with os.fdopen(os.open(entry,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd),"rb") as f:
+        def check():
+            s=os.fstat(f.fileno())
+            need(stat.S_ISREG(s.st_mode) and s.st_uid==os.geteuid()
+                 and stat.S_IMODE(s.st_mode)==0o600 and s.st_nlink==1
+                 and 0<s.st_size<=4096,"Unsafe installation marker")
+            return (ident(s),s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+        before=check()
+        data=f.read(4097)
+        need(len(data)==before[1] and check()==before,"Installation marker changed")
+        return data
+
+def scan(journal,pin):
+    fd=os.open(journal,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        identity=private(os.fstat(fd))
+        entries=sorted(os.listdir(fd))
+        count=len(entries)
+        need(1<=count<=len(INSTALL_PHASES) and entries==[name(i) for i in range(1,count+1)],
+             "Incomplete or unexpected installation history")
+        prev="0"*64
+        data=[]
+        for i,entry in enumerate(entries,1):
+            raw=read_at(fd,entry)
+            expected=record(pin,i,prev)
+            need(raw==encode(expected),"Installation marker chain mismatch")
+            prev=review_digest(expected)
+            data.append(raw)
+        need(sorted(os.listdir(fd))==entries and
+             all(read_at(fd,n)==raw for n,raw in zip(entries,data)) and
+             private(journal.lstat())==identity and journal.resolve()==journal,
+             "Installation journal changed")
+        return anchor(pin,identity,count,prev)
+    finally:
+        os.close(fd)
+
+def matched(journal,pin,expected):
+    observed=scan(journal,pin)
+    need(type(expected) is dict and encode(expected)==encode(observed),
+         "Installation anchor mismatch; HOLD reconcile, no replay")
+    return observed
+
+def write_marker(journal,pin,seq,previous,identity):
+    fd=os.open(journal,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        need(private(os.fstat(fd))==identity and private(journal.lstat())==identity
+             and sorted(os.listdir(fd))==[name(i) for i in range(1,seq)],
+             "Installation journal replaced or advanced")
+        raw=encode(record(pin,seq,previous))
+        with os.fdopen(os.open(name(seq),os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
+                               0o600,dir_fd=fd),"wb") as f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    expected=anchor(pin,identity,seq,review_digest(record(pin,seq,previous)))
+    return matched(journal,pin,expected)
+
+def initialize(scope,pin):
+    """Create only a NEW private review journal. Caller proves baseline."""
+    journal,lock=scope_paths(scope,pin)
+    with exclusive_lock(lock):
+        private(journal.parent.lstat())
+        journal.mkdir(mode=0o700)
+        syncdir(journal.parent)
+        return write_marker(journal,pin,1,"0"*64,private(journal.lstat()))
+
+def advance(scope,pin,expected,phase):
+    """Record exact next phase, no action. Caller independently proves phase
+    evidence and acknowledges returned anchor BEFORE the associated action.
+    An uncertain append/ack must not be retried or truncated.
+    """
+    journal,lock=scope_paths(scope,pin)
+    with exclusive_lock(lock):
+        current=matched(journal,pin,expected)
+        seq=current["seq"]+1
+        need(seq<=len(INSTALL_PHASES) and phase==INSTALL_PHASES[seq-1],
+             "Invalid or duplicate installation transition")
+        return write_marker(journal,pin,seq,current["head"],(current["device"],current["inode"]))
+
+def inspect(scope,pin,expected):
+    journal,lock=scope_paths(scope,pin)
+    with exclusive_lock(lock):
+        return matched(journal,pin,expected)
+
+def review(scope,pin,expected,plan,*,all_apps_held,new_writes_excluded):
+    """Bind reversal classifier to on-disk history and independent anchor.
+    Neither the external anchor custody nor writer hold is established here.
+    """
+    journal,lock=scope_paths(scope,pin)
+    with exclusive_lock(lock):
+        current=matched(journal,pin,expected)
+        phases=list(INSTALL_PHASES[:current["seq"]])
+        result=installation_review(plan,scope["plan"],phases,
+            review_digest({"plan":scope["plan"],"phases":phases}),
+            all_apps_held=all_apps_held,new_writes_excluded=new_writes_excluded)
+        need(matched(journal,pin,expected)==current and review_digest(scope)==pin,
+             "Installation history changed")
+        result["journal_matches_anchor"]=True
+        return result

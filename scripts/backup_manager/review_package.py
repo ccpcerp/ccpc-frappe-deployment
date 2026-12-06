@@ -20,7 +20,7 @@ MODULES=tuple(sorted((
     "active_target","admission_review","attachment_write_barrier","backup_alerts",
     "backup_set","boot_evidence","boot_history","boot_identity","boot_review","boot_topology",
     "capture_local","frontend_health","daily_policy","db_write_barrier","hold_resume","legacy_history","maintenance_admission","nas_mount",
-    "public_route","deployment_preflight","recurring_capture","recurring_lifecycle","retention_preview","runtime_binding","runtime_inspector",
+    "public_route","installation_history","deployment_preflight","recurring_capture","recurring_lifecycle","retention_preview","runtime_binding","runtime_inspector",
     "service_control","signal_lifecycle","sites_storage_review","storage_identity","verified_lifecycle",
     "review_package")))
 NAMES=tuple(n+".py" for n in MODULES)
@@ -131,7 +131,7 @@ def main():
         subprocess.run((sys.executable,"-I","-B","-c",
                         "import sys;sys.path.insert(0,sys.argv[1]);"
                         "import runtime_binding,boot_review,boot_topology,recurring_capture,admission_review,"
-                        "db_write_barrier,nas_mount,retention_preview,backup_alerts,maintenance_admission,storage_identity,legacy_history,runtime_inspector,frontend_health,public_route,deployment_preflight",temp),
+                        "db_write_barrier,nas_mount,retention_preview,backup_alerts,maintenance_admission,storage_identity,legacy_history,runtime_inspector,frontend_health,public_route,deployment_preflight,installation_history",temp),
                        check=True,timeout=30)
     out.mkdir(mode=0o700)
     with (out/"ccpc-review-source.zip").open("xb") as f:

@@ -1,0 +1,99 @@
+import copy
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from installation_history import initialize,advance,inspect,review
+from sites_storage_review import original_evidence,review_digest,dev,INSTALL_PHASES
+from hold_resume import exclusive_lock
+
+class InstallationHistoryTests(unittest.TestCase):
+    def setUp(self):
+        t=tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.root=Path(t.name)
+        self.lock=self.root/"lock"
+        self.lock.touch(mode=0o600)
+        self.journal=self.root/"journal"
+        sites=self.root/"sites"; sites.mkdir()
+        protected=dev(sites)
+        self.plan=dict(schema=1,sites=str(sites),retained=str(self.root/"retained"),
+                       original=original_evidence(sites),protected=protected,
+                       device="999:1" if protected!="999:1" else "999:2")
+        self.scope=dict(schema=1,journal=str(self.journal),lock=str(self.lock),
+                        plan=review_digest(self.plan),attempt="a"*64)
+        self.pin=review_digest(self.scope)
+        self.anchor=initialize(self.scope,self.pin)
+    def append(self,phase):
+        self.anchor=advance(self.scope,self.pin,self.anchor,phase)
+    def check(self):
+        return inspect(self.scope,self.pin,self.anchor)
+    def decision(self):
+        return review(self.scope,self.pin,self.anchor,self.plan,
+                      all_apps_held=True,new_writes_excluded=True)
+    def test_transitions_and_post_admission(self):
+        self.assertEqual(self.decision()["action"],"REVIEW_ORIGINAL_PATH_RESUME")
+        self.assertTrue(self.decision()["journal_matches_anchor"])
+        self.assertFalse(self.decision()["history_custody_verified"])
+        with self.assertRaises(RuntimeError): self.append("SWITCH_ATTEMPTED")
+        with self.assertRaises(FileExistsError): initialize(self.scope,self.pin)
+        self.append("COPY_VERIFIED")
+        with self.assertRaises(RuntimeError): self.append("COPY_VERIFIED")
+        self.append("SWITCH_ATTEMPTED")
+        self.assertEqual(self.decision()["action"],"INSPECT_ACTUAL_MOUNT_AND_PATHS")
+        self.append("MOUNTED_VERIFIED")
+        self.append("ADMISSION_ATTEMPTED")
+        self.assertEqual(self.decision()["action"],"HOLD_RECONCILE_CURRENT_DATA_NO_STALE_ROLLBACK")
+        self.append("PUBLIC")
+        self.assertFalse(self.decision()["authorized"])
+        with self.assertRaises(RuntimeError): self.append("PUBLIC")
+    def test_truncated_history_and_stale_anchor(self):
+        old=copy.deepcopy(self.anchor)
+        self.append("COPY_VERIFIED")
+        with self.assertRaisesRegex(RuntimeError,"anchor mismatch"):
+            inspect(self.scope,self.pin,old)
+        (self.journal/"002.json").unlink()
+        with self.assertRaisesRegex(RuntimeError,"anchor mismatch"): self.check()
+    def test_tampered_marker_and_scope(self):
+        with self.assertRaises(RuntimeError): inspect(self.scope,"0"*64,self.anchor)
+        p=self.journal/"001.json"
+        p.write_bytes(p.read_bytes()+b" ")
+        with self.assertRaisesRegex(RuntimeError,"chain mismatch"): self.check()
+    def test_unknown_entry_and_symlink(self):
+        p=self.journal/"extra"
+        p.touch()
+        with self.assertRaises(RuntimeError): self.check()
+        p.unlink()
+        marker=self.journal/"001.json"
+        marker.rename(self.root/"outside")
+        marker.symlink_to(self.root/"outside")
+        with self.assertRaises(OSError): self.check()
+    def test_lock_contention(self):
+        with exclusive_lock(self.lock):
+            with self.assertRaises(BlockingIOError): self.append("COPY_VERIFIED")
+        self.assertEqual(self.check(),self.anchor)
+    def test_replaced_directory(self):
+        import shutil
+        saved=self.root/"saved"
+        self.journal.rename(saved)
+        shutil.copytree(saved,self.journal)
+        with self.assertRaisesRegex(RuntimeError,"anchor mismatch"): self.check()
+    def test_real_process_kill_after_append_before_anchor(self):
+        # Actual independent process, disposable journal only, no external access.
+        payload=json.dumps([self.scope,self.pin,self.anchor])
+        code=("import json,os,signal,sys; from installation_history import advance;"
+              "s,p,a=json.loads(sys.argv[1]); advance(s,p,a,'COPY_VERIFIED');"
+              "os.kill(os.getpid(),signal.SIGKILL)")
+        run=subprocess.run((sys.executable,"-B","-c",code,payload),
+                           cwd=str(Path(__file__).resolve().parent),timeout=15)
+        self.assertEqual(run.returncode,-signal.SIGKILL)
+        self.assertTrue((self.journal/"002.json").is_file())
+        with self.assertRaisesRegex(RuntimeError,"anchor mismatch"): self.check()
+        with self.assertRaisesRegex(RuntimeError,"anchor mismatch"): self.append("COPY_VERIFIED")
+        self.assertEqual(sorted(x.name for x in self.journal.iterdir()),["001.json","002.json"])
+
+if __name__=="__main__": unittest.main()
