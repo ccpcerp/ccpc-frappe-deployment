@@ -14,7 +14,7 @@ import tempfile
 import time
 import uuid
 from unittest.mock import patch
-from admission_review import admission_dependencies
+from admission_review import admission_dependencies, supervise, bounded_check
 from boot_evidence import intent,kernel_boot_id
 from boot_history import BOOT,DAILY_BAD
 from boot_identity import digest,data_epoch
@@ -35,7 +35,8 @@ from runtime_inspector import inspect_containers as inspect, inspect_topology as
 def load(root,pin):
     config=intent(root/"fixture.json")
     assert digest(config)==pin
-    guard=StorageGuard(config["storage"],digest(config["storage"]),lambda: {})
+    inspector=DaemonInspector(config["daemons"],config["scope"]["daemons"],config["storage"]["daemon_roles"])
+    guard=StorageGuard(config["storage"],digest(config["storage"]),inspector)
     scope=RuntimeScope(config["scope"],digest(config["scope"]),guard,topology,
                        legacy_scope=config["legacy"])
     binding=Binding(root,root/"lock",config["enrollment"],inspect,runtime_scope=scope)
@@ -48,33 +49,9 @@ def guard(root,pin,*,diagnose=False):
         admission=load(root,pin)
         return admission.verify() if diagnose else admission.allowed()
 
-def bounded(root,pin):
-    try:
-        p=subprocess.run((sys.executable,"-B",str(Path(__file__).resolve()),"guard",
-                          str(root),pin),timeout=5,stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL)
-        return p.returncode==0
-    except (OSError,subprocess.TimeoutExpired):
-        return False
-
 def gate(root,pin,s,a):
-    if not bounded(root,pin):
-        raise SystemExit(1)
-    addr=os.environ["NOTIFY_SOCKET"]
-    if addr.startswith("@"):
-        addr="\0"+addr[1:]
-    with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as sock:
-        sock.connect(addr)
-        sock.sendall(b"READY=1")
-        while True:
-            if not bounded(root,pin):
-                # A denied check never starts or reopens a route.
-                p=subprocess.run(("systemctl","stop","--no-block",s,a),timeout=3,
-                                 capture_output=True)
-                if p.returncode:
-                    raise SystemExit(1)
-            sock.sendall(b"WATCHDOG=1")
-            time.sleep(.15)
+    command=(sys.executable,"-B",str(Path(__file__).resolve()),"guard",str(root),pin)
+    supervise(command,s,a,check_timeout=5,stop_timeout=3,interval=.15)
 
 def worker(directory,epoch):
     write_private(directory/"admission-worker.json",encode(worker_receipt(epoch)))
@@ -114,14 +91,14 @@ def exercise(ids,network,prefix,spec,topology_pin):
                     offset=2048,sectors=131072,fs_uuid="00000000-0000-0000-0000-000000000001",
                     protected_paths=["/","/var/lib/docker"],daemon_roles=["dockerd"])
                 validate_storage_scope(storage,digest(storage))
-                scope=dict(schema=2,ids=ids,storage=digest(storage),topology=topology_pin,
+                scope=dict(schema=3,ids=ids,storage=digest(storage),topology=topology_pin,daemons=digest(ds),
                            network_name=prefix,volume_mounts=spec,legacy=legacy.pin)
                 objects=inspect(ids)
                 running={n:True for n in ids}
                 record=make_enrollment(ids,objects,running,digest(scope))
                 pin=digest(record)
                 enroll(root,root/"lock",record,pin,"ENROLL-REVIEWED-PERMANENT-IDENTITY")
-                config=dict(storage=storage,scope=scope,legacy=legacy.scope,enrollment=pin)
+                config=dict(storage=storage,scope=scope,legacy=legacy.scope,enrollment=pin,daemons=ds)
                 configpin=digest(config)
                 write_private(root/"fixture.json",encode(config))
                 boot=kernel_boot_id()
@@ -132,6 +109,7 @@ def exercise(ids,network,prefix,spec,topology_pin):
                 epoch=data_epoch(ids,record["profiles"],objects,running,boot)
                 eid=digest(epoch)
                 write_private(directory/"runtime-epoch.json",encode(epoch))
+                write_private(directory/"daemon-epoch.json",encode({"dockerd":list(identity)}))
                 script=Path(__file__).resolve()
                 assert not any(c.isspace() for c in str(script))
                 children=[]

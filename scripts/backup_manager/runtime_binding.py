@@ -16,6 +16,7 @@ from recurring_capture import write_private
 from hold_resume import validate_ids, DATA, exclusive_lock
 from boot_topology import validate_runtime_scope, verify_scope_topology
 from storage_identity import StorageGuard
+from runtime_inspector import DaemonInspector, validate_daemon_scope
 from legacy_history import validate_scope as validate_legacy_scope, verify_inventory as verify_legacy_inventory
 from maintenance_admission import check_worker, worker_alive, worker_receipt, permit
 
@@ -74,16 +75,33 @@ class RuntimeScope:
         self.inspect_topology=inspect_topology
         self.legacy_scope=legacy_scope
         self.check_legacy_pin()
+        self.check_daemon_pin()
+
+    def check_daemon_pin(self):
+        if self.scope["schema"]==3:
+            inspector=self.storage_guard.inspect_identities
+            need(type(inspector) is DaemonInspector and inspector.pinned==self.scope["daemons"],
+                 "Enrolled daemon inspector required")
+            validate_daemon_scope(inspector.scope,inspector.pinned,
+                                  self.storage_guard.scope["daemon_roles"])
+            need(inspector.roles==tuple(self.storage_guard.scope["daemon_roles"]),
+                 "Daemon role order changed")
+
+    def daemon_epoch(self):
+        self.check_daemon_pin()
+        need(self.scope["schema"]==3,"Daemon epoch requires schema 3")
+        identities=self.storage_guard.inspect_identities()
+        return {role:list(value) for role,value in identities.items()}
 
     def check_legacy_pin(self):
-        if self.scope["schema"]==2:
+        if self.scope["schema"]>=2:
             validate_legacy_scope(self.legacy_scope,self.scope["legacy"])
         else:
             need(self.legacy_scope is None,"Legacy evidence must be pinned")
 
     def check_history(self,record):
         self.check_record(record)
-        if self.scope["schema"]==2:
+        if self.scope["schema"]>=2:
             return verify_legacy_inventory(self.legacy_scope,self.scope["legacy"])
         # Schema 1 remains historical review compatibility, never live authority.
         return None
@@ -93,6 +111,7 @@ class RuntimeScope:
         need(record["scope"]==self.pinned and self.storage_guard.pinned==self.scope["storage"],
              "Runtime scope not bound to permanent enrollment")
         self.check_legacy_pin()
+        self.check_daemon_pin()
 
     def check_topology(self,record,objects,running):
         self.check_record(record)
@@ -103,6 +122,7 @@ class RuntimeScope:
     def check_boot_storage(self):
         validate_runtime_scope(self.scope,self.pinned,self.scope["ids"])
         need(self.storage_guard.pinned==self.scope["storage"],"Storage pin changed")
+        self.check_daemon_pin()
         return self.storage_guard()
 
 
@@ -116,6 +136,7 @@ class Binding:
         self.runtime_scope=runtime_scope
         self.active=None
         self.start_epochs={}
+        self.start_daemons=None
 
     def record(self):
         private(self.root)
@@ -160,12 +181,17 @@ class Binding:
                  "Unresolved boot attempt; no replay")
             epoch=intent(p/"runtime-epoch.json")
             self.epoch_shape(epoch,record,boot)
-            if self.runtime_scope is not None and self.runtime_scope.scope["schema"]==2:
+            if self.runtime_scope is not None and self.runtime_scope.scope["schema"]>=2:
                 worker=intent(p/"admission-worker.json")
                 check_worker(worker,digest(epoch))
                 need(worker["boot_id"]==boot,"Boot worker identity mismatch")
                 need(phases==BOOT or worker_alive(worker),"Pending boot worker exited")
                 need(intent(p/"admission-worker.json")==worker,"Boot worker receipt changed")
+            if self.runtime_scope is not None and self.runtime_scope.scope["schema"]==3:
+                receipt=intent(p/"daemon-epoch.json")
+                need(type(receipt) is dict and set(receipt)==set(self.runtime_scope.storage_guard.scope["daemon_roles"])
+                     and all(type(v) is list and len(v)==4 and all(type(x) is int and x>0 for x in v)
+                             for v in receipt.values()),"Invalid historical daemon epoch")
             need(private(p)==ident and read_markers(p,"boot")==phases
                  and intent(p/"intent.json")==expected and intent(p/"runtime-epoch.json")==epoch,
                  "Boot history changed")
@@ -195,6 +221,9 @@ class Binding:
         _,running=self.snapshot(record)
         need(not any(running.values()),"Cold start requires all services stopped")
         self.start_epochs={}
+        self.start_daemons=None
+        if self.runtime_scope is not None and self.runtime_scope.scope["schema"]==3:
+            self.start_daemons=self.runtime_scope.daemon_epoch()
 
     def begin_boot(self,directory,ids,boot):
         record=self.record()
@@ -206,6 +235,8 @@ class Binding:
     def check_start(self,ids,started):
         record=self.record()
         need(ids==record["ids"],"Wrong startup identities")
+        if self.runtime_scope is not None and self.runtime_scope.scope["schema"]==3:
+            need(self.runtime_scope.daemon_epoch()==self.start_daemons,"Daemon changed during startup")
         objects,running=self.snapshot(record)
         need({n for n,on in running.items() if on}==set(started),"Unexpected startup state")
         for n in DATA:
@@ -229,10 +260,13 @@ class Binding:
         epoch=data_epoch(ids,record["profiles"],objects,running,boot)
         need(all(self.start_epochs.get(n)==(item["pid"],item["started_at"])
                  for n,item in epoch["data"].items()),"Startup epoch changed before admission")
+        if self.runtime_scope is not None and self.runtime_scope.scope["schema"]==3:
+            need(self.runtime_scope.daemon_epoch()==self.start_daemons,"Startup daemon epoch changed")
+            write_private(directory/"daemon-epoch.json",encode(self.start_daemons))
         write_private(directory/"runtime-epoch.json",encode(epoch))
         syncdir(directory)
         self.check_boot_epoch(directory,ids,boot,require_all=True)
-        if self.runtime_scope is not None and self.runtime_scope.scope["schema"]==2:
+        if self.runtime_scope is not None and self.runtime_scope.scope["schema"]>=2:
             write_private(directory/"admission-worker.json",encode(worker_receipt(digest(epoch))))
             syncdir(directory)
 
@@ -242,6 +276,9 @@ class Binding:
              "Boot intent changed")
         epoch=intent(directory/"runtime-epoch.json")
         self.epoch_shape(epoch,record,boot)
+        if self.runtime_scope is not None and self.runtime_scope.scope["schema"]==3:
+            receipt=intent(directory/"daemon-epoch.json")
+            need(receipt==self.runtime_scope.daemon_epoch(),"Current daemon epoch changed")
         objects,running=self.snapshot(record)
         need(not require_all or all(running.values()),"Service stopped before admission")
         verify_epoch(epoch,ids,record["profiles"],objects,running,boot)
@@ -297,7 +334,7 @@ class RuntimeAdmission:
     """
     def __init__(self,binding,check_route_health):
         need(isinstance(binding,Binding) and binding.runtime_scope is not None
-             and binding.runtime_scope.scope["schema"]==2
+             and binding.runtime_scope.scope["schema"]>=2
              and callable(check_route_health),"Scoped runtime and independent gate required")
         self.binding=binding
         self.check_route_health=check_route_health

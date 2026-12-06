@@ -18,3 +18,45 @@ def admission_dependencies(gate,socket):
         "service":"[Unit]\nBindsTo="+gate+" "+socket+
                   "\nAfter="+gate+" "+socket+"\n",
     }
+
+
+def bounded_check(command,timeout):
+    """A reviewed fixed checker command; no shell, output or arbitrary CLI."""
+    import subprocess
+    try:
+        return subprocess.run(command,timeout=timeout,stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode==0
+    except (OSError,subprocess.TimeoutExpired):
+        return False
+
+def supervise(command,socket_unit,service_unit,*,check_timeout,stop_timeout,interval):
+    """Long-lived review supervisor, called only with independently reviewed
+    exact unit names/checker. Systemd BindsTo and WatchdogSec are required;
+    this does not install units, open ingress or authorize replay.
+    """
+    import os
+    import socket
+    import subprocess
+    import time
+    if (not isinstance(socket_unit,str) or not re.fullmatch(r"ccpc-[a-z0-9-]+\.socket",socket_unit)
+            or service_unit!=socket_unit.removesuffix(".socket")+".service"):
+        raise ValueError("Wrong reviewed socket/service pair")
+    if not (0<check_timeout<=120 and 0<stop_timeout<=15 and 0<interval<=10):
+        raise ValueError("Invalid supervisor timing")
+    if not bounded_check(command,check_timeout):
+        raise RuntimeError("Initial admission denied")
+    addr=os.environ["NOTIFY_SOCKET"]
+    if addr.startswith("@"):
+        addr="\0"+addr[1:]
+    with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as sock:
+        sock.settimeout(stop_timeout)
+        sock.connect(addr)
+        sock.sendall(b"READY=1")
+        while True:
+            if not bounded_check(command,check_timeout):
+                p=subprocess.run(("/usr/bin/systemctl","stop","--no-block",socket_unit,service_unit),
+                                 timeout=stop_timeout,capture_output=True)
+                if p.returncode:
+                    raise RuntimeError("Ingress stop request failed")
+            sock.sendall(b"WATCHDOG=1")
+            time.sleep(interval)

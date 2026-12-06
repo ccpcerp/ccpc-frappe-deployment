@@ -103,13 +103,17 @@ def validate_runtime_scope(scope, pinned, ids):
     validate_ids(ids)
     fields={"schema","ids","storage","topology","network_name","volume_mounts"}
     need(type(scope) is dict and type(scope.get("schema")) is int
-         and scope["schema"] in (1,2),"Unknown runtime scope schema")
-    if scope["schema"]==2:
+         and scope["schema"] in (1,2,3),"Unknown runtime scope schema")
+    if scope["schema"]>=2:
         fields.add("legacy")
+    if scope["schema"]==3:
+        fields.add("daemons")
     need(set(scope)==fields and scope["ids"]==ids and hex_id(pinned)
          and digest(scope)==pinned,"Runtime scope pin mismatch")
-    if scope["schema"]==2:
+    if scope["schema"]>=2:
         need(hex_id(scope["legacy"]),"Invalid legacy history pin")
+    if scope["schema"]==3:
+        need(hex_id(scope["daemons"]),"Invalid daemon scope pin")
     need(hex_id(scope["storage"]) and hex_id(scope["topology"])
          and name_ok(scope["network_name"]),"Invalid runtime scope")
     mounts=scope["volume_mounts"]
