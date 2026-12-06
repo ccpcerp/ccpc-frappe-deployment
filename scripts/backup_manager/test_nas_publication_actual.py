@@ -166,6 +166,8 @@ admin users = root
                     assert verify(local,target)==receipt
                     assert verify(share/"daily"/local.name,target)==receipt
                     print("PASS: Actual native SQL and attachments restored from separately retrieved encrypted SMB read-only copy",flush=True)
+                    from test_smb_interruption_actual import exercise as interrupt_publication
+                    interrupt_publication(root,site,target,remote,share/"daily",adapter,mount)
                     # Test corrupted remote content only after successful restore.
                     # The synthetic server-side file is deliberately changed;
                     # the good local and retrieved copies must remain intact.
