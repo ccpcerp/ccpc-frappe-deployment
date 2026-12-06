@@ -90,6 +90,7 @@ def execute(ids, boot_id, lock_path, root, adapter, *, binding=None, storage_gua
                 binding.check_boot_epoch(directory, ids, boot_id, require_all=True)
             if storage_guard is not None:
                 storage_guard()
+            # Scoped binding sealed the current boot worker receipt with the epoch.
             j.mark("ADMISSION_ATTEMPTED")
             adapter.open_ingress()
             adapter.assert_public(ids)

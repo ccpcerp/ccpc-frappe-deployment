@@ -17,6 +17,7 @@ from hold_resume import validate_ids, DATA, exclusive_lock
 from boot_topology import validate_runtime_scope, verify_scope_topology
 from storage_identity import StorageGuard
 from legacy_history import validate_scope as validate_legacy_scope, verify_inventory as verify_legacy_inventory
+from maintenance_admission import check_worker, worker_alive, worker_receipt, permit
 
 def need(ok,msg):
     if not ok:
@@ -140,7 +141,8 @@ class Binding:
                  and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z",item["started_at"])
                  and not item["started_at"].startswith("0001-"),"Invalid data epoch receipt")
 
-    def history(self,record):
+    def history(self,record,*,pending_boot=None):
+        need(pending_boot is None or pending_boot==kernel_boot_id(),"Wrong pending boot scope")
         root=self.root/"boots"
         identity=private(root)
         names=sorted(os.listdir(root))
@@ -154,9 +156,16 @@ class Binding:
             expected=self.boot_intent(record,boot)
             need(intent(p/"intent.json")==expected,"Boot intent mismatch")
             phases=read_markers(p,"boot")
-            need(phases==BOOT,"Unresolved boot attempt; no replay")
+            need(phases==BOOT or (boot==pending_boot and phases==BOOT[:-1]),
+                 "Unresolved boot attempt; no replay")
             epoch=intent(p/"runtime-epoch.json")
             self.epoch_shape(epoch,record,boot)
+            if self.runtime_scope is not None and self.runtime_scope.scope["schema"]==2:
+                worker=intent(p/"admission-worker.json")
+                check_worker(worker,digest(epoch))
+                need(worker["boot_id"]==boot,"Boot worker identity mismatch")
+                need(phases==BOOT or worker_alive(worker),"Pending boot worker exited")
+                need(intent(p/"admission-worker.json")==worker,"Boot worker receipt changed")
             need(private(p)==ident and read_markers(p,"boot")==phases
                  and intent(p/"intent.json")==expected and intent(p/"runtime-epoch.json")==epoch,
                  "Boot history changed")
@@ -223,6 +232,9 @@ class Binding:
         write_private(directory/"runtime-epoch.json",encode(epoch))
         syncdir(directory)
         self.check_boot_epoch(directory,ids,boot,require_all=True)
+        if self.runtime_scope is not None and self.runtime_scope.scope["schema"]==2:
+            write_private(directory/"admission-worker.json",encode(worker_receipt(digest(epoch))))
+            syncdir(directory)
 
     def check_boot_epoch(self,directory,ids,boot,*,require_all=False):
         record=self.record()
@@ -270,3 +282,51 @@ class Binding:
         self.check_daily(ids,epoch)
         if self.runtime_scope is not None:
             return self.runtime_scope.check_boot_storage()
+
+
+class RuntimeAdmission:
+    """Review-only fail-closed predicate for a separate ingress supervisor.
+
+    Uses real durable boot/daily journals, exact epoch, scoped topology and RW
+    storage, plus caller-supplied independent route/health/barrier evidence.
+    Does NOT acquire the maintenance lock: the reopening worker owns it.
+    It never opens a socket, starts services, or reauthorizes a worker.
+    Historical artifact rehash occurs in the locked preflight, not each poll.
+    A future supervisor must impose a bounded check deadline and close both
+    socket and activated service on denial. No live route/health adapter yet.
+    """
+    def __init__(self,binding,check_route_health):
+        need(isinstance(binding,Binding) and binding.runtime_scope is not None
+             and binding.runtime_scope.scope["schema"]==2
+             and callable(check_route_health),"Scoped runtime and independent gate required")
+        self.binding=binding
+        self.check_route_health=check_route_health
+
+    def verify(self):
+        b=self.binding
+        record=b.record()
+        boot=kernel_boot_id()
+        directory=b.root/"boots"/("boot-"+boot)
+        def journal():
+            epochs=b.history(record,pending_boot=boot)
+            need(boot in epochs,"No current boot receipt")
+            epoch=digest(epochs[boot])
+            need(permit(b.root/"daily",b.pinned,record["ids"],
+                        {digest(e) for e in epochs.values()},epoch),
+                 "Maintenance ingress held")
+            return epochs,epoch
+        first=journal()
+        need(b.check_boot_epoch(directory,record["ids"],boot,require_all=True)==first[1],
+             "Current runtime epoch changed")
+        b.runtime_scope.check_boot_storage()
+        need(self.check_route_health(record["ids"]) is True,
+             "Independent route, health or barrier evidence denied")
+        need(b.record()==record and b.check_boot_epoch(directory,record["ids"],boot,
+              require_all=True)==first[1] and journal()==first,"Admission evidence changed")
+        return True
+
+    def allowed(self):
+        try:
+            return self.verify() is True
+        except Exception:
+            return False

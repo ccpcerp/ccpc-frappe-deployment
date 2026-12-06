@@ -7,7 +7,7 @@ from datetime import date
 from boot_evidence import kernel_boot_id,intent
 from maintenance_admission import allowed
 from boot_identity import digest
-from runtime_binding import Binding,RuntimeScope,make_enrollment,enroll
+from runtime_binding import Binding,RuntimeScope,RuntimeAdmission,make_enrollment,enroll
 from boot_review import execute as boot_execute,ORDER
 from recurring_capture import execute as daily_execute
 from test_boot_review import Adapter as BootAdapter
@@ -46,7 +46,7 @@ class BindingTests(unittest.TestCase):
     def start(self,n):
         self.objects[n]["State"].update(Running=True,Pid=100+list(ORDER).index(n),
                                         StartedAt="2026-12-06T00:00:00Z")
-    def boot_run(self,fail=None):
+    def boot_run(self,fail=None,gate=None):
         owner=self
         class A(BootAdapter):
             def start(self,n,command,cid):
@@ -54,9 +54,13 @@ class BindingTests(unittest.TestCase):
                 assert cid==IDS[n] and command[-1]==cid
                 self.started.append(n)
                 owner.start(n)
+            def open_ingress(self):
+                if gate is not None:
+                    assert gate.allowed(), "Pending boot admission denied"
+                super().open_ingress()
         return boot_execute(IDS,self.boot,self.lock,self.root/"boots",A(fail),binding=self.binding)
 
-    def daily_run(self,change=False,slot=date(2026,12,6)):
+    def daily_run(self,change=False,slot=date(2026,12,6),gate=None):
         owner=self
         class A(DailyAdapter):
             def stop_app(self,n,command,cid):
@@ -67,6 +71,10 @@ class BindingTests(unittest.TestCase):
             def start_app(self,n,command,cid):
                 super().start_app(n,command,cid)
                 owner.start(n)
+            def open_ingress(self):
+                if gate is not None:
+                    assert gate.allowed(), "Pending daily admission denied"
+                super().open_ingress()
         self.a=A()
         return daily_execute(IDS,self.pin,slot,self.lock,self.root/"daily",self.a,
               lambda root,quiet:produce(root,self.site,self.pin,"daily",{"target":self.pin},
@@ -166,12 +174,21 @@ class BindingTests(unittest.TestCase):
             return ("fixture",)
         with patch("runtime_binding.verify_scope_topology") as topology, patch(
                 "storage_identity.verify_storage_scope",side_effect=check_storage) as storage:
-            self.assertEqual(self.boot_run(),"PUBLIC_VERIFIED")
-            self.assertEqual(storage.call_count,2*len(ORDER)+3)
+            gate=RuntimeAdmission(self.binding,lambda ids: ids==IDS)
+            self.assertFalse(gate.allowed())
+            self.assertEqual(self.boot_run(gate=gate),"PUBLIC_VERIFIED")
+            self.assertEqual(storage.call_count,2*len(ORDER)+4)
+            self.assertTrue(gate.allowed())
+            self.assertFalse(RuntimeAdmission(self.binding,lambda ids: False).allowed())
+            self.objects["db"]["State"]["Pid"]+=1
+            self.assertFalse(gate.allowed())
+            self.objects["db"]["State"]["Pid"]-=1
+            self.assertTrue(gate.allowed())
             self.assertGreater(topology.call_count,len(ORDER))
             before=storage.call_count
-            self.assertEqual(self.daily_run()["status"],"COMPLETE")
+            self.assertEqual(self.daily_run(gate=gate)["status"],"COMPLETE")
             self.assertGreater(storage.call_count,before)
+            self.assertTrue(gate.allowed())
             extra=legacy.run.parent/"unknown"
             extra.mkdir(mode=0o700)
             with self.assertRaises(RuntimeError):
@@ -189,9 +206,15 @@ class BindingTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.daily_run(slot=date(2026,12,7))
             self.assertFalse(self.a.ingress)
+            self.assertFalse(gate.allowed())
             self.assertNotIn("start_backend",self.a.calls)
             self.assertNotIn("open",self.a.calls)
             self.assertFalse((self.root/"daily/daily-2026-12-07/publication-eligible.json").exists())
             topology.side_effect=RuntimeError("network changed")
             with self.assertRaises(RuntimeError):
                 self.binding.snapshot(self.binding.record())
+
+
+    def test_admission_refuses_unscoped_binding(self):
+        with self.assertRaises(RuntimeError):
+            RuntimeAdmission(self.binding,lambda ids: True)
