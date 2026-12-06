@@ -272,6 +272,11 @@ class BindingTests(unittest.TestCase):
         enroll(root,self.lock,record,self.pin,"ENROLL-REVIEWED-PERMANENT-IDENTITY")
         self.binding=Binding(root,self.lock,self.pin,self.binding.inspect,runtime_scope=runtime)
         self.root=root
+        from deployment_preflight import preflight
+        review_config=dict(schema=1,root=str(root),lock=str(self.lock),enrollment=self.pin,
+                    runtime=rs,storage=storage,daemons=ds,legacy=legacy.scope,
+                    health=hs,public=route.scope)
+        config_pin=digest(review_config)
         with patch("runtime_binding.verify_scope_topology"),patch(
              "runtime_inspector.daemon_observation",return_value=(entry,(10,20,30,40))),patch(
              "storage_identity.verify_storage_scope",return_value=("fixture",)),patch(
@@ -285,9 +290,37 @@ class BindingTests(unittest.TestCase):
             self.assertFalse((root/"boots"/("boot-"+self.boot)).exists())
             https.assert_not_called()
             config.side_effect=None
+            from hold_resume import exclusive_lock
+            def unit_state(unit,keys):
+                return {"ActiveState":"active" if all(o["State"]["Running"] for o in self.objects.values()) else "inactive"}
+            with patch("deployment_preflight.inspect_containers",side_effect=lambda ids:copy.deepcopy(self.objects)),patch(
+                 "deployment_preflight.inspect_topology",return_value=({},{})),patch(
+                 "deployment_preflight.unit_properties",side_effect=unit_state):
+                with self.assertRaises(RuntimeError):
+                    preflight(review_config,"0"*64)
+                cold=preflight(review_config,config_pin)
+                self.assertEqual(cold["runtime"],"cold")
+                self.assertFalse(cold["deployment_authorized"])
+                self.assertFalse(cold["nas_live_verified"])
+                with exclusive_lock(self.lock):
+                    with self.assertRaises(BlockingIOError):
+                        preflight(review_config,config_pin)
+                self.assertFalse(list((root/"boots").iterdir()))
             self.assertEqual(self.boot_run(gate=gate),"PUBLIC_VERIFIED")
             self.assertTrue(gate.allowed())
             self.assertEqual(https.call_count,1)
+            with patch("deployment_preflight.inspect_containers",side_effect=lambda ids:copy.deepcopy(self.objects)),patch(
+                 "deployment_preflight.inspect_topology",return_value=({},{})),patch(
+                 "deployment_preflight.unit_properties",side_effect=unit_state):
+                admitted=preflight(review_config,config_pin)
+                self.assertEqual(admitted["runtime"],"running")
+                self.assertTrue(admitted["public_https_verified"])
+                self.assertFalse(admitted["barriers_independently_verified"])
+                self.objects["db"]["State"]["Pid"]+=1
+                with self.assertRaises(RuntimeError):
+                    preflight(review_config,config_pin)
+                self.objects["db"]["State"]["Pid"]-=1
+            self.assertEqual(https.call_count,2)
             config.side_effect=RuntimeError("config drift")
             self.assertFalse(gate.allowed())
             with self.assertRaises(RuntimeError):
@@ -300,4 +333,4 @@ class BindingTests(unittest.TestCase):
             self.assertFalse(self.a.ingress)
             self.assertFalse(gate.allowed())
             self.assertFalse((root/"daily/daily-2026-12-06/publication-eligible.json").exists())
-            self.assertEqual(https.call_count,2)
+            self.assertEqual(https.call_count,3)
