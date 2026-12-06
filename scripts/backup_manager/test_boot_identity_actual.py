@@ -33,18 +33,34 @@ def main():
         return {n:value for n in ids}
     def stopped(cid):
         deadline=time.monotonic()+10
-        while json.loads(call("inspect",cid))[0]["State"]["Running"]:
-            assert time.monotonic()<deadline
+        while True:
+            state=json.loads(call("inspect",cid))[0]["State"]
+            if not state["Running"]:
+                assert not state["OOMKilled"] and state["ExitCode"]==0, "Fixture did not exit cleanly"
+                return
+            assert time.monotonic()<deadline, "Fixture TERM timeout"
             time.sleep(0.1)
     try:
         for n in DATA+APPS:
             ids[n]=call("create","--name",prefix+"-"+n,"--label","ccpc.fixture="+prefix,
                         "--network","none","--restart","no","--entrypoint","/bin/sh",
-                        "--tmpfs","/var/lib/mysql",image,"-c","exec sleep 300")
+                        "--tmpfs","/var/lib/mysql",image,"-c","trap 'exit 0' TERM; while :; do sleep 1 & wait $!; done")
         before=inspect()
         expected=profiles(ids,before,states(False))
         for cid in ids.values():
             call("start",cid)
+        # Wait for the fixture PID1 to actually install its TERM handler.
+        # The shell writes no data; /proc SigCgt proves handler readiness.
+        for cid in ids.values():
+            deadline=time.monotonic()+10
+            while True:
+                status=call("exec",cid,"cat","/proc/1/status")
+                caught=int(next(line.split()[1] for line in status.splitlines()
+                                if line.startswith("SigCgt:")),16)
+                if caught & (1 << (15-1)):
+                    break
+                assert time.monotonic()<deadline,"Fixture TERM handler not ready"
+                time.sleep(0.1)
         running=inspect()
         boot=kernel_boot_id()
         def differences(a,b,path=""):
