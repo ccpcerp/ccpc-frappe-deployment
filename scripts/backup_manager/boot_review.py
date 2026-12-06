@@ -56,6 +56,8 @@ def execute(ids, boot_id, lock_path, root, adapter, *, binding=None, storage_gua
                 storage_guard = binding.runtime_scope.check_boot_storage
         if storage_guard is not None:
             storage_guard()
+        if binding is not None:
+            binding.check_public_config()
         evidence = adapter.preflight(ids, boot_id)
         commands = plan(ids, **evidence)
         j = Journal(directory)
@@ -90,11 +92,14 @@ def execute(ids, boot_id, lock_path, root, adapter, *, binding=None, storage_gua
                 binding.check_boot_epoch(directory, ids, boot_id, require_all=True)
             if storage_guard is not None:
                 storage_guard()
+            if binding is not None:
+                binding.check_public_config()
             # Scoped binding sealed the current boot worker receipt with the epoch.
             j.mark("ADMISSION_ATTEMPTED")
             adapter.open_ingress()
             adapter.assert_public(ids)
             if binding is not None:
+                binding.check_public_https()
                 binding.check_boot_epoch(directory, ids, boot_id, require_all=True)
             if storage_guard is not None:
                 storage_guard()

@@ -218,3 +218,79 @@ class BindingTests(unittest.TestCase):
     def test_admission_refuses_unscoped_binding(self):
         with self.assertRaises(RuntimeError):
             RuntimeAdmission(self.binding,lambda ids: True)
+
+
+    def test_public_scope_coordinator(self):
+        from unittest.mock import patch
+        from test_storage_identity import VG,LV
+        from test_legacy_history import LegacyTests
+        from test_public_route import RouteTests
+        from storage_identity import StorageGuard
+        from runtime_inspector import DaemonInspector
+        from frontend_health import FrontendHealth
+        from public_route import PublicRoute
+        legacy=LegacyTests("test_complete_history")
+        legacy.setUp()
+        self.addCleanup(legacy.doCleanups)
+        route=RouteTests("test_policy_and_pin")
+        route.setUp()
+        public=PublicRoute(route.scope,route.pin)
+        entry=dict(unit="docker.service",exe="/usr/bin/dockerd",argv_sha256="a"*64,
+                   cgroup="/system.slice/docker.service")
+        ds=dict(schema=1,roles={"dockerd":entry})
+        inspector=DaemonInspector(ds,digest(ds),("dockerd",))
+        storage=dict(schema=1,sites="/srv/sites",block="/dev/vg/lv",pv="/dev/sda1",
+                     vg_uuid=VG,lv_uuid=LV,pv_uuid=VG,offset=2048,sectors=131072,
+                     fs_uuid="00000000-0000-0000-0000-000000000001",
+                     protected_paths=["/","/var/lib/docker"],daemon_roles=["dockerd"])
+        guard=StorageGuard(storage,digest(storage),inspector)
+        hs=dict(schema=1,frontend=IDS["frontend"],network="fixture",
+                address="10.253.1.7",source="10.253.1.1",bridge="br-fixture",
+                port=8080,host="ccpcerp.local")
+        health=FrontendHealth(hs,digest(hs))
+        rs=dict(schema=5,ids=IDS,storage=digest(storage),topology="d"*64,
+                network_name="fixture",volume_mounts={n:{} for n in IDS},
+                legacy=legacy.pin,daemons=digest(ds),health=digest(hs),public_route=route.pin)
+        with self.assertRaises(RuntimeError):
+            RuntimeScope(rs,digest(rs),guard,lambda n,m: ({},{}),
+                         legacy_scope=legacy.scope,frontend_health=health)
+        runtime=RuntimeScope(rs,digest(rs),guard,lambda n,m: ({},{}),
+                             legacy_scope=legacy.scope,frontend_health=health,public_route=public)
+        root=self.root/"public-scoped"
+        root.mkdir(mode=0o700)
+        for n in ("boots","daily"):
+            (root/n).mkdir(mode=0o700)
+        record=make_enrollment(IDS,self.objects,{n:False for n in IDS},digest(rs))
+        self.pin=digest(record)
+        enroll(root,self.lock,record,self.pin,"ENROLL-REVIEWED-PERMANENT-IDENTITY")
+        self.binding=Binding(root,self.lock,self.pin,self.binding.inspect,runtime_scope=runtime)
+        self.root=root
+        with patch("runtime_binding.verify_scope_topology"),patch(
+             "runtime_inspector.daemon_observation",return_value=(entry,(10,20,30,40))),patch(
+             "storage_identity.verify_storage_scope",return_value=("fixture",)),patch(
+             "frontend_health.FrontendHealth.__call__",return_value=True),patch(
+             "public_route.PublicRoute.configuration",return_value=b"fixture") as config,patch(
+             "public_route.PublicRoute.public_verified",return_value=True) as https:
+            gate=RuntimeAdmission(self.binding,lambda ids: True)
+            config.side_effect=RuntimeError("config drift")
+            with self.assertRaises(RuntimeError):
+                self.boot_run(gate=gate)
+            self.assertFalse((root/"boots"/("boot-"+self.boot)).exists())
+            https.assert_not_called()
+            config.side_effect=None
+            self.assertEqual(self.boot_run(gate=gate),"PUBLIC_VERIFIED")
+            self.assertTrue(gate.allowed())
+            self.assertEqual(https.call_count,1)
+            config.side_effect=RuntimeError("config drift")
+            self.assertFalse(gate.allowed())
+            with self.assertRaises(RuntimeError):
+                self.daily_run(gate=gate)
+            self.assertFalse((root/"daily/daily-2026-12-06").exists())
+            config.side_effect=None
+            https.side_effect=RuntimeError("TLS failed after reopen")
+            with self.assertRaises(RuntimeError):
+                self.daily_run(gate=gate)
+            self.assertFalse(self.a.ingress)
+            self.assertFalse(gate.allowed())
+            self.assertFalse((root/"daily/daily-2026-12-06/publication-eligible.json").exists())
+            self.assertEqual(https.call_count,2)

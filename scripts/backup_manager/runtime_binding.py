@@ -18,6 +18,7 @@ from boot_topology import validate_runtime_scope, verify_scope_topology
 from storage_identity import StorageGuard
 from runtime_inspector import DaemonInspector, validate_daemon_scope
 from frontend_health import FrontendHealth, validate as validate_health
+from public_route import PublicRoute, validate as validate_public_route
 from legacy_history import validate_scope as validate_legacy_scope, verify_inventory as verify_legacy_inventory
 from maintenance_admission import check_worker, worker_alive, worker_receipt, permit
 
@@ -66,7 +67,7 @@ class RuntimeScope:
     StorageGuard requires RW, so is used only for cold boot, not RO capture.
     Callers authenticate the inspector, daemon roles and legacy/route gates.
     """
-    def __init__(self, scope, pinned, storage_guard, inspect_topology, *, legacy_scope=None, frontend_health=None):
+    def __init__(self, scope, pinned, storage_guard, inspect_topology, *, legacy_scope=None, frontend_health=None, public_route=None):
         validate_runtime_scope(scope,pinned,scope["ids"])
         need(isinstance(storage_guard,StorageGuard) and storage_guard.pinned==scope["storage"],
              "Storage scope not bound to runtime")
@@ -76,12 +77,35 @@ class RuntimeScope:
         self.inspect_topology=inspect_topology
         self.legacy_scope=legacy_scope
         self.frontend_health=frontend_health
+        self.public_route=public_route
         self.check_legacy_pin()
         self.check_daemon_pin()
         self.check_health_pin()
+        self.check_public_pin()
+
+    def check_public_pin(self):
+        if self.scope["schema"]==5:
+            p=self.public_route
+            need(type(p) is PublicRoute and p.pinned==self.scope["public_route"],
+                 "Enrolled public route verifier required")
+            validate_public_route(p.scope,p.pinned)
+            # Public and private Host may intentionally differ; their mapping
+            # must be independently reviewed. Both scopes are pinned.
+        else:
+            need(self.public_route is None,"Public route must be pinned")
+
+    def check_public_config(self):
+        self.check_public_pin()
+        if self.scope["schema"]==5:
+            self.public_route.configuration()
+
+    def check_public_https(self):
+        self.check_public_pin()
+        if self.scope["schema"]==5:
+            need(self.public_route.public_verified() is True,"Public HTTPS denied")
 
     def check_health_pin(self):
-        if self.scope["schema"]==4:
+        if self.scope["schema"]>=4:
             h=self.frontend_health
             need(type(h) is FrontendHealth and h.pinned==self.scope["health"],
                  "Enrolled frontend health verifier required")
@@ -93,7 +117,7 @@ class RuntimeScope:
 
     def check_frontend_health(self,ids):
         self.check_health_pin()
-        if self.scope["schema"]==4:
+        if self.scope["schema"]>=4:
             need(self.frontend_health(ids) is True,"Frontend health denied")
 
     def check_daemon_pin(self):
@@ -132,6 +156,7 @@ class RuntimeScope:
         self.check_legacy_pin()
         self.check_daemon_pin()
         self.check_health_pin()
+        self.check_public_pin()
 
     def check_topology(self,record,objects,running):
         self.check_record(record)
@@ -332,6 +357,14 @@ class Binding:
              and self.check_boot_epoch(directory,ids,boot)==epoch,"Daily epoch invalidated")
 
 
+    def check_public_config(self):
+        if self.runtime_scope is not None:
+            self.runtime_scope.check_public_config()
+
+    def check_public_https(self):
+        if self.runtime_scope is not None:
+            self.runtime_scope.check_public_https()
+
     def check_daily_writable_storage(self,ids,epoch):
         """Only before maintenance or after both barriers are proven released.
         The RW storage guard must never be called during the RO capture.
@@ -377,6 +410,7 @@ class RuntimeAdmission:
              "Current runtime epoch changed")
         b.runtime_scope.check_boot_storage()
         b.runtime_scope.check_frontend_health(record["ids"])
+        b.runtime_scope.check_public_config()
         need(self.check_route_health(record["ids"]) is True,
              "Independent route, health or barrier evidence denied")
         need(b.record()==record and b.check_boot_epoch(directory,record["ids"],boot,

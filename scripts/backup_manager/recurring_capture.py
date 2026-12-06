@@ -80,6 +80,8 @@ def execute(ids, target, slot_date, lock_path, runs_root, adapter, capture, publ
     with exclusive_lock(lock_path):
         need(not os.path.lexists(directory),"Daily attempt already exists; inspect, no replay")
         epoch=None if binding is None else binding.preflight_daily(ids,target,lock_path,root)
+        if binding is not None:
+            binding.check_public_config()
         adapter.preflight(ids,target,slot_date)
         def bound():
             if binding is not None:
@@ -203,10 +205,14 @@ def execute(ids, target, slot_date, lock_path, runs_root, adapter, capture, publ
             adapter.assert_ready(ids)
             released()
             phase("CANDIDATE_READY")
+            if binding is not None:
+                binding.check_public_config()
             phase("REOPEN_ATTEMPTED")
             released()
             adapter.open_ingress()
             adapter.assert_public(ids)
+            if binding is not None:
+                binding.check_public_https()
             released()
             # Public is already verified. Journal or NAS failure below must
             # never close an otherwise healthy resumed application.
