@@ -315,9 +315,20 @@ class BindingTests(unittest.TestCase):
                     with self.assertRaises(BlockingIOError):
                         preflight(review_config,config_pin)
                 self.assertFalse(list((root/"boots").iterdir()))
+            # Prove the extra check actually follows the durable commit,
+            # rather than merely counting another equivalent precommit probe.
+            from boot_history import BOOT,read_markers
+            observed=[]
+            def inspect_https(*args):
+                phases=read_markers(root/"boots"/("boot-"+self.boot),"boot")
+                observed.append(phases)
+                return True
+            https.side_effect=inspect_https
             self.assertEqual(self.boot_run(gate=gate),"PUBLIC_VERIFIED")
             self.assertTrue(gate.allowed())
-            self.assertEqual(https.call_count,1)
+            self.assertEqual(https.call_count,2)
+            self.assertEqual(observed,[BOOT[:-1],BOOT])
+            https.side_effect=None
             with patch("deployment_preflight.inspect_containers",side_effect=lambda ids:copy.deepcopy(self.objects)),patch(
                  "deployment_preflight.inspect_topology",return_value=({},{})),patch(
                  "deployment_preflight.unit_properties",side_effect=unit_state):
@@ -349,7 +360,7 @@ class BindingTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     preflight(review_config,config_pin)
                 self.objects["db"]["State"]["Pid"]-=1
-            self.assertEqual(https.call_count,3)
+            self.assertEqual(https.call_count,4)
             config.side_effect=RuntimeError("config drift")
             self.assertFalse(gate.allowed())
             with self.assertRaises(RuntimeError):
@@ -362,4 +373,4 @@ class BindingTests(unittest.TestCase):
             self.assertFalse(self.a.ingress)
             self.assertFalse(gate.allowed())
             self.assertFalse((root/"daily/daily-2026-12-06/publication-eligible.json").exists())
-            self.assertEqual(https.call_count,4)
+            self.assertEqual(https.call_count,5)
