@@ -14,6 +14,11 @@
 
 
 
+
+## 2026-12-06 — Hosted topology fixture correction
+
+Run47621613556/job145993735525 confirmed 281 tests and all previous actual stages PASS, but topology fixture failed at Docker create of static-IP frontend before verifier. Original network used automatic subnet; stderr had been suppressed, so exact failure cause unconfirmed. Review tip 8e972271aeab54d6a477edfa60cbf1e5edf73292 selects explicit private /24 without overlap with runner IPv4 routes or Docker subnets, and reports bounded synthetic Docker stderr; no verifier weakening. Run47621741888 queued, latest successful package remains commit9feb625 and artifact15976055584. No actual topology PASS claimed until corrected CI evidence. No live action.
+
 ## 2026-12-06 — Step 9C actual isolated topology review
 
 Review tip 0247ccef9f6547d7ed51c4b9b77d5201bd57c960 adds boot_topology.py: caller-specified exact internal bridge identity, active endpoint membership/ID/address/MAC, named volume inventory and configured source/destination/RW identity, stable topology fingerprint. Actual hosted fixture creates isolated internal bridge, six shell containers, static frontend IP and three disposable named volumes; checks actual extra network member rejection, wrong volume mountpoint, noninternal route rejection, stopped and restarted app. Source-only review package expanded to include verifier. Run47621613556 in progress, not yet verified. These are Docker inspection receipts, not LVM/filesystem identity, other host writer exclusion or actual ERPNext route proof. Topology scope still needs binding into the production adapter with authenticated host and storage evidence. Next verify run, integrate maintenance hold with durable gate/permit and complete actual LVM/namespace/legacy history verification before production package. No server action, transfer or backup replay.
