@@ -13,7 +13,7 @@ import tempfile
 import time
 import uuid
 from admission_review import admission_dependencies
-from maintenance_admission import allowed,worker_receipt
+from maintenance_admission import allowed,worker_receipt,permit as evaluate_permit
 from boot_history import DAILY_BAD
 from hold_resume import APPS,DATA,Journal
 from recurring_capture import write_private
@@ -37,10 +37,24 @@ def gate(root,s,a):
     with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as sock:
         sock.connect(addr)
         sock.sendall(b"READY=1")
+    previous=None
     while True:
-        if not permit(root):
+        # Same default-deny decision, with explicit fixture-only diagnostics.
+        # This does not change or retry the permit transition.
+        try:
+            admitted=evaluate_permit(root,TARGET,IDS,{EPOCH},EPOCH) is True
+            reason="permit" if admitted else "held"
+        except Exception as exc:
+            admitted=False
+            reason=type(exc).__name__+": "+str(exc)[:160]
+        if reason!=previous:
+            print("FIXTURE GATE:",reason,flush=True)
+            previous=reason
+        if not admitted:
             # Do not restart gate during a normal backup hold.
-            run("systemctl","stop","--no-block",s,a,check=False)
+            result=run("systemctl","stop","--no-block",s,a,check=False)
+            if result.returncode:
+                print("FIXTURE GATE: stop request failed",result.returncode,flush=True)
         time.sleep(.15)
 
 def worker(directory):
@@ -119,6 +133,18 @@ def main():
                     time.sleep(.5)
                     assert probe(port)
                     print("PASS: Committed public resume survives worker exit; next maintenance slot remains possible",flush=True)
+        except Exception:
+            # Exact disposable fixture only; no unrelated service logs.
+            print("FIXTURE FAILURE: current permit",permit(root),flush=True)
+            for name in (g,s,a):
+                if Path("/run/systemd/system",name) not in created:
+                    continue
+                state=run("systemctl","show",name,"-p","ActiveState","-p","SubState",
+                          "-p","Result","-p","Job",check=False)
+                print(name,state.stdout.decode(errors="replace")[:1200],flush=True)
+                logs=run("journalctl","-u",name,"-n","30","--no-pager",check=False)
+                print(logs.stdout.decode(errors="replace")[-4000:],flush=True)
+            raise
         finally:
             for child in workers:
                 if child.poll() is None:
