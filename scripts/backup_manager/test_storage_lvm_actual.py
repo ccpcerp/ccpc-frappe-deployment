@@ -11,7 +11,7 @@ import stat
 import subprocess
 import tempfile
 import uuid
-from storage_identity import verify_lvm_device
+from storage_identity import verify_lvm_device, verify_linear_lv
 from boot_evidence import verify_boot_mount
 from sites_storage_review import dev
 
@@ -77,6 +77,22 @@ def main():
             wrong=("A" if lvid[0]!="A" else "B")+lvid[1:]
             reject(lambda:verify_lvm_device(block,vgid,wrong))
             reject(lambda:verify_lvm_device(loop,vgid,lvid))
+            pr=json.loads(lvm("pvs","--readonly","--reportformat","json",
+                              "--units","s","--nosuffix","-o","pv_uuid,pe_start",loop))
+            pvr=pr["report"][0]["pv"]
+            assert len(pvr)==1
+            from decimal import Decimal
+            pe=Decimal(pvr[0]["pe_start"])
+            assert pe==int(pe) and pe>0
+            offset=int(pe)
+            pvid=pvr[0]["pv_uuid"]
+            sectors=64*1024**2//512
+            assert verify_linear_lv(block,loop,vgid,lvid,pvid,offset,sectors)==d
+            wrongpv=("A" if pvid[0]!="A" else "B")+pvid[1:]
+            reject(lambda:verify_linear_lv(block,loop,vgid,lvid,wrongpv,offset,sectors))
+            reject(lambda:verify_linear_lv(block,loop,vgid,lvid,pvid,offset+1,sectors))
+            reject(lambda:verify_linear_lv(block,loop,vgid,lvid,pvid,offset,sectors-1))
+            print("PASS: Actual exact linear mapping, scoped PV UUID and offset/length; wrong PV/offset/size rejected",flush=True)
             run("mkfs.ext4","-q",str(block))
             fsid=run("blkid","-p","-s","UUID","-o","value",str(block))
             run("mount","-t","ext4","-o","nosuid,nodev",str(block),str(mount)); mounted=True

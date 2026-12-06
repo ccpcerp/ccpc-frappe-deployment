@@ -1,8 +1,8 @@
 """Read-only kernel storage identity checks; review only, not enrollment.
 
 Caller must supply authenticated LV/VG UUIDs and the complete enrolled list
-of host-root daemon processes. No namespace switching, device writes or LVM
-commands. Kernel DM identity alone does not establish PV topology or health.
+of host-root daemon processes. No namespace switching or device writes. Linear mapping proof uses scoped
+read-only LVM/kernel reports; it does not establish physical disk health.
 """
 import os
 import re
@@ -96,3 +96,74 @@ def verify_host_namespaces(root, device, protected_device, identities):
     first = snapshot()
     need(snapshot() == first, "Namespace evidence changed")
     return first
+
+
+def check_linear_table(text, pv_device, offset, sectors):
+    """Exact single linear extent mapping in kernel 512-byte sectors."""
+    need(isinstance(pv_device, str) and re.fullmatch(r"[0-9]+:[0-9]+", pv_device)
+         and type(offset) is int and offset >= 0
+         and type(sectors) is int and sectors > 0, "Invalid enrolled linear mapping")
+    need(text.split() == ["0", str(sectors), "linear", pv_device, str(offset)],
+         "Unexpected kernel device-mapper table")
+
+
+def verify_linear_lv(block, pv, vg_uuid, lv_uuid, pv_uuid, offset, sectors):
+    """Read-only proof of one enrolled linear LV mapping and underlying PV.
+    Reject multi-segment, layered or alternate-PV mappings, not a generic LVM
+    implementation. Enrollment must independently authenticate the actual
+    physical disk/partition, UUIDs and exact offset/length. Not disk health proof.
+    """
+    import json
+    import subprocess
+    lvm_id(vg_uuid, pv_uuid)
+    lvm_id(vg_uuid, lv_uuid)
+    need(type(offset) is int and offset >= 0 and type(sectors) is int and sectors > 0,
+         "Invalid enrolled mapping dimensions")
+    pv = Path(pv)
+    need(pv.is_absolute() and pv.resolve(strict=True) == pv
+         and re.fullmatch(r"/dev/[A-Za-z0-9_/-]+", str(pv)), "Expected canonical PV path")
+    def command(*args):
+        result = subprocess.run(args, capture_output=True, text=True, timeout=20,
+                                env={"LC_ALL":"C", "PATH":"/usr/sbin:/usr/bin:/sbin:/bin"})
+        need(result.returncode == 0, "Read-only LVM evidence unavailable")
+        return result.stdout
+    def snapshot():
+        device = verify_lvm_device(block, vg_uuid, lv_uuid)
+        s = pv.stat()
+        need(stat.S_ISBLK(s.st_mode), "Not an enrolled PV block device")
+        pd = "%d:%d" % (os.major(s.st_rdev), os.minor(s.st_rdev))
+        need(pd != device, "LV cannot be its own PV")
+        lv_sys = Path("/sys/dev/block") / device
+        pv_sys = Path("/sys/dev/block") / pd
+        need((pv_sys / "dev").read_text().strip() == pd
+             and (pv_sys / "ro").read_text().strip() == "0"
+             and (lv_sys / "dm/suspended").read_text().strip() == "0",
+             "Block identity, write mode or suspension mismatch")
+        need(not (pv_sys / "dm").exists() and not list((pv_sys / "slaves").iterdir()),
+             "Layered PV not supported")
+        slaves = list((lv_sys / "slaves").iterdir())
+        need(len(slaves) == 1 and (slaves[0] / "dev").read_text().strip() == pd,
+             "Unexpected kernel PV dependency")
+        need(int((lv_sys / "size").read_text()) == sectors
+             and offset + sectors <= int((pv_sys / "size").read_text()),
+             "Kernel mapping length or PV bounds mismatch")
+        major, minor = device.split(":")
+        table = command("/usr/sbin/dmsetup", "table", "-j", major, "-m", minor)
+        check_linear_table(table, pd, offset, sectors)
+        # Scope metadata reads to the exact canonical PV, never scan other disks.
+        config = ('devices { use_devicesfile=0 filter=["a|^'+str(pv)+'$|","r|.*|"] '
+                  'global_filter=["a|^'+str(pv)+'$|","r|.*|"] }')
+        raw = command("/usr/sbin/pvs", "--readonly", "--devices", str(pv),
+                      "--config", config, "--reportformat", "json",
+                      "-o", "pv_name,pv_uuid,vg_uuid,pv_attr", str(pv))
+        rows = json.loads(raw)["report"]
+        need(len(rows) == 1 and len(rows[0]["pv"]) == 1, "Ambiguous PV report")
+        row = rows[0]["pv"][0]
+        need(row["pv_uuid"] == pv_uuid and row["vg_uuid"] == vg_uuid
+             and Path(row["pv_name"]).resolve(strict=True) == pv
+             and row["pv_attr"] == "a--", "Unexpected enrolled PV metadata")
+        return (device, pd, lv_sys.resolve(strict=True), pv_sys.resolve(strict=True),
+                table, row)
+    first = snapshot()
+    need(snapshot() == first, "Linear LV evidence changed")
+    return first[0]
