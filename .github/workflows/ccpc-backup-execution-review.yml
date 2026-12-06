@@ -1,5 +1,5 @@
 name: CCPC backup execution review
-# Bounded synthetic regression including boot history reconciliation; no live access.
+# Bounded synthetic regression including boot history reconciliation with Redis service-name markers; no live access.
 on:
   push:
     branches:

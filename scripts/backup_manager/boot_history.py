@@ -62,7 +62,7 @@ def read_markers(path, kind):
                           else stat.S_ISREG(side.st_mode) and side.st_nlink==1),
                      "Unsafe daily sidecar")
                 continue
-            m=re.fullmatch(r"([0-9]{3})-([A-Z0-9_]+)",name)
+            m=re.fullmatch(r"([0-9]{3})-([A-Z0-9_-]+)",name)
             need(m is not None and int(m[1])==len(phases)+1,"Invalid marker sequence")
             with os.fdopen(os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,
                                    dir_fd=fd),"rb") as f:
