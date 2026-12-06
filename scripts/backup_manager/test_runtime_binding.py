@@ -353,4 +353,4 @@ class BindingTests(unittest.TestCase):
             self.assertFalse(self.a.ingress)
             self.assertFalse(gate.allowed())
             self.assertFalse((root/"daily/daily-2026-12-06/publication-eligible.json").exists())
-            self.assertEqual(https.call_count,3)
+            self.assertEqual(https.call_count,4)

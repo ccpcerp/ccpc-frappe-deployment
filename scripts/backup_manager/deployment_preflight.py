@@ -5,7 +5,8 @@ The reviewed configuration digest must come from independent custody, not
 from the candidate configuration itself. No live CLI or deployment authority.
 This is post-storage/setup evidence: absence of an enrolled mount or units
 is a HOLD, not permission to create them. Legacy NAS receipt is not live NAS
-readback; release, writer, Caddy live-route and rollback proof remain separate.
+readback; release, writer and rollback proof remain separate. Schema 2
+adds enrolled Caddy listener and route observations, not complete fencing.
 """
 import os
 from pathlib import Path
@@ -117,16 +118,18 @@ def preflight(config,pinned):
             return states
         ingress()
         caddy=None
-        if config["schema"]==2:
-            caddy=observe_caddy(config,s,https=running)
         if running:
             need(boot in first[0],"Running target has no completed boot receipt")
             need(b.check_boot_epoch(b.root/"boots"/("boot-"+boot),record["ids"],boot,
                                     require_all=True)==digest(first[0][boot]),"Runtime epoch changed")
             s.check_frontend_health(record["ids"])
+            if config["schema"]==2:
+                caddy=observe_caddy(config,s,https=True)
             s.check_public_https()
         else:
             need(boot not in first[0],"Consumed current boot; no replay")
+            if config["schema"]==2:
+                caddy=observe_caddy(config,s,https=False)
         need(s.check_boot_storage()==storage and s.daemon_epoch()==daemons,
              "Storage or daemon identity changed")
         s.check_public_config()
