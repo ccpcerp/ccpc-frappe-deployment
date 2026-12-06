@@ -9,7 +9,11 @@ from boot_topology import evidence,verify
 from hold_resume import DATA,APPS,DOCKER
 
 def call(*args):
-    return subprocess.run(DOCKER+args,check=True,capture_output=True,timeout=30).stdout.decode().strip()
+    result=subprocess.run(DOCKER+args,capture_output=True,timeout=30)
+    if result.returncode:
+        print("FIXTURE DOCKER ERROR:",args[0],result.stderr.decode(errors="replace")[:1200],flush=True)
+        result.check_returncode()
+    return result.stdout.decode().strip()
 
 def one(*args):
     return json.loads(call(*args))[0]
@@ -37,7 +41,20 @@ def main():
                  "/home/frappe/frappe-bench/logs":names["logs"]}
     spec["db"]={"/var/lib/mysql":names["db-data"]}
     try:
-        network=call("network","create","--driver","bridge","--internal","--label",tag,prefix)
+        occupied=[]
+        for netid in call("network","ls","-q","--no-trunc").splitlines():
+            for entry in one("network","inspect",netid)["IPAM"]["Config"] or []:
+                if entry.get("Subnet") and ":" not in entry["Subnet"]:
+                    occupied.append(ipaddress.ip_network(entry["Subnet"]))
+        routes=json.loads(subprocess.run(("ip","-j","-4","route","show","table","all"),
+                            check=True,capture_output=True,timeout=10).stdout)
+        for route in routes:
+            if route.get("dst") and route["dst"]!="default":
+                occupied.append(ipaddress.ip_network(route["dst"],strict=False))
+        candidates=(ipaddress.ip_network("10.253."+str(i)+".0/24") for i in range(1,255))
+        subnet=next(n for n in candidates if not any(n.overlaps(o) for o in occupied))
+        network=call("network","create","--driver","bridge","--internal","--subnet",str(subnet),
+                     "--label",tag,prefix)
         net=one("network","inspect",network)
         assert net["Id"]==network and net["Labels"]["ccpc.fixture"]==prefix
         ipv4=next(ipaddress.ip_network(x["Subnet"]) for x in net["IPAM"]["Config"]
