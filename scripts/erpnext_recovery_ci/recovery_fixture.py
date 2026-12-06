@@ -11,6 +11,7 @@ from frappe.utils.password import set_encrypted_password,get_decrypted_password
 SOURCE="ci-ccpc-recovery-source.localhost"
 TARGET="ci-ccpc-recovery-target.localhost"
 ITEM="CI-CCPC-RECOVERY-001"
+GROUP="CI Recovery Items"
 SECRET="synthetic-recovery-proof-not-a-credential"
 FILES={False:("ccpc-recovery-public.txt",b"synthetic public recovery\n"),
        True:("ccpc-recovery-private.txt",b"synthetic private recovery\n")}
@@ -40,8 +41,20 @@ def seed():
     guard(SOURCE)
     assert not frappe.db.exists("Item",ITEM)
     assert not frappe.get_system_settings("encrypt_backup"),"Expected unencrypted synthetic native fixture"
+    # Fresh app installation does not run the ERPNext setup wizard.
+    root="All Item Groups"
+    assert not frappe.db.exists("Item Group",GROUP)
+    if not frappe.db.exists("Item Group",root):
+        assert not frappe.db.count("Item Group")
+        frappe.get_doc(dict(doctype="Item Group",item_group_name=root,is_group=1)).insert()
+    assert frappe.db.get_value("Item Group",root,"is_group")==1
+    frappe.get_doc(dict(doctype="Item Group",item_group_name=GROUP,
+                        parent_item_group=root,is_group=0)).insert()
+    if not frappe.db.exists("UOM","Nos"):
+        frappe.get_doc(dict(doctype="UOM",uom_name="Nos",enabled=1,must_be_whole_number=1)).insert()
+    assert frappe.db.get_value("UOM","Nos","enabled")==1
     doc=frappe.get_doc(dict(doctype="Item",item_code=ITEM,item_name=ITEM,
-                            item_group="All Item Groups",stock_uom="Nos",is_stock_item=1))
+                            item_group=GROUP,stock_uom="Nos",is_stock_item=1))
     doc.insert()
     for private,(name,contents) in FILES.items():
         f=save_file(name,contents,"Item",doc.name,is_private=int(private))
@@ -54,6 +67,10 @@ def check(site):
     p=guard(site)
     item=frappe.get_doc("Item",ITEM)
     assert item.item_name==ITEM and item.stock_uom=="Nos" and int(item.is_stock_item)==1
+    assert item.item_group==GROUP
+    group=frappe.get_doc("Item Group",GROUP)
+    assert group.parent_item_group=="All Item Groups" and not group.is_group
+    assert frappe.db.get_value("UOM","Nos","enabled")==1
     linked=frappe.get_all("File",filters={"attached_to_doctype":"Item","attached_to_name":ITEM},
                          fields=["file_name","file_url","is_private"])
     assert len(linked)==2
