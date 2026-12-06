@@ -51,3 +51,16 @@ jobs:
       - name: Actual six-container permanent identity and runtime epoch proof
         working-directory: scripts/backup_manager
         run: python3 -B test_boot_identity_actual.py
+
+      - name: Build and verify exact-source review bundle (not deployable)
+        run: python3 -B scripts/backup_manager/review_package.py "$GITHUB_WORKSPACE" "$GITHUB_SHA" "$RUNNER_TEMP/ccpc-review-package"
+
+      - name: Publish verified source-only review artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ccpc-review-source-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/ccpc-review-package/ccpc-review-source.zip
+            ${{ runner.temp }}/ccpc-review-package/SHA256SUMS
+          retention-days: 3
+          if-no-files-found: error
