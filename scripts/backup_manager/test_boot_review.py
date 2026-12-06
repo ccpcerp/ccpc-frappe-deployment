@@ -81,3 +81,29 @@ class BootTests(unittest.TestCase):
                 self.assertTrue(any((p/("boot-"+boot)).glob("*-FAILURE_INGRESS_HELD")))
                 with self.assertRaises(RuntimeError):
                     execute(IDS,boot,lock,p,a)
+
+
+    def test_guard_failure_prevents_admission_and_replay(self):
+        for fail_at in (1, 2, 3, 2*len(ORDER)+2, 2*len(ORDER)+3):
+            with self.subTest(fail_at=fail_at), tempfile.TemporaryDirectory() as d:
+                p=Path(d)
+                lock=p/"lock"
+                lock.touch(mode=0o600)
+                a=Adapter()
+                calls=[]
+                def guard():
+                    calls.append(len(calls)+1)
+                    if len(calls)==fail_at:
+                        raise RuntimeError("storage changed")
+                boot="00000000-0000-0000-0000-000000000001"
+                with self.assertRaises(RuntimeError):
+                    execute(IDS,boot,lock,p,a,storage_guard=guard)
+                self.assertFalse(a.public)
+                self.assertEqual(len(calls),fail_at)
+                if fail_at==1:
+                    self.assertFalse(a.started)
+                    self.assertFalse((p/("boot-"+boot)).exists())
+                else:
+                    self.assertTrue(any((p/("boot-"+boot)).glob("*-FAILURE_INGRESS_HELD")))
+                    with self.assertRaises(RuntimeError):
+                        execute(IDS,boot,lock,p,a,storage_guard=guard)

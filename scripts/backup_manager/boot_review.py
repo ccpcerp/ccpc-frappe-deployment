@@ -30,13 +30,15 @@ def plan(ids, running, *, storage_verified, journals_clear, barriers_clear,
     need(not any(running.values()), "Partial or existing startup: inspect, no replay")
     return tuple((n, DOCKER + ("start", ids[n])) for n in ORDER)
 
-def execute(ids, boot_id, lock_path, root, adapter, *, binding=None):
+def execute(ids, boot_id, lock_path, root, adapter, *, binding=None, storage_guard=None):
     """Synthetic/review contract: adapter must independently authenticate
     target and boot ID, mount LV/fs UUID and namespaces, exact proxy hold,
     all journals and barrier releases, policy and absence of other writers.
     assert_state rechecks exact running prefix, held routes and storage.
     ready checks actual dependency health, not merely a running container.
-    No commands issued directly here; callbacks are not live proof.
+    Optional review storage_guard rechecks independently pinned storage under
+    lock; existing synthetic adapters remain supported. No commands issued
+    directly here; callbacks are not live proof.
     """
     validate_ids(ids)
     need(isinstance(boot_id, str) and re.fullmatch(
@@ -49,6 +51,8 @@ def execute(ids, boot_id, lock_path, root, adapter, *, binding=None):
         need(not os.path.lexists(directory), "Existing boot attempt: inspect, no replay")
         if binding is not None:
             binding.preflight_boot(ids, boot_id, lock_path, root)
+        if storage_guard is not None:
+            storage_guard()
         evidence = adapter.preflight(ids, boot_id)
         commands = plan(ids, **evidence)
         j = Journal(directory)
@@ -61,6 +65,8 @@ def execute(ids, boot_id, lock_path, root, adapter, *, binding=None):
                 adapter.assert_state(ids, started)
                 if binding is not None:
                     binding.check_start(ids, started)
+                if storage_guard is not None:
+                    storage_guard()
                 j.mark("START_" + name.upper() + "_ATTEMPTED")
                 adapter.start(name, command, ids[name])
                 started += (name,)
@@ -68,6 +74,8 @@ def execute(ids, boot_id, lock_path, root, adapter, *, binding=None):
                 adapter.ready(name, ids[name])
                 if binding is not None:
                     binding.check_start(ids, started)
+                if storage_guard is not None:
+                    storage_guard()
                 j.mark("START_" + name.upper() + "_PASS")
             adapter.assert_state(ids, started)
             adapter.assert_ready(ids)
@@ -77,11 +85,15 @@ def execute(ids, boot_id, lock_path, root, adapter, *, binding=None):
             adapter.assert_state(ids, started)
             if binding is not None:
                 binding.check_boot_epoch(directory, ids, boot_id, require_all=True)
+            if storage_guard is not None:
+                storage_guard()
             j.mark("ADMISSION_ATTEMPTED")
             adapter.open_ingress()
             adapter.assert_public(ids)
             if binding is not None:
                 binding.check_boot_epoch(directory, ids, boot_id, require_all=True)
+            if storage_guard is not None:
+                storage_guard()
             j.mark("PUBLIC_VERIFIED")
         except BaseException:
             try:

@@ -1,6 +1,6 @@
 import os
 import unittest
-from storage_identity import lvm_id, process_identity, verify_lvm_device, verify_host_namespaces, check_linear_table
+from storage_identity import lvm_id, process_identity, verify_lvm_device, verify_host_namespaces, check_linear_table, validate_storage_scope, verify_storage_scope, StorageGuard
 
 VG = "abcdef-abcd-abcd-abcd-abcd-abcd-abcdef"
 LV = "ABCDEF-ABCD-ABCD-ABCD-ABCD-ABCD-ABCDEF"
@@ -34,3 +34,38 @@ class StorageIdentityTests(unittest.TestCase):
                 check_linear_table(table, "7:9", 2048, 131072)
         with self.assertRaises(RuntimeError):
             check_linear_table("0 1 linear 7:9 0", "7:9", 0, True)
+
+
+    def test_scope_pin_and_roles(self):
+        from boot_identity import digest
+        scope = dict(schema=1, sites="/srv/sites", block="/dev/vg/lv", pv="/dev/sda1",
+                     vg_uuid=VG, lv_uuid=LV, pv_uuid=VG, offset=2048, sectors=131072,
+                     fs_uuid="00000000-0000-0000-0000-000000000001",
+                     protected_paths=["/", "/var/lib/docker"], daemon_roles=["dockerd"])
+        pin = digest(scope)
+        self.assertEqual(validate_storage_scope(scope, pin), scope)
+        with self.assertRaises(RuntimeError):
+            verify_storage_scope(scope, pin, {})
+        with self.assertRaises(RuntimeError):
+            validate_storage_scope(dict(scope, offset=2049), pin)
+        for change in (dict(protected_paths=["/var/lib/docker"]),
+                       dict(protected_paths=["/", "/srv/sites/child"]),
+                       dict(daemon_roles=["dockerd","dockerd"]), dict(sites="/"),
+                       dict(sectors=True)):
+            bad=dict(scope, **change)
+            with self.assertRaises(RuntimeError):
+                validate_storage_scope(bad, digest(bad))
+
+    def test_guard_never_rebinds(self):
+        from unittest.mock import patch
+        from boot_identity import digest
+        scope = dict(schema=1, sites="/srv/sites", block="/dev/vg/lv", pv="/dev/sda1",
+                     vg_uuid=VG, lv_uuid=LV, pv_uuid=VG, offset=2048, sectors=131072,
+                     fs_uuid="00000000-0000-0000-0000-000000000001",
+                     protected_paths=["/", "/var/lib/docker"], daemon_roles=["dockerd"])
+        guard=StorageGuard(scope,digest(scope),lambda: {})
+        with patch("storage_identity.verify_storage_scope", side_effect=[("first",),("first",),("changed",)]):
+            self.assertEqual(guard(),("first",))
+            self.assertEqual(guard(),("first",))
+            with self.assertRaises(RuntimeError):
+                guard()

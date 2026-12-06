@@ -167,3 +167,90 @@ def verify_linear_lv(block, pv, vg_uuid, lv_uuid, pv_uuid, offset, sectors):
     first = snapshot()
     need(snapshot() == first, "Linear LV evidence changed")
     return first[0]
+
+
+def validate_storage_scope(scope, pinned):
+    """Exact reviewed scope; pin comes from separate authenticated custody."""
+    from boot_identity import digest
+    from boot_evidence import BOOT_ID
+    keys = {"schema", "sites", "block", "pv", "vg_uuid", "lv_uuid",
+            "pv_uuid", "offset", "sectors", "fs_uuid", "protected_paths", "daemon_roles"}
+    need(type(scope) is dict and set(scope) == keys and type(scope["schema"]) is int
+         and scope["schema"] == 1 and isinstance(pinned, str)
+         and re.fullmatch(r"[0-9a-f]{64}", pinned) and digest(scope) == pinned,
+         "Storage scope pin mismatch")
+    def canonical(p):
+        return isinstance(p, str) and Path(p).is_absolute() and str(Path(p)) == p and ".." not in Path(p).parts
+    need(all(canonical(scope[k]) for k in ("sites", "block", "pv"))
+         and scope["sites"] != "/" and scope["block"] != scope["pv"]
+         and scope["block"].startswith("/dev/") and scope["pv"].startswith("/dev/"),
+         "Invalid storage paths")
+    protected = scope["protected_paths"]
+    need(type(protected) is list and len(protected) >= 2
+         and all(canonical(p) for p in protected) and "/" in protected
+         and len(set(protected)) == len(protected)
+         and not any(Path(p) == Path(scope["sites"]) or Path(scope["sites"]) in Path(p).parents
+                     for p in protected), "Incomplete or conflicting protected paths")
+    roles = scope["daemon_roles"]
+    need(type(roles) is list and roles and all(isinstance(r, str) and
+         re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", r) for r in roles)
+         and roles == sorted(set(roles)), "Invalid daemon role inventory")
+    lvm_id(scope["vg_uuid"], scope["lv_uuid"])
+    lvm_id(scope["vg_uuid"], scope["pv_uuid"])
+    need(type(scope["offset"]) is int and scope["offset"] >= 0
+         and type(scope["sectors"]) is int and scope["sectors"] > 0
+         and isinstance(scope["fs_uuid"], str) and re.fullmatch(BOOT_ID, scope["fs_uuid"]),
+         "Invalid enrolled mapping or filesystem")
+    return scope
+
+
+def verify_storage_scope(scope, pinned, identities):
+    """Combine real LVM, ext4, protected-path and daemon namespace evidence.
+
+    The caller supplies authenticated role-to-process receipts for a complete
+    enrolled inventory and excludes concurrent privileged changes. No
+    enrollment, physical health, writer exclusion or live admission authority.
+    """
+    from boot_evidence import verify_boot_mount, kernel_boot_id
+    from sites_storage_review import dev
+    validate_storage_scope(scope, pinned)
+    need(type(identities) is dict and set(identities) == set(scope["daemon_roles"]),
+         "Wrong daemon role inventory")
+    def snapshot():
+        validate_storage_scope(scope, pinned)
+        boot = kernel_boot_id()
+        protected = tuple(dev(p) for p in scope["protected_paths"])
+        block = verify_linear_lv(scope["block"], scope["pv"], scope["vg_uuid"],
+                                 scope["lv_uuid"], scope["pv_uuid"], scope["offset"],
+                                 scope["sectors"])
+        need(verify_boot_mount(scope["sites"], scope["block"], scope["protected_paths"],
+                               scope["fs_uuid"]) == block, "Filesystem and LV disagree")
+        views = verify_host_namespaces(scope["sites"], block,
+                                       protected[scope["protected_paths"].index("/")],
+                                       tuple(identities[r] for r in scope["daemon_roles"]))
+        need(block not in protected, "Protected path shares sites device")
+        return boot, block, protected, views
+    first = snapshot()
+    need(snapshot() == first, "Combined storage evidence changed")
+    return (pinned, first)
+
+
+class StorageGuard:
+    """Boot-scoped evidence continuity; not a daemon role authenticator.
+
+    Fresh process receipts come from an independently reviewed provider.
+    A changed identity denies further progress; never silently rebind.
+    """
+    def __init__(self, scope, pinned, inspect_identities):
+        validate_storage_scope(scope, pinned)
+        self.scope = scope
+        self.pinned = pinned
+        self.inspect_identities = inspect_identities
+        self.initial = None
+
+    def __call__(self):
+        current = verify_storage_scope(self.scope, self.pinned, self.inspect_identities())
+        if self.initial is None:
+            self.initial = current
+        need(current == self.initial, "Boot storage continuity lost")
+        return current

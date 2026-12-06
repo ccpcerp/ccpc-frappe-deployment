@@ -98,6 +98,19 @@ def main():
             run("mount","-t","ext4","-o","nosuid,nodev",str(block),str(mount)); mounted=True
             assert verify_boot_mount(mount,block,("/",root),fsid)==d
             assert dev(mount)==d
+            from storage_identity import StorageGuard, process_identity
+            from boot_identity import digest
+            scope=dict(schema=1,sites=str(mount),block=str(block),pv=loop,vg_uuid=vgid,
+                       lv_uuid=lvid,pv_uuid=pvid,offset=offset,sectors=sectors,fs_uuid=fsid,
+                       protected_paths=["/",str(root)],daemon_roles=["fixture"])
+            guard=StorageGuard(scope,digest(scope),lambda: {"fixture":process_identity(os.getpid())})
+            assert guard()==guard()
+            reject(lambda:StorageGuard(scope,"0"*64,lambda: {})())
+            run("mount","-o","remount,ro",str(mount))
+            reject(guard)
+            run("mount","-o","remount,rw",str(mount))
+            assert guard()==guard()
+            print("PASS: Actual pinned combined storage and process view; wrong scope and RO mount rejected",flush=True)
             (mount/"fixture").write_bytes(b"disposable")
             print("PASS: Actual LVM VG/LV kernel UUID, single linear loop-backed fixture, ext4 mount; wrong LV and raw PV rejected",flush=True)
         finally:
