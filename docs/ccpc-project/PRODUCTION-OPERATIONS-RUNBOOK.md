@@ -10,6 +10,11 @@
 
 
 
+
+## 2026-12-06 — Step 9C precise Docker identity correction
+
+Diagnostic run47616686943/job145978303470 reproduced the fingerprint mismatch on all six fixtures. Changed field paths: HostConfig.OomKillDisable, and already excluded dynamic NetworkSettings EndpointID, NetworkID, SandboxID/Key; Config and Mounts unchanged. Review tip d5d19c236202387aeb2d1c4ebaea948575d8d0df permits only None or False OomKillDisable and canonicalizes these to False; True or any nonboolean alternative rejected, all other launch comparisons retained. Fixture additionally verifies safe default representations, rejects explicit True, verifies stopped data service fingerprint before restarting. Corrected run47616802091 queued; no new PASS until verified. Separate actual network identity/membership, persistent enrollment and gate/backup integration still required. All earlier integration stages passed diagnostic run. No server access, commands, backup replay or production changes.
+
 ## 2026-12-06 — Step 9C identity diagnostic checkpoint
 
 Corrected run47612345646/job145964628799: 275 unit tests PASS and all actual DB/files/combined/ext4/systemd admission and interruption stages PASS; six-container test failed initial permanent fingerprint comparison between newly created and running fixture. No identity normalization guessed. Review tip 32cdf48baf8082e1bb8ce6aae15a80bb1f1e867d adds fixture-only changed field path diagnostics, no configuration values and no verifier changes; run47616686943 pending final evidence. Next classify exact changed fields from logs, preserve all immutable comparisons, test stopped/running/restarted real containers and then durable runtime binding. No live operation, terminal commands or backup replay.
