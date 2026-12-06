@@ -54,8 +54,9 @@ def read_markers(path, kind):
         need(len(names)<=80,"Oversized journal")
         phases=[]
         for name in names:
-            if kind=="daily" and name in ("intent.json","candidate-quarantine",
-                    "local-verified.json","publication-eligible.json"):
+            if (kind=="daily" and name in ("intent.json","candidate-quarantine",
+                    "local-verified.json","publication-eligible.json")
+                    or kind=="boot" and name in ("intent.json","runtime-epoch.json")):
                 side=os.stat(name,dir_fd=fd,follow_symlinks=False)
                 need(side.st_uid==os.geteuid() and not side.st_mode&0o077
                      and (stat.S_ISDIR(side.st_mode) if name=="candidate-quarantine"

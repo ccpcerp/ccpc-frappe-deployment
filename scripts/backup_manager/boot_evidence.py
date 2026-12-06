@@ -49,7 +49,7 @@ def intent(path):
         return out
     return json.loads(data,object_pairs_hook=unique)
 
-def daily_inventory(root, target, ids):
+def daily_inventory(root, target, ids, *, epochs=None):
     """Enumerate the exact enrolled root, bind every daily intent to target
     and slot, reject extras or changes. Historical target transitions require
     explicit review; no implicit acceptance of a different enrollment.
@@ -72,6 +72,9 @@ def daily_inventory(root, target, ids):
         expected={"schema":1,"target":target,"slot":slot,"ids":ids,
                   "mode":"recurring-review"}
         record=intent(p/"intent.json")
+        if epochs is not None:
+            need(record.get("epoch") in epochs,"Unbound daily runtime epoch")
+            expected.update(schema=2,epoch=record["epoch"])
         need(type(record.get("schema")) is int and record==expected,
              "Daily target or slot mismatch")
         private(p/"candidate-quarantine")

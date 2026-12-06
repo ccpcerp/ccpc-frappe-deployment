@@ -41,7 +41,7 @@ def trusted_dir(p):
     return p
 
 
-def execute(ids, target, slot_date, lock_path, runs_root, adapter, capture, publish):
+def execute(ids, target, slot_date, lock_path, runs_root, adapter, capture, publish, *, binding=None):
     """One daily attempt; no autonomous admission or scheduling.
 
     slot_date is an already reviewed Manila calendar date; this library does
@@ -78,10 +78,17 @@ def execute(ids, target, slot_date, lock_path, runs_root, adapter, capture, publ
     directory=root/("daily-"+slot_date.isoformat())
     with exclusive_lock(lock_path):
         need(not os.path.lexists(directory),"Daily attempt already exists; inspect, no replay")
+        epoch=None if binding is None else binding.preflight_daily(ids,target,lock_path,root)
         adapter.preflight(ids,target,slot_date)
+        def bound():
+            if binding is not None:
+                binding.check_daily(ids,epoch)
+        bound()
         j=Journal(directory)
-        write_private(directory/"intent.json",encode({"schema":1,"target":target,
-                    "slot":slot_date.isoformat(),"ids":ids,"mode":"recurring-review"}))
+        intent={"schema":1,"target":target,"slot":slot_date.isoformat(),"ids":ids,"mode":"recurring-review"}
+        if binding is not None:
+            intent.update(schema=2,epoch=epoch)
+        write_private(directory/"intent.json",encode(intent))
         candidate=directory/"candidate-quarantine"
         candidate.mkdir(mode=0o700)
         syncdir(directory)
@@ -96,6 +103,7 @@ def execute(ids, target, slot_date, lock_path, runs_root, adapter, capture, publ
             j.mark(label)
 
         def held():
+            bound()
             adapter.assert_held(ids,stopped)
 
         def quiet():
@@ -105,6 +113,7 @@ def execute(ids, target, slot_date, lock_path, runs_root, adapter, capture, publ
             adapter.check_files()
 
         def released():
+            bound()
             adapter.check_db_released()
             adapter.check_files_released()
 
@@ -188,8 +197,10 @@ def execute(ids, target, slot_date, lock_path, runs_root, adapter, capture, publ
             released()
             phase("CANDIDATE_READY")
             phase("REOPEN_ATTEMPTED")
+            bound()
             adapter.open_ingress()
             adapter.assert_public(ids)
+            bound()
             # Public is already verified. Journal or NAS failure below must
             # never close an otherwise healthy resumed application.
             public_resumed=True

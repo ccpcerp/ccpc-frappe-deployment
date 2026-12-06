@@ -30,7 +30,7 @@ def plan(ids, running, *, storage_verified, journals_clear, barriers_clear,
     need(not any(running.values()), "Partial or existing startup: inspect, no replay")
     return tuple((n, DOCKER + ("start", ids[n])) for n in ORDER)
 
-def execute(ids, boot_id, lock_path, root, adapter):
+def execute(ids, boot_id, lock_path, root, adapter, *, binding=None):
     """Synthetic/review contract: adapter must independently authenticate
     target and boot ID, mount LV/fs UUID and namespaces, exact proxy hold,
     all journals and barrier releases, policy and absence of other writers.
@@ -47,9 +47,13 @@ def execute(ids, boot_id, lock_path, root, adapter):
     with exclusive_lock(lock_path):
         directory = root / ("boot-" + boot_id)
         need(not os.path.lexists(directory), "Existing boot attempt: inspect, no replay")
+        if binding is not None:
+            binding.preflight_boot(ids, boot_id, lock_path, root)
         evidence = adapter.preflight(ids, boot_id)
         commands = plan(ids, **evidence)
         j = Journal(directory)
+        if binding is not None:
+            binding.begin_boot(directory, ids, boot_id)
         j.mark("PREFLIGHT_PASS")
         started = ()
         try:
@@ -63,11 +67,17 @@ def execute(ids, boot_id, lock_path, root, adapter):
                 j.mark("START_" + name.upper() + "_PASS")
             adapter.assert_state(ids, started)
             adapter.assert_ready(ids)
+            if binding is not None:
+                binding.seal_epoch(directory, ids, boot_id)
             j.mark("CANDIDATE_READY")
             adapter.assert_state(ids, started)
+            if binding is not None:
+                binding.check_boot_epoch(directory, ids, boot_id)
             j.mark("ADMISSION_ATTEMPTED")
             adapter.open_ingress()
             adapter.assert_public(ids)
+            if binding is not None:
+                binding.check_boot_epoch(directory, ids, boot_id)
             j.mark("PUBLIC_VERIFIED")
         except BaseException:
             try:

@@ -1,0 +1,177 @@
+"""Durable review-only boot and backup binding. No live entrypoint.
+
+The caller supplies a reviewed exact-target inspector and independent
+storage/route/barrier/legacy-history/health gates. All binding methods are
+called under the existing shared maintenance lock by the coordinators.
+No automatic enrollment replacement or data-epoch reauthorization.
+"""
+import os
+import re
+from pathlib import Path
+from boot_evidence import BOOT_ID, kernel_boot_id, private, intent, daily_inventory
+from boot_history import read_markers, classify, BOOT
+from boot_identity import digest, profiles, verify_permanent, data_epoch, verify_epoch
+from capture_local import encode, syncdir
+from recurring_capture import write_private
+from hold_resume import validate_ids, DATA, exclusive_lock
+
+def need(ok,msg):
+    if not ok:
+        raise RuntimeError(msg)
+
+def hex_digest(x):
+    return isinstance(x,str) and re.fullmatch("[0-9a-f]{64}",x) is not None
+
+def make_enrollment(ids,objects,running,scope_digest):
+    """Candidate record only; scope digest pins separately reviewed host,
+    storage, route and network enrollment evidence. No trust in discovery."""
+    need(hex_digest(scope_digest),"Invalid scope digest")
+    return {"schema":1,"ids":dict(ids),"profiles":profiles(ids,objects,running),
+            "scope":scope_digest}
+
+def validate_enrollment(record,pinned):
+    need(type(record) is dict and set(record)=={"schema","ids","profiles","scope"}
+         and type(record["schema"]) is int and record["schema"]==1,
+         "Invalid permanent enrollment")
+    validate_ids(record["ids"])
+    need(set(record["profiles"])==set(record["ids"])
+         and all(hex_digest(x) for x in record["profiles"].values())
+         and hex_digest(record["scope"]) and hex_digest(pinned)
+         and digest(record)==pinned,"Enrollment pin mismatch")
+    return record
+
+def enroll(root,lock,record,pinned,approval):
+    """Exclusive initial receipt, never replace; no production caller yet."""
+    need(approval=="ENROLL-REVIEWED-PERMANENT-IDENTITY","Explicit enrollment approval required")
+    validate_enrollment(record,pinned)
+    root=Path(root)
+    with exclusive_lock(lock):
+        private(root)
+        private(root/"boots")
+        private(root/"daily")
+        need(not list((root/"boots").iterdir()) and not list((root/"daily").iterdir()),
+             "Existing history requires reviewed migration")
+        write_private(root/"enrollment.json",encode(record))
+        syncdir(root)
+
+class Binding:
+    def __init__(self,root,lock,pinned,inspect):
+        self.root=Path(root)
+        self.lock=Path(lock)
+        self.pinned=pinned
+        self.inspect=inspect
+        self.active=None
+
+    def record(self):
+        private(self.root)
+        private(self.root/"boots")
+        private(self.root/"daily")
+        return validate_enrollment(intent(self.root/"enrollment.json"),self.pinned)
+
+    def boot_intent(self,record,boot):
+        return {"schema":1,"enrollment":self.pinned,"boot_id":boot,"ids":record["ids"]}
+
+    def epoch_shape(self,epoch,record,boot):
+        need(type(epoch) is dict and set(epoch)=={"schema","boot_id","permanent","data"}
+             and type(epoch["schema"]) is int and epoch["schema"]==1
+             and epoch["boot_id"]==boot and epoch["permanent"]==digest(record["profiles"])
+             and set(epoch["data"])==set(DATA),"Invalid historical epoch")
+        for n,item in epoch["data"].items():
+            need(type(item) is dict and set(item)=={"id","started_at","pid"}
+                 and item["id"]==record["ids"][n] and type(item["pid"]) is int and item["pid"]>1
+                 and isinstance(item["started_at"],str)
+                 and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z",item["started_at"])
+                 and not item["started_at"].startswith("0001-"),"Invalid data epoch receipt")
+
+    def history(self,record):
+        root=self.root/"boots"
+        identity=private(root)
+        names=sorted(os.listdir(root))
+        need(len(names)<=10000,"Boot history bound exceeded")
+        epochs={}
+        for name in names:
+            need(name.startswith("boot-") and re.fullmatch(BOOT_ID,name[5:]),"Unknown boot entry")
+            boot=name[5:]
+            p=root/name
+            ident=private(p)
+            expected=self.boot_intent(record,boot)
+            need(intent(p/"intent.json")==expected,"Boot intent mismatch")
+            phases=read_markers(p,"boot")
+            need(phases==BOOT,"Unresolved boot attempt; no replay")
+            epoch=intent(p/"runtime-epoch.json")
+            self.epoch_shape(epoch,record,boot)
+            need(private(p)==ident and read_markers(p,"boot")==phases
+                 and intent(p/"intent.json")==expected and intent(p/"runtime-epoch.json")==epoch,
+                 "Boot history changed")
+            epochs[boot]=epoch
+        need(private(root)==identity and sorted(os.listdir(root))==names,"Boot inventory changed")
+        return epochs
+
+    def snapshot(self,record):
+        objects=self.inspect(record["ids"])
+        running={n:o["State"]["Running"] for n,o in objects.items()}
+        verify_permanent(record["ids"],record["profiles"],objects,running)
+        return objects,running
+
+    def preflight_boot(self,ids,boot,lock,root):
+        need(Path(lock)==self.lock and Path(root)==self.root/"boots","Wrong boot binding namespace")
+        record=self.record()
+        need(ids==record["ids"] and boot==kernel_boot_id(),"Wrong boot target")
+        epochs=self.history(record)
+        need(boot not in epochs,"Current boot already consumed")
+        daily=daily_inventory(self.root/"daily",self.pinned,ids,
+                              epochs={digest(e) for e in epochs.values()})
+        need(all(status!="HOLD_RECONCILE" for _,status in daily),"Unresolved backup history")
+        _,running=self.snapshot(record)
+        need(not any(running.values()),"Cold start requires all services stopped")
+
+    def begin_boot(self,directory,ids,boot):
+        record=self.record()
+        need(ids==record["ids"] and boot==kernel_boot_id()
+             and directory==self.root/"boots"/("boot-"+boot),"Wrong boot intent")
+        write_private(directory/"intent.json",encode(self.boot_intent(record,boot)))
+        syncdir(directory)
+
+    def seal_epoch(self,directory,ids,boot):
+        record=self.record()
+        need(ids==record["ids"] and intent(directory/"intent.json")==self.boot_intent(record,boot),
+             "Boot intent changed")
+        objects,running=self.snapshot(record)
+        need(all(running.values()),"Services not all ready")
+        epoch=data_epoch(ids,record["profiles"],objects,running,boot)
+        write_private(directory/"runtime-epoch.json",encode(epoch))
+        syncdir(directory)
+        self.check_boot_epoch(directory,ids,boot)
+
+    def check_boot_epoch(self,directory,ids,boot):
+        record=self.record()
+        need(ids==record["ids"] and intent(directory/"intent.json")==self.boot_intent(record,boot),
+             "Boot intent changed")
+        epoch=intent(directory/"runtime-epoch.json")
+        self.epoch_shape(epoch,record,boot)
+        objects,running=self.snapshot(record)
+        verify_epoch(epoch,ids,record["profiles"],objects,running,boot)
+        return digest(epoch)
+
+    def preflight_daily(self,ids,target,lock,root):
+        need(Path(lock)==self.lock and Path(root)==self.root/"daily"
+             and target==self.pinned,"Wrong daily binding namespace")
+        record=self.record()
+        need(ids==record["ids"],"Wrong daily IDs")
+        epochs=self.history(record)
+        boot=kernel_boot_id()
+        need(boot in epochs,"No completed boot enrollment")
+        daily=daily_inventory(root,target,ids,epochs={digest(e) for e in epochs.values()})
+        need(all(status!="HOLD_RECONCILE" for _,status in daily),"Unresolved daily history")
+        directory=self.root/"boots"/("boot-"+boot)
+        current=self.check_boot_epoch(directory,ids,boot)
+        need(current==digest(epochs[boot]),"Epoch changed during inventory")
+        self.active=(boot,current)
+        return current
+
+    def check_daily(self,ids,epoch):
+        need(self.active==(kernel_boot_id(),epoch),"No bound daily authorization")
+        boot=self.active[0]
+        directory=self.root/"boots"/("boot-"+boot)
+        need(read_markers(directory,"boot")==BOOT
+             and self.check_boot_epoch(directory,ids,boot)==epoch,"Daily epoch invalidated")
