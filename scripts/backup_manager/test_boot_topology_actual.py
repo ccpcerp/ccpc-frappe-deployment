@@ -5,7 +5,8 @@ import os
 import subprocess
 import time
 import uuid
-from boot_topology import evidence,verify
+from boot_topology import evidence,verify,verify_scope_topology
+from boot_identity import digest
 from hold_resume import DATA,APPS,DOCKER
 
 def call(*args):
@@ -80,14 +81,24 @@ def main():
             volumes={name:one("volume","inspect",name) for name in made}
             return (ids,objects,running,one("network","inspect",network),volumes,prefix,spec)
         pin=evidence(*args())
+        scope=dict(schema=1,ids=ids,storage="a"*64,topology=pin,network_name=prefix,volume_mounts=spec)
+        scope_pin=digest(scope)
+        def scoped():
+            a=args()
+            return verify_scope_topology(scope,scope_pin,*a[:5])
+        scoped()
         for cid in ids.values():
             call("start",cid)
         verify(pin,*args())
+        scoped()
+        reject(lambda:verify_scope_topology(dict(scope,storage="b"*64),scope_pin,*args()[:5]))
+        print("PASS: Actual pinned runtime topology across start; wrong storage scope pin rejected",flush=True)
         print("PASS: Actual isolated bridge, static frontend endpoint and shared named volumes matched through start",flush=True)
         outsider=call("run","-d","--name",prefix+"-unexpected","--label",tag,
                       "--network",network,"--tmpfs","/var/lib/mysql","--entrypoint","/bin/sh",
                       image,"-c","exec sleep 60")
         reject(lambda:verify(pin,*args()))
+        reject(scoped)
         obj=one("inspect",outsider)
         assert obj["Id"]==outsider and obj["Config"]["Labels"]["ccpc.fixture"]==prefix
         call("rm","-f","-v",outsider)
@@ -120,6 +131,7 @@ def main():
         verify(pin,*args())
         call("start",cid)
         verify(pin,*args())
+        scoped()
         print("PASS: Exact network membership and volume identity survive actual application stop and same-ID restart",flush=True)
     finally:
         for cid in list(ids.values())+([outsider] if outsider else []):

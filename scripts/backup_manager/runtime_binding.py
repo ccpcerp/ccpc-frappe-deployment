@@ -14,6 +14,8 @@ from boot_identity import digest, profiles, verify_permanent, data_epoch, verify
 from capture_local import encode, syncdir
 from recurring_capture import write_private
 from hold_resume import validate_ids, DATA, exclusive_lock
+from boot_topology import validate_runtime_scope, verify_scope_topology
+from storage_identity import StorageGuard
 
 def need(ok,msg):
     if not ok:
@@ -54,12 +56,46 @@ def enroll(root,lock,record,pinned,approval):
         write_private(root/"enrollment.json",encode(record))
         syncdir(root)
 
+class RuntimeScope:
+    """Composition of separately reviewed storage and Docker scope.
+    Topology is checked on every binding snapshot, including maintenance.
+    StorageGuard requires RW, so is used only for cold boot, not RO capture.
+    Callers authenticate the inspector, daemon roles and legacy/route gates.
+    """
+    def __init__(self, scope, pinned, storage_guard, inspect_topology):
+        validate_runtime_scope(scope,pinned,scope["ids"])
+        need(isinstance(storage_guard,StorageGuard) and storage_guard.pinned==scope["storage"],
+             "Storage scope not bound to runtime")
+        self.scope=scope
+        self.pinned=pinned
+        self.storage_guard=storage_guard
+        self.inspect_topology=inspect_topology
+
+    def check_record(self,record):
+        validate_runtime_scope(self.scope,self.pinned,record["ids"])
+        need(record["scope"]==self.pinned and self.storage_guard.pinned==self.scope["storage"],
+             "Runtime scope not bound to permanent enrollment")
+
+    def check_topology(self,record,objects,running):
+        self.check_record(record)
+        network,volumes=self.inspect_topology(self.scope["network_name"],
+                                              self.scope["volume_mounts"])
+        verify_scope_topology(self.scope,self.pinned,record["ids"],objects,running,network,volumes)
+
+    def check_boot_storage(self):
+        validate_runtime_scope(self.scope,self.pinned,self.scope["ids"])
+        need(self.storage_guard.pinned==self.scope["storage"],"Storage pin changed")
+        return self.storage_guard()
+
+
 class Binding:
-    def __init__(self,root,lock,pinned,inspect):
+    def __init__(self,root,lock,pinned,inspect,*,runtime_scope=None):
         self.root=Path(root)
         self.lock=Path(lock)
         self.pinned=pinned
         self.inspect=inspect
+        need(runtime_scope is None or isinstance(runtime_scope,RuntimeScope),"Invalid runtime scope provider")
+        self.runtime_scope=runtime_scope
         self.active=None
         self.start_epochs={}
 
@@ -67,7 +103,10 @@ class Binding:
         private(self.root)
         private(self.root/"boots")
         private(self.root/"daily")
-        return validate_enrollment(intent(self.root/"enrollment.json"),self.pinned)
+        record=validate_enrollment(intent(self.root/"enrollment.json"),self.pinned)
+        if self.runtime_scope is not None:
+            self.runtime_scope.check_record(record)
+        return record
 
     def boot_intent(self,record,boot):
         return {"schema":1,"enrollment":self.pinned,"boot_id":boot,"ids":record["ids"]}
@@ -112,6 +151,8 @@ class Binding:
         objects=self.inspect(record["ids"])
         running={n:o["State"]["Running"] for n,o in objects.items()}
         verify_permanent(record["ids"],record["profiles"],objects,running)
+        if self.runtime_scope is not None:
+            self.runtime_scope.check_topology(record,objects,running)
         return objects,running
 
     def preflight_boot(self,ids,boot,lock,root):

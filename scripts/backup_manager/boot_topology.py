@@ -94,3 +94,28 @@ def evidence(ids,objects,running,network,volumes,network_name,volume_mounts):
 
 def verify(expected,*args):
     need(hex_id(expected) and evidence(*args)==expected,"Enrolled topology changed")
+
+
+def validate_runtime_scope(scope, pinned, ids):
+    """Review scope combines independently pinned storage and topology.
+    This is not yet a complete live route, legacy history or health scope.
+    """
+    validate_ids(ids)
+    need(type(scope) is dict and set(scope)=={"schema","ids","storage","topology",
+         "network_name","volume_mounts"} and type(scope["schema"]) is int
+         and scope["schema"]==1 and scope["ids"]==ids and hex_id(pinned)
+         and digest(scope)==pinned,"Runtime scope pin mismatch")
+    need(hex_id(scope["storage"]) and hex_id(scope["topology"])
+         and name_ok(scope["network_name"]),"Invalid runtime scope")
+    mounts=scope["volume_mounts"]
+    need(type(mounts) is dict and set(mounts)==set(ids),"Incomplete volume scope")
+    for spec in mounts.values():
+        need(type(spec) is dict and all(absolute(p) and str(Path(p))==p
+             and name_ok(n) for p,n in spec.items()),"Invalid volume scope")
+    return scope
+
+
+def verify_scope_topology(scope,pinned,ids,objects,running,network,volumes):
+    validate_runtime_scope(scope,pinned,ids)
+    verify(scope["topology"],ids,objects,running,network,volumes,
+           scope["network_name"],scope["volume_mounts"])

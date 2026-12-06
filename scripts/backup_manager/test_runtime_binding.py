@@ -7,7 +7,7 @@ from datetime import date
 from boot_evidence import kernel_boot_id,intent
 from maintenance_admission import allowed
 from boot_identity import digest
-from runtime_binding import Binding,make_enrollment,enroll
+from runtime_binding import Binding,RuntimeScope,make_enrollment,enroll
 from boot_review import execute as boot_execute,ORDER
 from recurring_capture import execute as daily_execute
 from test_boot_review import Adapter as BootAdapter
@@ -121,3 +121,46 @@ class BindingTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             enroll(self.root,self.lock,self.binding.record(),self.pin,
                    "ENROLL-REVIEWED-PERMANENT-IDENTITY")
+
+
+    def test_runtime_scope_binding(self):
+        from unittest.mock import patch
+        from storage_identity import StorageGuard
+        scope=dict(schema=1,sites="/srv/sites",block="/dev/vg/lv",pv="/dev/sda1",
+                   vg_uuid="abcdef-abcd-abcd-abcd-abcd-abcd-abcdef",
+                   lv_uuid="ABCDEF-ABCD-ABCD-ABCD-ABCD-ABCD-ABCDEF",
+                   pv_uuid="abcdef-abcd-abcd-abcd-abcd-abcd-abcdeg",
+                   offset=2048,sectors=131072,fs_uuid="00000000-0000-0000-0000-000000000001",
+                   protected_paths=["/","/var/lib/docker"],daemon_roles=["dockerd"])
+        sp=digest(scope)
+        guard=StorageGuard(scope,sp,lambda: {})
+        rs=dict(schema=1,ids=IDS,storage=sp,topology="d"*64,
+                network_name="fixture",volume_mounts={n:{} for n in IDS})
+        rp=digest(rs)
+        runtime=RuntimeScope(rs,rp,guard,lambda n,m: ({},{}))
+        with self.assertRaises(RuntimeError):
+            RuntimeScope(dict(rs,storage="e"*64),digest(dict(rs,storage="e"*64)),guard,lambda n,m: ({},{}))
+        with self.assertRaises(RuntimeError):
+            Binding(self.root,self.lock,self.pin,self.binding.inspect,runtime_scope=runtime).record()
+        # New disposable enrollment; never replace existing receipt.
+        root=self.root/"scoped"
+        root.mkdir(mode=0o700)
+        for n in ("boots","daily"):
+            (root/n).mkdir(mode=0o700)
+        record=make_enrollment(IDS,self.objects,{n:False for n in IDS},rp)
+        pin=digest(record)
+        enroll(root,self.lock,record,pin,"ENROLL-REVIEWED-PERMANENT-IDENTITY")
+        self.binding=Binding(root,self.lock,pin,self.binding.inspect,runtime_scope=runtime)
+        self.root=root
+        self.pin=pin
+        with patch("runtime_binding.verify_scope_topology") as topology, patch(
+                "storage_identity.verify_storage_scope",return_value=("fixture",)) as storage:
+            self.assertEqual(self.boot_run(),"PUBLIC_VERIFIED")
+            self.assertEqual(storage.call_count,2*len(ORDER)+3)
+            self.assertGreater(topology.call_count,len(ORDER))
+            before=storage.call_count
+            self.assertEqual(self.daily_run()["status"],"COMPLETE")
+            self.assertEqual(storage.call_count,before) # RW check cannot run during RO barrier.
+            topology.side_effect=RuntimeError("network changed")
+            with self.assertRaises(RuntimeError):
+                self.daily_run(slot=date(2026,12,7))

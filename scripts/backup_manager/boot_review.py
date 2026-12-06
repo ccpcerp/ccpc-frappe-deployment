@@ -51,6 +51,9 @@ def execute(ids, boot_id, lock_path, root, adapter, *, binding=None, storage_gua
         need(not os.path.lexists(directory), "Existing boot attempt: inspect, no replay")
         if binding is not None:
             binding.preflight_boot(ids, boot_id, lock_path, root)
+            if binding.runtime_scope is not None:
+                need(storage_guard is None, "Cannot replace enrolled storage guard")
+                storage_guard = binding.runtime_scope.check_boot_storage
         if storage_guard is not None:
             storage_guard()
         evidence = adapter.preflight(ids, boot_id)
