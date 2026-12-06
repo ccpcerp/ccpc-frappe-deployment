@@ -93,7 +93,7 @@ def exercise(ids,network,prefix,spec,topology_pin):
     responder=None
     try:
         responder,healthscope=launch_health(ids,network,prefix)
-        for mode in ("boot-crash","daily-crash","data-restart","health-failure"):
+        for mode in ("boot-crash","boot-commit","daily-crash","data-restart","health-failure"):
             with tempfile.TemporaryDirectory(prefix="ccpc-scoped-ci-") as tmp:
                 root=Path(tmp)
                 for n in ("boots","daily"):
@@ -157,13 +157,14 @@ def exercise(ids,network,prefix,spec,topology_pin):
                     assert run("systemctl","start",a,check=False).returncode!=0
                     assert closed(port)
                 try:
-                    # Only the pending-boot crash scenario needs a live
-                    # pending worker. Other scenarios start from a stable
-                    # completed boot receipt, not a concurrent journal edit.
+                    # Exercise both pending boot failure and committed
+                    # transition with a live worker. Other scenarios start
+                    # from a stable completed boot receipt.
+                    pending=mode in ("boot-crash","boot-commit")
                     child=launch(directory)
-                    for phase in (BOOT[:-1] if mode=="boot-crash" else BOOT):
+                    for phase in (BOOT[:-1] if pending else BOOT):
                         j.mark(phase)
-                    if mode!="boot-crash":
+                    if not pending:
                         stop_child(child)
                     assert guard(root,configpin,diagnose=True)
                     for name,content in files.items():
@@ -179,6 +180,44 @@ def exercise(ids,network,prefix,spec,topology_pin):
                         wait(held)
                         reject_direct()
                         print("PASS: Actual scoped socket revoked after pending boot worker SIGKILL",flush=True)
+                        continue
+                    if mode=="boot-commit":
+                        # Force a real history reader to wait on the writer
+                        # during durable PUBLIC_VERIFIED, not just a sleep.
+                        import fcntl
+                        import threading
+                        import hold_resume
+                        contended=threading.Event()
+                        result=[]
+                        real_flock=fcntl.flock
+                        real_sync=hold_resume.syncdir
+                        def flock(fd,op):
+                            try:
+                                return real_flock(fd,op)
+                            except BlockingIOError:
+                                if op==(fcntl.LOCK_SH|fcntl.LOCK_NB):
+                                    contended.set()
+                                raise
+                        def reader():
+                            try:
+                                result.append(guard(root,configpin,diagnose=True))
+                            except BaseException as exc:
+                                result.append(exc)
+                        thread=threading.Thread(target=reader,daemon=True)
+                        def sync(path):
+                            real_sync(path)
+                            thread.start()
+                            assert contended.wait(.25),"Boot history reader did not contend"
+                        with patch.object(hold_resume.fcntl,"flock",flock),patch.object(hold_resume,"syncdir",sync):
+                            j.mark("PUBLIC_VERIFIED")
+                            thread.join(8)
+                            assert not thread.is_alive()
+                        assert result==[True],str(result)
+                        stop_child(child)
+                        assert guard(root,configpin,diagnose=True)
+                        time.sleep(.5)
+                        assert probe(port)
+                        print("PASS: Actual scoped boot commit with contended history reader survives worker exit",flush=True)
                         continue
                     assert guard(root,configpin,diagnose=True)
                     if mode=="daily-crash":

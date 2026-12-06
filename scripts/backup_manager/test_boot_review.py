@@ -65,6 +65,33 @@ class BootTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 execute(*args)
             self.assertEqual(tuple(a.started),ORDER)
+    def test_postcommit_boot_revocation_is_not_success(self):
+        from unittest.mock import patch
+        from hold_resume import Journal
+        from boot_history import classify,read_markers
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            lock=root/"lock"
+            lock.touch(mode=0o600)
+            boot="00000000-0000-0000-0000-000000000001"
+            a=Adapter()
+            original=Journal.mark
+            def revoke(journal,phase):
+                original(journal,phase)
+                if phase=="PUBLIC_VERIFIED":
+                    a.fail="public"
+                    a.public=False
+            with patch.object(Journal,"mark",revoke):
+                with self.assertRaisesRegex(RuntimeError,"public failure"):
+                    execute(IDS,boot,lock,root,a)
+            phases=read_markers(root/("boot-"+boot),"boot")
+            self.assertIn("PUBLIC_VERIFIED",phases)
+            self.assertEqual(phases[-1],"FAILURE_INGRESS_HELD")
+            self.assertEqual(classify("boot",phases)["action"],"HOLD_RECONCILE")
+            self.assertFalse(a.public)
+            with self.assertRaises(RuntimeError):
+                execute(IDS,boot,lock,root,a)
+
     def test_failures_hold_and_preserve(self):
         for stage in ORDER+("public",):
             with self.subTest(stage=stage), tempfile.TemporaryDirectory() as d:

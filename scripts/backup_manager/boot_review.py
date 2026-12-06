@@ -104,6 +104,15 @@ def execute(ids, boot_id, lock_path, root, adapter, *, binding=None, storage_gua
             if storage_guard is not None:
                 storage_guard()
             j.mark("PUBLIC_VERIFIED")
+            # Commit evidence is not proof that the asynchronous supervisor
+            # has kept ingress open. Verify again; on failure retain the
+            # marker and append the existing nonterminal failure evidence.
+            adapter.assert_public(ids)
+            if binding is not None:
+                binding.check_public_https()
+                binding.check_boot_epoch(directory,ids,boot_id,require_all=True)
+            if storage_guard is not None:
+                storage_guard()
         except BaseException:
             try:
                 adapter.hold_on_failure()

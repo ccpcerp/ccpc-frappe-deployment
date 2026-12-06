@@ -13,7 +13,7 @@ from boot_history import read_markers, classify, BOOT
 from boot_identity import digest, profiles, verify_permanent, data_epoch, verify_epoch
 from capture_local import encode, syncdir
 from recurring_capture import write_private
-from hold_resume import validate_ids, DATA, exclusive_lock
+from hold_resume import validate_ids, DATA, exclusive_lock, journal_guard
 from boot_topology import validate_runtime_scope, verify_scope_topology
 from storage_identity import StorageGuard
 from runtime_inspector import DaemonInspector, validate_daemon_scope
@@ -210,6 +210,12 @@ class Binding:
                  and not item["started_at"].startswith("0001-"),"Invalid data epoch receipt")
 
     def history(self,record,*,pending_boot=None):
+        # Same parent-inode guard used by Journal.mark. Do not hold this
+        # across Docker, route, or storage commands; history is local reads.
+        with journal_guard(self.root/"boots",write=False):
+            return self._history(record,pending_boot=pending_boot)
+
+    def _history(self,record,*,pending_boot=None):
         need(pending_boot is None or (pending_boot==kernel_boot_id() and self.runtime_scope is not None
              and self.runtime_scope.scope["schema"]>=2),"Wrong or unscoped pending boot")
         root=self.root/"boots"
@@ -277,8 +283,9 @@ class Binding:
         record=self.record()
         need(ids==record["ids"] and boot==kernel_boot_id()
              and directory==self.root/"boots"/("boot-"+boot),"Wrong boot intent")
-        write_private(directory/"intent.json",encode(self.boot_intent(record,boot)))
-        syncdir(directory)
+        with journal_guard(directory.parent,write=True):
+            write_private(directory/"intent.json",encode(self.boot_intent(record,boot)))
+            syncdir(directory)
 
     def check_start(self,ids,started):
         record=self.record()
@@ -308,15 +315,20 @@ class Binding:
         epoch=data_epoch(ids,record["profiles"],objects,running,boot)
         need(all(self.start_epochs.get(n)==(item["pid"],item["started_at"])
                  for n,item in epoch["data"].items()),"Startup epoch changed before admission")
-        if self.runtime_scope is not None and self.runtime_scope.scope["schema"]>=3:
+        scoped=self.runtime_scope is not None and self.runtime_scope.scope["schema"]>=2
+        daemons=self.runtime_scope is not None and self.runtime_scope.scope["schema"]>=3
+        if daemons:
             need(self.runtime_scope.daemon_epoch()==self.start_daemons,"Startup daemon epoch changed")
-            write_private(directory/"daemon-epoch.json",encode(self.start_daemons))
-        write_private(directory/"runtime-epoch.json",encode(epoch))
-        syncdir(directory)
-        self.check_boot_epoch(directory,ids,boot,require_all=True)
-        if self.runtime_scope is not None and self.runtime_scope.scope["schema"]>=2:
-            write_private(directory/"admission-worker.json",encode(worker_receipt(digest(epoch))))
+        with journal_guard(directory.parent,write=True):
+            if daemons:
+                write_private(directory/"daemon-epoch.json",encode(self.start_daemons))
+            write_private(directory/"runtime-epoch.json",encode(epoch))
             syncdir(directory)
+        self.check_boot_epoch(directory,ids,boot,require_all=True)
+        if scoped:
+            with journal_guard(directory.parent,write=True):
+                write_private(directory/"admission-worker.json",encode(worker_receipt(digest(epoch))))
+                syncdir(directory)
 
     def check_boot_epoch(self,directory,ids,boot,*,require_all=False):
         record=self.record()

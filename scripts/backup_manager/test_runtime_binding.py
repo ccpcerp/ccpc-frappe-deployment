@@ -125,6 +125,15 @@ class BindingTests(unittest.TestCase):
             boot_execute(IDS,self.boot,self.lock,self.root/"boots",A(),binding=self.binding)
         self.assertFalse((self.root/"boots"/("boot-"+self.boot)/"runtime-epoch.json").exists())
 
+    def test_boot_history_contention_is_not_empty_or_cached_history(self):
+        from hold_resume import journal_guard
+        record=self.binding.record()
+        self.assertEqual(self.binding.history(record),{})
+        with journal_guard(self.root/"boots",write=True):
+            with self.assertRaisesRegex(RuntimeError,"Journal guard contention timeout"):
+                self.binding.history(record)
+        self.assertEqual(self.binding.history(record),{})
+
     def test_no_overwrite(self):
         with self.assertRaises(FileExistsError):
             enroll(self.root,self.lock,self.binding.record(),self.pin,
@@ -177,7 +186,7 @@ class BindingTests(unittest.TestCase):
             gate=RuntimeAdmission(self.binding,lambda ids: ids==IDS)
             self.assertFalse(gate.allowed())
             self.assertEqual(self.boot_run(gate=gate),"PUBLIC_VERIFIED")
-            self.assertEqual(storage.call_count,2*len(ORDER)+4)
+            self.assertEqual(storage.call_count,2*len(ORDER)+5)
             self.assertTrue(gate.allowed())
             self.assertFalse(RuntimeAdmission(self.binding,lambda ids: False).allowed())
             self.objects["db"]["State"]["Pid"]+=1
