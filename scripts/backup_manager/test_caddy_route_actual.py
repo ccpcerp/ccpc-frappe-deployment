@@ -9,10 +9,13 @@ import os
 from pathlib import Path
 import socket
 import ssl
+import shutil
 import subprocess
 import time
 from boot_identity import digest
-from caddy_route import verify,loaded
+from caddy_route import loaded
+from caddy_listener import observe,verify
+from boot_evidence import kernel_boot_id
 from public_route import tls_ping,PublicRoute
 from test_caddy_route import fixture
 
@@ -34,6 +37,11 @@ def exercise(root,public,stop_proxy,start_proxy):
     binary=Path(os.environ["CCPC_CADDY_BIN"])
     assert binary.is_absolute() and binary.is_file()
     root=root/"caddy";root.mkdir(mode=0o700)
+    # Root-owned exact copy only inside fresh disposable fixture.
+    local=root/"caddy-bin"
+    shutil.copyfile(binary,local)
+    local.chmod(0o755)
+    binary=local
     public=dict(public,port=free_port())
     key,pem=cert(root,"trusted",public["host"])
     _,wrong=cert(root,"wrong",public["host"])
@@ -67,11 +75,25 @@ def exercise(root,public,stop_proxy,start_proxy):
                     pass
                 assert time.monotonic()<end,"Caddy readiness timeout"
                 time.sleep(.1)
+            evidence=observe(child.pid,sorted((admin,public["port"])),str(binary),str(pem),str(key))
+            custody=dict(schema=1,boot=kernel_boot_id(),route=pin,evidence=evidence)
+            custody_pin=digest(custody)
             def check(https=True,cert_bytes=ca):
                 assert route.configuration()==ca
-                return verify(scope,pin,public,public_pin,cert_bytes,https=https)
+                return verify(custody,custody_pin,scope,pin,public,public_pin,cert_bytes,https=https)
             assert check()["https_observed"]
-            assert not check(False)["authorized"]
+            checked=check(False)
+            assert not checked["authorized"] and checked["enrolled_process_listeners_observed"]
+            # Wrong pinned socket inode and wrong key hash must be rejected.
+            for k,v in (("listeners",[[evidence["listeners"][0][0],evidence["listeners"][0][1]+1],evidence["listeners"][1]]),("key","0"*64)):
+                bad=dict(custody,evidence=dict(evidence,**{k:v}))
+                try:
+                    verify(bad,digest(bad),scope,pin,public,public_pin,ca)
+                except RuntimeError:
+                    pass
+                else:
+                    raise AssertionError("Wrong custody evidence accepted")
+            print("PASS: Actual exact Caddy process, binary, TCP listeners and TLS file pins; wrong socket and key pin denied",flush=True)
             # Unknown SNI can be rejected by Caddy before any certificate is
             # sent. Accept only a cert verification failure or the observed
             # server TLS alert; unrelated socket/timeouts must fail the test.
@@ -123,7 +145,7 @@ def exercise(root,public,stop_proxy,start_proxy):
             try:
                 check(False)
             except RuntimeError as e:
-                assert str(e)=="Loaded Caddy configuration drift",str(e)
+                assert str(e) in ("Loaded Caddy configuration drift","Caddy process, listener or TLS file changed"),str(e)
             else:
                 raise AssertionError("Drifted loaded config accepted")
             print("PASS: Actual Caddy TLS through guarded socket-proxyd, wrong CA/host denied, hold/resume and healthy-ping config drift denied",flush=True)
