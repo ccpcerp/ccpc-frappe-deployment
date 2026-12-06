@@ -316,11 +316,31 @@ class BindingTests(unittest.TestCase):
                 self.assertEqual(admitted["runtime"],"running")
                 self.assertTrue(admitted["public_https_verified"])
                 self.assertFalse(admitted["barriers_independently_verified"])
+                self.assertFalse(admitted["caddy_live_route_verified"])
+                from test_caddy_route import fixture
+                caddy=fixture(route.scope)
+                caddy["backend_host"]=hs["host"]
+                revised=dict(review_config,schema=2,caddy=caddy,caddy_listener={"fixture":True})
+                with patch("deployment_preflight.validate_caddy_listener"),patch(
+                     "deployment_preflight.verify_caddy_listener",return_value={
+                         "enrolled_process_listeners_observed":True,"loaded_route_verified":True,
+                         "tls_file_pins_observed":True,"https_observed":True,"authorized":False}) as listener:
+                    observed=preflight(revised,digest(revised))
+                    self.assertTrue(observed["caddy_live_route_verified"])
+                    self.assertFalse(observed["caddy_complete_routes_verified"])
+                    self.assertFalse(observed["deployment_authorized"])
+                    self.assertEqual(listener.call_count,2)
+                    bad=dict(revised,caddy=dict(caddy,backend_host="wrong.local"))
+                    with self.assertRaisesRegex(RuntimeError,"backend Host"):
+                        preflight(bad,digest(bad))
+                    listener.side_effect=RuntimeError("listener changed")
+                    with self.assertRaisesRegex(RuntimeError,"listener changed"):
+                        preflight(revised,digest(revised))
                 self.objects["db"]["State"]["Pid"]+=1
                 with self.assertRaises(RuntimeError):
                     preflight(review_config,config_pin)
                 self.objects["db"]["State"]["Pid"]-=1
-            self.assertEqual(https.call_count,2)
+            self.assertEqual(https.call_count,3)
             config.side_effect=RuntimeError("config drift")
             self.assertFalse(gate.allowed())
             with self.assertRaises(RuntimeError):

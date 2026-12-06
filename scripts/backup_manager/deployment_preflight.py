@@ -17,6 +17,7 @@ from runtime_inspector import DaemonInspector,inspect_containers,inspect_topolog
 from storage_identity import StorageGuard
 from frontend_health import FrontendHealth
 from public_route import PublicRoute,unit_properties
+from caddy_listener import validate as validate_caddy_listener,verify as verify_caddy_listener
 
 def need(ok,msg):
     if not ok:
@@ -29,10 +30,13 @@ def canonical(path):
     return Path(path)
 
 def build_binding(config,pinned):
-    need(type(config) is dict and set(config)=={"schema","root","lock","enrollment",
-         "runtime","storage","daemons","legacy","health","public"}
-         and type(config["schema"]) is int and config["schema"]==1
-         and hex_digest(pinned) and digest(config)==pinned,"Review configuration pin mismatch")
+    need(type(config) is dict and type(config.get("schema")) is int and
+         config["schema"] in (1,2) and hex_digest(pinned) and digest(config)==pinned,
+         "Review configuration pin mismatch")
+    fields={"schema","root","lock","enrollment","runtime","storage","daemons","legacy","health","public"}
+    if config["schema"]==2:
+        fields.update(("caddy","caddy_listener"))
+    need(set(config)==fields,"Incomplete review configuration")
     root,lock=canonical(config["root"]),canonical(config["lock"])
     need(root!=lock and hex_digest(config["enrollment"]),"Invalid review namespace")
     rs=config["runtime"]
@@ -44,7 +48,30 @@ def build_binding(config,pinned):
     public=PublicRoute(config["public"],rs["public_route"])
     scope=RuntimeScope(rs,digest(rs),storage,inspect_topology,
                        legacy_scope=config["legacy"],frontend_health=health,public_route=public)
+    if config["schema"]==2:
+        check_caddy_binding(config)
     return Binding(root,lock,config["enrollment"],inspect_containers,runtime_scope=scope)
+
+def check_caddy_binding(config):
+    c=config["caddy"]
+    listener=config["caddy_listener"]
+    validate_caddy_listener(listener,digest(listener),c,digest(c),
+                            config["public"],config["runtime"]["public_route"])
+    need(c["backend_host"]==config["health"]["host"],
+         "Caddy backend Host differs from enrolled frontend")
+
+def observe_caddy(config,scope,*,https):
+    """Only schema 2; no caller-supplied success flags."""
+    check_caddy_binding(config)
+    c,listener=config["caddy"],config["caddy_listener"]
+    ca=scope.public_route.configuration()
+    result=verify_caddy_listener(listener,digest(listener),c,digest(c),
+        config["public"],config["runtime"]["public_route"],ca,https=https)
+    need(result["enrolled_process_listeners_observed"] is True and
+         result["loaded_route_verified"] is True and result["tls_file_pins_observed"] is True
+         and result["https_observed"] is https and result["authorized"] is False,
+         "Caddy review evidence unavailable")
+    return result
 
 def preflight(config,pinned):
     """Collect exact enrolled evidence under existing nonblocking lock.
@@ -89,6 +116,9 @@ def preflight(config,pinned):
                      "Cold review requires held ingress")
             return states
         ingress()
+        caddy=None
+        if config["schema"]==2:
+            caddy=observe_caddy(config,s,https=running)
         if running:
             need(boot in first[0],"Running target has no completed boot receipt")
             need(b.check_boot_epoch(b.root/"boots"/("boot-"+boot),record["ids"],boot,
@@ -101,6 +131,8 @@ def preflight(config,pinned):
              "Storage or daemon identity changed")
         s.check_public_config()
         ingress()
+        if caddy is not None:
+            need(observe_caddy(config,s,https=running)==caddy,"Caddy review changed")
         need(kernel_boot_id()==boot and b.record()==record and state()==current
              and inventory()==first and private(b.root)==root_id
              and digest(config)==pinned,"Review evidence changed")
@@ -111,5 +143,7 @@ def preflight(config,pinned):
                 "daily_alert":any(x=="CLEAR_HISTORY_ALERT" for _,x in first[1]),
                 "private_http_verified":running,"public_https_verified":running,
                 "barriers_independently_verified":False,"writers_independently_verified":False,
-                "caddy_live_route_verified":False,"rollback_verified":False,
+                "caddy_live_route_verified":caddy is not None,
+                "caddy_enrolled_listeners_observed":caddy is not None,
+                "caddy_complete_routes_verified":False,"rollback_verified":False,
                 "deployment_authorized":False,"replay_authorized":False}
