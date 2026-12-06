@@ -152,6 +152,15 @@ def exercise(ids,network,prefix,spec,topology_pin):
                 def held():
                     return closed(port) and all(run("systemctl","is-active",u,check=False).returncode!=0
                                                 for u in (s,a))
+                def acknowledged_hold():
+                    # The actual supervisor must acknowledge completed
+                    # stop jobs, not just issue a stop request.
+                    wait(held)
+                    def ack():
+                        logs=run("journalctl","-u",g,"--no-pager","-o","cat")
+                        return b"INGRESS STOP: exact units inactive; no pending jobs observed" in logs.stdout
+                    wait(ack)
+                    assert held()
                 def reject_direct():
                     assert run("systemctl","start",s,check=False).returncode!=0
                     assert run("systemctl","start",a,check=False).returncode!=0
@@ -177,7 +186,7 @@ def exercise(ids,network,prefix,spec,topology_pin):
                     wait(lambda:probe(port))
                     if mode=="boot-crash":
                         stop_child(child)
-                        wait(held)
+                        acknowledged_hold()
                         reject_direct()
                         print("PASS: Actual scoped socket revoked after pending boot worker SIGKILL",flush=True)
                         continue
@@ -229,7 +238,7 @@ def exercise(ids,network,prefix,spec,topology_pin):
                         child=launch(p)
                         d.mark("PREFLIGHT_PASS")
                         d.mark("HOLD_ATTEMPTED")
-                        wait(held)
+                        acknowledged_hold()
                         reject_direct()
                         for phase in DAILY_BAD[2:-1]:
                             d.mark(phase)
@@ -241,20 +250,20 @@ def exercise(ids,network,prefix,spec,topology_pin):
                         run("systemctl","start",s)
                         wait(lambda:probe(port))
                         stop_child(child)
-                        wait(held)
+                        acknowledged_hold()
                         reject_direct()
                         print("PASS: Actual scoped maintenance hold and pending reopen worker SIGKILL revoke socket",flush=True)
                     elif mode=="data-restart":
                         assert probe(port)
                         assert one("inspect",ids["db"])["Config"]["Labels"]["ccpc.fixture"]==prefix
                         call("restart","--time","1",ids["db"])
-                        wait(held)
+                        acknowledged_hold()
                         reject_direct()
                         print("PASS: Actual data container restart invalidates scoped public ingress and denies replay",flush=True)
                     else:
                         assert probe(port)
                         stop_health(responder)
-                        wait(held)
+                        acknowledged_hold()
                         reject_direct()
                         print("PASS: Actual enrolled frontend health loss revokes ingress and denies direct activation",flush=True)
                 except Exception:

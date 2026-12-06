@@ -29,6 +29,56 @@ def bounded_check(command,timeout):
     except (OSError,subprocess.TimeoutExpired):
         return False
 
+def _validate_pair(socket_unit,service_unit):
+    if (not isinstance(socket_unit,str) or not re.fullmatch(r"ccpc-[a-z0-9-]+\.socket",socket_unit)
+            or service_unit!=socket_unit.removesuffix(".socket")+".service"):
+        raise ValueError("Wrong reviewed socket/service pair")
+
+
+def stop_and_observe(socket_unit,service_unit,*,timeout):
+    """One bounded stop, then independently inspect the exact two units.
+
+    A successful stop job alone does not prove inactive units. Reject
+    missing/mismatched properties, active units or pending jobs. This is
+    a point-in-time acknowledgement, not continuous exclusion, proof of
+    closed alternate routes, or permission to reopen. No retry or start.
+    """
+    import subprocess
+    import time
+    _validate_pair(socket_unit,service_unit)
+    if not (0<timeout<=15):
+        raise ValueError("Invalid stop deadline")
+    deadline=time.monotonic()+timeout
+    def run(args):
+        remaining=deadline-time.monotonic()
+        if remaining<=0:
+            raise RuntimeError("Ingress stop observation deadline")
+        try:
+            p=subprocess.run(args,timeout=remaining,capture_output=True)
+        except (OSError,subprocess.TimeoutExpired) as exc:
+            raise RuntimeError("Ingress stop observation unavailable") from exc
+        if time.monotonic()>=deadline or p.returncode:
+            raise RuntimeError("Ingress stop or observation failed")
+        return p.stdout
+    # Without --no-block, systemctl waits for both stop jobs. Do not
+    # resubmit a failed or ambiguous stop, reset unit state, or reopen.
+    run(("/usr/bin/systemctl","stop",socket_unit,service_unit))
+    keys=("Id","LoadState","ActiveState","SubState","Job")
+    for unit in (socket_unit,service_unit):
+        raw=run(("/usr/bin/systemctl","show","--all","--no-pager",unit,
+                 *("--property="+key for key in keys)))
+        props={}
+        for line in raw.decode().splitlines():
+            key,sep,value=line.partition("=")
+            if not sep or key not in keys or key in props:
+                raise RuntimeError("Invalid ingress unit observation")
+            props[key]=value
+        if props!={"Id":unit,"LoadState":"loaded","ActiveState":"inactive",
+                   "SubState":"dead","Job":""}:
+            raise RuntimeError("Ingress stop not independently observed")
+    return True
+
+
 def supervise(command,socket_unit,service_unit,*,check_timeout,stop_timeout,interval):
     """Long-lived review supervisor, called only with independently reviewed
     exact unit names/checker. Systemd BindsTo and WatchdogSec are required;
@@ -36,11 +86,8 @@ def supervise(command,socket_unit,service_unit,*,check_timeout,stop_timeout,inte
     """
     import os
     import socket
-    import subprocess
     import time
-    if (not isinstance(socket_unit,str) or not re.fullmatch(r"ccpc-[a-z0-9-]+\.socket",socket_unit)
-            or service_unit!=socket_unit.removesuffix(".socket")+".service"):
-        raise ValueError("Wrong reviewed socket/service pair")
+    _validate_pair(socket_unit,service_unit)
     if not (0<check_timeout<=120 and 0<stop_timeout<=15 and 0<interval<=10):
         raise ValueError("Invalid supervisor timing")
     if not bounded_check(command,check_timeout):
@@ -52,11 +99,15 @@ def supervise(command,socket_unit,service_unit,*,check_timeout,stop_timeout,inte
         sock.settimeout(stop_timeout)
         sock.connect(addr)
         sock.sendall(b"READY=1")
+        acknowledged=False
         while True:
             if not bounded_check(command,check_timeout):
-                p=subprocess.run(("/usr/bin/systemctl","stop","--no-block",socket_unit,service_unit),
-                                 timeout=stop_timeout,capture_output=True)
-                if p.returncode:
-                    raise RuntimeError("Ingress stop request failed")
+                if stop_and_observe(socket_unit,service_unit,timeout=stop_timeout) is not True:
+                    raise RuntimeError("Ingress stop not acknowledged")
+                if not acknowledged:
+                    print("INGRESS STOP: exact units inactive; no pending jobs observed",flush=True)
+                acknowledged=True
+            else:
+                acknowledged=False
             sock.sendall(b"WATCHDOG=1")
             time.sleep(interval)
