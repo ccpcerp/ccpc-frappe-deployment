@@ -56,7 +56,14 @@ def fixture_db():
         assert o["Id"]==cid and o["Name"]=="/"+name
         assert o["Config"]["Labels"]["ccpc.fixture"]==name
         assert o["HostConfig"]["NetworkMode"]=="none" and not o["HostConfig"].get("PortBindings")
-        assert o["Mounts"] and all(m["Type"]=="tmpfs" for m in o["Mounts"])
+        # Docker may omit tmpfs from Mounts before startup (and from
+        # the volume inventory generally). Authenticate the requested
+        # configuration here, then prove the kernel mount after startup.
+        hc=o["HostConfig"]
+        assert set(hc.get("Tmpfs") or {})=={"/var/lib/mysql"}
+        assert not hc.get("Binds") and not hc.get("Mounts")
+        assert all(m["Type"]=="tmpfs" and m["Destination"]=="/var/lib/mysql"
+                   for m in o["Mounts"])
         return o
     try:
         inspect()
@@ -66,6 +73,17 @@ def fixture_db():
         def sql(statement,check=True):
             return call(*client,"-e",statement,check=check,timeout=15)
         await_fixture(call,base,cid,sql)
+        inspect()
+        mountinfo=call(*base,"exec",cid,"cat","/proc/1/mountinfo").stdout.decode()
+        rows=[line.split() for line in mountinfo.splitlines()]
+        exact=[row for row in rows if row[4]=="/var/lib/mysql"]
+        assert len(exact)==1
+        row=exact[0]
+        sep=row.index("-")
+        assert row[3]=="/" and row[sep+1]=="tmpfs"
+        assert "rw" in row[5].split(",") and "rw" in row[sep+3].split(",")
+        assert not any(r[4].startswith("/var/lib/mysql/") for r in rows)
+        print("PASS: Exact disposable DB configuration and actual writable tmpfs mount",flush=True)
         sql("CREATE DATABASE ccpc_fixture; CREATE TABLE ccpc_fixture.proof (id INT PRIMARY KEY); INSERT INTO ccpc_fixture.proof VALUES(1)")
         with GlobalReadLock(client) as lock:
             o=inspect()
