@@ -79,6 +79,28 @@ jobs:
         working-directory: scripts/backup_manager
         run: sudo -n env GITHUB_ACTIONS=true /usr/bin/python3 -B test_maintenance_admission_actual.py
 
+      - name: Install disposable SMB fixture dependencies (no service autostart)
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          if sudo test -e /usr/sbin/policy-rc.d; then
+            sudo test -x /usr/sbin/policy-rc.d
+            set +e
+            sudo /usr/sbin/policy-rc.d smbd start
+            status=$?
+            set -e
+            test "$status" = 101
+          else
+            printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null
+            sudo chmod 755 /usr/sbin/policy-rc.d
+            trap 'sudo rm -f /usr/sbin/policy-rc.d' EXIT
+          fi
+          sudo apt-get install -y --no-install-recommends samba cifs-utils
+          sudo modprobe cifs
+
+      - name: Actual isolated encrypted SMB publication and RO readback
+        working-directory: scripts/backup_manager
+        run: sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" unshare --mount --propagation private --net /usr/bin/python3 -B test_nas_publication_actual.py
+
       - name: Build and verify exact-source review bundle (not deployable)
         run: python3 -B scripts/backup_manager/review_package.py "$GITHUB_WORKSPACE" "$GITHUB_SHA" "$RUNNER_TEMP/ccpc-review-package"
 

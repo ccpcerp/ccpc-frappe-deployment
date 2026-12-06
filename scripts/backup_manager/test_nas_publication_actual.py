@@ -1,0 +1,164 @@
+"""Hosted isolated actual encrypted SMB publication and RO readback.
+
+Only loopback inside a disposable private network and mount namespace.
+No production share, credentials, host service or adapter substitution in
+production. Linux CIFS/Samba semantics are tested, not NAS hardware.
+"""
+from contextlib import contextmanager
+import errno
+import os
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import time
+from unittest.mock import patch
+from backup_set import verify
+from capture_local import produce
+import nas_mount
+from publish_nas import publish
+
+def run(*args,stdin=None,timeout=30):
+    p=subprocess.run(args,input=stdin,capture_output=True,timeout=timeout)
+    if p.returncode:
+        # Only synthetic fixture output; no credentials passed as argv.
+        print("Fixture command failed:",args[0],p.stderr.decode(errors="replace")[-1000:],flush=True)
+        p.check_returncode()
+    return p.stdout
+
+def reject(fn,error,match=None):
+    try:
+        fn()
+    except error as e:
+        if match is not None:
+            assert match in str(e),str(e)
+        return
+    raise AssertionError("Unsafe fixture operation accepted")
+
+def main():
+    assert os.geteuid()==0 and os.environ.get("GITHUB_ACTIONS")=="true"
+    assert os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
+    for ns in ("mnt","net"):
+        assert Path("/proc/self/ns/"+ns).readlink()!=Path("/proc/1/ns/"+ns).readlink()
+    assert all(not any(x.startswith(("shared:","master:","propagate_from:"))
+                       for x in r["propagation"]) for r in nas_mount.records())
+    run("/usr/sbin/ip","link","set","lo","up")
+    assert set(socket.if_nameindex())=={(1,"lo")}
+    assert not run("/usr/sbin/ip","-4","route","show","default").strip()
+    with tempfile.TemporaryDirectory(prefix="ccpc-smb-ci-") as tmp:
+        root=Path(tmp)
+        share=root/"share";share.mkdir(mode=0o700)
+        (share/"daily").mkdir(mode=0o700)
+        for n in ("private","state","cache","lock","pid","mounts","sets"):
+            (root/n).mkdir(mode=0o700)
+        config=root/"smb.conf"
+        config.write_text(f"""[global]
+server role = standalone server
+workgroup = WORKGROUP
+security = user
+map to guest = Never
+server min protocol = SMB3_11
+server max protocol = SMB3_11
+server smb encrypt = required
+interfaces = 127.0.0.1
+bind interfaces only = yes
+smb ports = 445
+disable netbios = yes
+private dir = {root}/private
+state directory = {root}/state
+cache directory = {root}/cache
+lock directory = {root}/lock
+pid directory = {root}/pid
+passdb backend = tdbsam
+log file = {root}/samba.log
+logging = file
+load printers = no
+printing = bsd
+printcap name = /dev/null
+[fixture]
+path = {share}
+read only = no
+valid users = root
+admin users = root
+""")
+        password="disposable-ci-smb-fixture-only"
+        run("/usr/bin/smbpasswd","-c",str(config),"-s","-a","root",
+            stdin=(password+"\n"+password+"\n").encode())
+        credentials=root/"credentials"
+        credentials.write_text("username=root\npassword="+password+"\n")
+        credentials.chmod(0o600)
+        with (root/"server.log").open("wb") as log:
+            daemon=subprocess.Popen(("/usr/sbin/smbd","--foreground","--no-process-group",
+                "--configfile="+str(config)),stdout=log,stderr=log,start_new_session=True)
+            try:
+                end=time.monotonic()+10
+                while True:
+                    assert daemon.poll() is None,"Disposable Samba exited"
+                    try:
+                        with socket.create_connection(("127.0.0.1",445),timeout=.2):
+                            break
+                    except OSError:
+                        assert time.monotonic()<end,"Disposable Samba readiness timeout"
+                        time.sleep(.1)
+                remote="//127.0.0.1/fixture"
+                # The production adapter is unchanged. Override its fixed
+                # constants/preflight only within this hosted test, after
+                # independent namespace and loopback checks above.
+                modes=[]
+                adapter=nas_mount.NasMount()
+                def preflight():
+                    assert not any(r["source"]==remote for r in nas_mount.records())
+                @contextmanager
+                def mount(mode):
+                    with adapter.mount(mode) as mounted:
+                        modes.append((mode,adapter.identity))
+                        assert mounted.stat().st_dev!=share.stat().st_dev
+                        if mode=="ro":
+                            try:
+                                (mounted/"must-not-write").touch()
+                            except OSError as e:
+                                assert e.errno==errno.EROFS,str(e)
+                            else:
+                                raise AssertionError("Read-only SMB mount allowed write")
+                        yield mounted
+                    assert not any(r["source"]==remote for r in nas_mount.records())
+                site=root/"sites"/"ccpcerp.local"
+                for kind in ("public","private"):
+                    folder=site/kind/"files";folder.mkdir(parents=True)
+                    (folder/"fixture.txt").write_text("fixture "+kind)
+                (site/"site_config.json").write_text('{"encryption_key":"fixture-only"}')
+                (site.parent/"common_site_config.json").write_text("{}")
+                target="a"*64
+                local,receipt=produce(root/"sets",site,target,"daily",{"target":target},
+                     lambda:None,lambda p:p.write_bytes(b"synthetic SQL"),verify)
+                with patch.object(nas_mount,"SHARE",remote),patch.object(nas_mount,"CREDENTIALS",credentials),patch.object(
+                        nas_mount,"RUN",root/"mounts"),patch.object(nas_mount.NasMount,"preflight",staticmethod(preflight)):
+                    assert publish(local,receipt,mount,adapter.assert_mount)==receipt
+                    assert [m for m,_ in modes]==["rw","ro"]
+                    assert verify(share/"daily"/local.name,target)==receipt
+                    assert modes[0][1][3]=="rw" and modes[1][1][3]=="ro"
+                    reject(lambda:publish(local,receipt,mount,adapter.assert_mount),RuntimeError,"already present")
+                    assert verify(share/"daily"/local.name,target)==receipt
+                    # Atomic no-replace semantics, independently from the
+                    # normal publication precheck. A destination collision
+                    # must never replace an existing directory.
+                    from publish_nas import rename_noreplace
+                    with mount("rw") as mounted:
+                        src=mounted/"fixture-source";dst=mounted/"fixture-dest"
+                        src.mkdir();dst.mkdir()
+                        (src/"source").write_bytes(b"new")
+                        (dst/"keep").write_bytes(b"old")
+                        reject(lambda:rename_noreplace(src,dst),OSError)
+                        assert (dst/"keep").read_bytes()==b"old" and (src/"source").read_bytes()==b"new"
+                    assert verify(local,target)==receipt
+                    print("PASS: Actual encrypted SMB3.1.1 RW publication, atomic collision refusal, separate RO remount/readback, preserved local and remote bytes",flush=True)
+            except BaseException:
+                print("Disposable Samba fixture output:",(root/"server.log").read_text(errors="replace")[-2000:],flush=True)
+                raise
+            finally:
+                if daemon.poll() is None:
+                    import signal
+                    os.killpg(daemon.pid,signal.SIGTERM)
+                    daemon.wait(timeout=10)
+
+if __name__=="__main__": main()
