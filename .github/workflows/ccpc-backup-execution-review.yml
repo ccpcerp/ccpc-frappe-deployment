@@ -134,3 +134,40 @@ jobs:
             ${{ runner.temp }}/ccpc-review-package/SHA256SUMS
           retention-days: 3
           if-no-files-found: error
+
+  result:
+    # Automatically runs when upstream jobs finish, even when package is skipped.
+    # No workflow_run, write token, checkout, rerun, or external notification.
+    needs: [synthetic, smb, package]
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Record bounded review outcome immediately
+        env:
+          MAIN: ${{ needs.synthetic.result }}
+          SMB: ${{ needs.smb.result }}
+          PACKAGE: ${{ needs.package.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for result in "$MAIN" "$SMB" "$PACKAGE"; do
+            case "$result" in success|failure|skipped|cancelled) ;; *) exit 1 ;; esac
+          done
+          {
+            echo '## CCPC hosted review outcome'
+            printf '\nCommit: `%s` · run %s · attempt %s\n\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            echo '| Gate | Result |'
+            echo '| --- | --- |'
+            printf '| Main regression and runtime | %s |\n| Encrypted SMB | %s |\n| Exact-source review package | %s |\n' "$MAIN" "$SMB" "$PACKAGE"
+            if [[ "$MAIN" == success && "$SMB" == success && "$PACKAGE" == success ]]; then
+              echo 'All configured gates passed. Review-only, not deployment authority.'
+            else
+              echo 'HOLD: inspect failed job stage and exact source. No automatic retry or deployment.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$MAIN" != success || "$SMB" != success || "$PACKAGE" != success ]]; then
+            echo '::error::CCPC review incomplete; inspect upstream job results. No retry or deployment.'
+            exit 1
+          fi
