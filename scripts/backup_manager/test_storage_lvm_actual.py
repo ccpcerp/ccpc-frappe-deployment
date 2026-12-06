@@ -49,7 +49,7 @@ def exercise_release_writers(root,mount):
     # hosted fixture mount namespace, never propagate its mount to the host.
     code=(
         "from pathlib import Path; import sys,time; "
-        "p=Path(sys.argv[1]); target=Path(sys.argv[2]); "
+        "p=Path(sys.argv[1]); target=Path(sys.argv[2]); (p/'ready').touch(); "
         "exec(\"while not (p/'open').exists(): time.sleep(.05)\\n"
         "with target.open('r+b') as f:\\n"
         " (p/'opened').touch()\\n"
@@ -80,6 +80,7 @@ def exercise_release_writers(root,mount):
                         break
             assert time.monotonic()<end,"Private namespace writer not ready"
             time.sleep(.05)
+        await_file("ready")
         group=run("systemctl","show",unit,"-p","ControlGroup","--value")
         identity=list(process_identity(pid))
         leaf=observe_leaf(group)
