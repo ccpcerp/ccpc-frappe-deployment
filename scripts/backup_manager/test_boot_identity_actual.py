@@ -8,6 +8,12 @@ import os
 import subprocess
 import time
 import uuid
+import tempfile
+from pathlib import Path
+from runtime_binding import Binding, make_enrollment, enroll
+from boot_identity import digest
+from boot_review import execute as boot_execute
+from hold_resume import exclusive_lock
 from boot_identity import profiles,verify_permanent,data_epoch,verify_epoch
 from boot_evidence import kernel_boot_id
 from hold_resume import APPS,DATA,DOCKER
@@ -40,6 +46,12 @@ def main():
                 return
             assert time.monotonic()<deadline, "Fixture TERM timeout"
             time.sleep(0.1)
+    temporary=tempfile.TemporaryDirectory(prefix="ccpc-bound-boot-ci-")
+    root=Path(temporary.name)
+    lock=root/"lock"
+    lock.touch(mode=0o600)
+    for name in ("boots","daily"):
+        (root/name).mkdir(mode=0o700)
     try:
         for n in DATA+APPS:
             ids[n]=call("create","--name",prefix+"-"+n,"--label","ccpc.fixture="+prefix,
@@ -47,11 +59,12 @@ def main():
                         "--tmpfs","/var/lib/mysql",image,"-c","trap 'exit 0' TERM; while :; do sleep 1 & wait $!; done")
         before=inspect()
         expected=profiles(ids,before,states(False))
-        for cid in ids.values():
-            call("start",cid)
-        # Wait for the fixture PID1 to actually install its TERM handler.
-        # The shell writes no data; /proc SigCgt proves handler readiness.
-        for cid in ids.values():
+        record=make_enrollment(ids,before,states(False),"a"*64)
+        pin=digest(record)
+        enroll(root,lock,record,pin,"ENROLL-REVIEWED-PERMANENT-IDENTITY")
+        binding=Binding(root,lock,pin,lambda expected_ids:inspect())
+        boot=kernel_boot_id()
+        def ready(cid):
             deadline=time.monotonic()+10
             while True:
                 status=call("exec",cid,"cat","/proc/1/status")
@@ -61,8 +74,35 @@ def main():
                     break
                 assert time.monotonic()<deadline,"Fixture TERM handler not ready"
                 time.sleep(0.1)
+        class ActualBoot:
+            public=False
+            def preflight(self,selected,boot_id):
+                assert selected==ids and boot_id==boot
+                # Disposable shell fixture: health/routes/barriers are synthetic.
+                return dict(running=states(False),storage_verified=True,journals_clear=True,
+                            barriers_clear=True,ingress_held=True,policy_verified=True)
+            def assert_state(self,selected,started):
+                assert not self.public and selected==ids
+                verify_permanent(ids,expected,inspect(),{n:n in started for n in ids})
+            def start(self,n,command,cid):
+                assert command==DOCKER+("start",ids[n]) and cid==ids[n]
+                call("start",cid)
+            def ready(self,n,cid):
+                ready(cid)
+            def assert_ready(self,selected):
+                self.assert_state(selected,tuple(ids))
+            def open_ingress(self):
+                self.public=True
+            def assert_public(self,selected):
+                assert self.public
+            def hold_on_failure(self):
+                self.public=False
+        assert boot_execute(ids,boot,lock,root/"boots",ActualBoot(),binding=binding)=="PUBLIC_VERIFIED"
         running=inspect()
-        boot=kernel_boot_id()
+        with exclusive_lock(lock):
+            bound_epoch=binding.preflight_daily(ids,pin,lock,root/"daily")
+            binding.check_daily(ids,bound_epoch)
+        print("PASS: Actual six-container startup sealed durable epoch and enabled bound backup preflight",flush=True)
         def differences(a,b,path=""):
             if isinstance(a,dict) and isinstance(b,dict):
                 for k in sorted(a.keys()|b.keys()):
@@ -92,6 +132,9 @@ def main():
         stopped(ids["backend"])
         call("start",ids["backend"])
         verify_epoch(epoch,ids,expected,inspect(),states(True),boot)
+        with exclusive_lock(lock):
+            assert binding.preflight_daily(ids,pin,lock,root/"daily")==bound_epoch
+            binding.check_daily(ids,bound_epoch)
         # Restart data: immutable identity survives, old epoch must not.
         call("kill","--signal=TERM",ids["db"])
         stopped(ids["db"])
@@ -102,6 +145,9 @@ def main():
         after=inspect()
         verify_permanent(ids,expected,after,states(True))
         reject(lambda:verify_epoch(epoch,ids,expected,after,states(True),boot))
+        with exclusive_lock(lock):
+            reject(lambda:binding.preflight_daily(ids,pin,lock,root/"daily"))
+        print("PASS: Actual data restart invalidated durable backup preflight; no re-enrollment",flush=True)
         fresh=data_epoch(ids,expected,after,states(True),boot)
         assert fresh!=epoch
         verify_epoch(fresh,ids,expected,after,states(True),boot)
@@ -119,6 +165,7 @@ def main():
             obj=json.loads(call("inspect",cid))[0]
             assert obj["Id"]==cid and obj["Config"]["Labels"]["ccpc.fixture"]==prefix
             call("rm","-f","-v",cid)
+        temporary.cleanup()
 
 if __name__=="__main__":
     main()

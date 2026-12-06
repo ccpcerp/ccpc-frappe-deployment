@@ -99,6 +99,18 @@ class BindingTests(unittest.TestCase):
         self.objects["db"]["State"]["Pid"]+=1
         with self.assertRaises(RuntimeError):
             self.daily_run()
+    def test_startup_data_restart_refused(self):
+        owner=self
+        class A(BootAdapter):
+            def start(self,n,command,cid):
+                self.started.append(n)
+                owner.start(n)
+                if n=="redis-cache":
+                    owner.objects["db"]["State"]["Pid"]+=1
+        with self.assertRaises(RuntimeError):
+            boot_execute(IDS,self.boot,self.lock,self.root/"boots",A(),binding=self.binding)
+        self.assertFalse((self.root/"boots"/("boot-"+self.boot)/"runtime-epoch.json").exists())
+
     def test_no_overwrite(self):
         with self.assertRaises(FileExistsError):
             enroll(self.root,self.lock,self.binding.record(),self.pin,

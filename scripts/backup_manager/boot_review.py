@@ -59,11 +59,15 @@ def execute(ids, boot_id, lock_path, root, adapter, *, binding=None):
         try:
             for name, command in commands:
                 adapter.assert_state(ids, started)
+                if binding is not None:
+                    binding.check_start(ids, started)
                 j.mark("START_" + name.upper() + "_ATTEMPTED")
                 adapter.start(name, command, ids[name])
                 started += (name,)
                 adapter.assert_state(ids, started)
                 adapter.ready(name, ids[name])
+                if binding is not None:
+                    binding.check_start(ids, started)
                 j.mark("START_" + name.upper() + "_PASS")
             adapter.assert_state(ids, started)
             adapter.assert_ready(ids)
@@ -72,12 +76,12 @@ def execute(ids, boot_id, lock_path, root, adapter, *, binding=None):
             j.mark("CANDIDATE_READY")
             adapter.assert_state(ids, started)
             if binding is not None:
-                binding.check_boot_epoch(directory, ids, boot_id)
+                binding.check_boot_epoch(directory, ids, boot_id, require_all=True)
             j.mark("ADMISSION_ATTEMPTED")
             adapter.open_ingress()
             adapter.assert_public(ids)
             if binding is not None:
-                binding.check_boot_epoch(directory, ids, boot_id)
+                binding.check_boot_epoch(directory, ids, boot_id, require_all=True)
             j.mark("PUBLIC_VERIFIED")
         except BaseException:
             try:

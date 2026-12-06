@@ -61,6 +61,7 @@ class Binding:
         self.pinned=pinned
         self.inspect=inspect
         self.active=None
+        self.start_epochs={}
 
     def record(self):
         private(self.root)
@@ -124,6 +125,7 @@ class Binding:
         need(all(status!="HOLD_RECONCILE" for _,status in daily),"Unresolved backup history")
         _,running=self.snapshot(record)
         need(not any(running.values()),"Cold start requires all services stopped")
+        self.start_epochs={}
 
     def begin_boot(self,directory,ids,boot):
         record=self.record()
@@ -132,6 +134,23 @@ class Binding:
         write_private(directory/"intent.json",encode(self.boot_intent(record,boot)))
         syncdir(directory)
 
+    def check_start(self,ids,started):
+        record=self.record()
+        need(ids==record["ids"],"Wrong startup identities")
+        objects,running=self.snapshot(record)
+        need({n for n,on in running.items() if on}==set(started),"Unexpected startup state")
+        for n in DATA:
+            if n in started:
+                state=objects[n]["State"]
+                value=(state["Pid"],state["StartedAt"])
+                need(type(value[0]) is int and value[0]>1
+                     and isinstance(value[1],str) and not value[1].startswith("0001-"),
+                     "Data process not ready")
+                if n in self.start_epochs:
+                    need(self.start_epochs[n]==value,"Data process changed during startup")
+                else:
+                    self.start_epochs[n]=value
+
     def seal_epoch(self,directory,ids,boot):
         record=self.record()
         need(ids==record["ids"] and intent(directory/"intent.json")==self.boot_intent(record,boot),
@@ -139,17 +158,20 @@ class Binding:
         objects,running=self.snapshot(record)
         need(all(running.values()),"Services not all ready")
         epoch=data_epoch(ids,record["profiles"],objects,running,boot)
+        need(all(self.start_epochs.get(n)==(item["pid"],item["started_at"])
+                 for n,item in epoch["data"].items()),"Startup epoch changed before admission")
         write_private(directory/"runtime-epoch.json",encode(epoch))
         syncdir(directory)
-        self.check_boot_epoch(directory,ids,boot)
+        self.check_boot_epoch(directory,ids,boot,require_all=True)
 
-    def check_boot_epoch(self,directory,ids,boot):
+    def check_boot_epoch(self,directory,ids,boot,*,require_all=False):
         record=self.record()
         need(ids==record["ids"] and intent(directory/"intent.json")==self.boot_intent(record,boot),
              "Boot intent changed")
         epoch=intent(directory/"runtime-epoch.json")
         self.epoch_shape(epoch,record,boot)
         objects,running=self.snapshot(record)
+        need(not require_all or all(running.values()),"Service stopped before admission")
         verify_epoch(epoch,ids,record["profiles"],objects,running,boot)
         return digest(epoch)
 
