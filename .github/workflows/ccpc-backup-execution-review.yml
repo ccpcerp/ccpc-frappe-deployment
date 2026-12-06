@@ -1,5 +1,5 @@
 name: CCPC backup execution review
-# Bounded hosted regression including actual boot UUID and systemd process interruption; no live access.
+# Bounded hosted regression with sustained fixture DB readiness and actual Docker epoch proof; no live access.
 on:
   push:
     branches:

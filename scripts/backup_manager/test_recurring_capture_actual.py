@@ -17,6 +17,7 @@ import re
 import subprocess
 import time
 from db_write_barrier import GlobalReadLock, BarrierError
+from fixture_db_ready import await_fixture
 
 
 def call(*a,timeout=20,check=True):
@@ -44,18 +45,8 @@ def main():
                  "--batch","--skip-column-names","--unbuffered")
     def sql(statement,check=True):
         return call(*client,"-e",statement,check=check,timeout=15)
-    end=time.monotonic()+60
-    while True:
-        r=sql("SELECT 1",False)
-        if r.returncode==0 and r.stdout.strip()==b"1":
-            # Ensure final server, not the entrypoint's transient init server.
-            p=call(*base,"exec",cid,"sh","-c","cat /proc/1/comm").stdout.strip()
-            if p==b"mariadbd":
-                break
-        if time.monotonic()>=end:
-            raise RuntimeError("Synthetic server readiness timeout")
-        time.sleep(1)
-    print("Synthetic MariaDB image:",o["Image"],"version:",sql("SELECT VERSION()").stdout.decode().strip(),flush=True)
+    version=await_fixture(call,base,cid,sql)
+    print("Synthetic MariaDB image:",o["Image"],"version:",version,flush=True)
     sql("CREATE DATABASE ccpc_fixture; CREATE TABLE ccpc_fixture.proof (id INT PRIMARY KEY); INSERT INTO ccpc_fixture.proof VALUES(1)")
     with tempfile.TemporaryDirectory(prefix="ccpc-combined-ci-") as tmp:
         parent=Path(tmp)
