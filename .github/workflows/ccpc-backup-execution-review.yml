@@ -1,5 +1,5 @@
 name: CCPC backup execution review
-# Bounded hosted regression with field-level synthetic Docker identity diagnostics; no live access.
+# Bounded hosted regression with exact default OOM policy normalization and epoch proof; no live access.
 on:
   push:
     branches:

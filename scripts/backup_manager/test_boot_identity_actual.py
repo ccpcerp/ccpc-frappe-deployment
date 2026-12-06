@@ -60,6 +60,15 @@ def main():
                 for key in ("Config","HostConfig","Mounts","NetworkSettings"):
                     print("FIXTURE DIFF",n,key,list(differences(before[n][key],running[n][key])),flush=True)
             raise
+        # Explicitly prove the only permitted normalization and rejection.
+        for obj in (before["db"],running["db"]):
+            value=obj["HostConfig"].get("OomKillDisable")
+            assert value is None or value is False
+        import copy
+        unsafe=copy.deepcopy(running)
+        unsafe["db"]["HostConfig"]["OomKillDisable"]=True
+        reject(lambda:verify_permanent(ids,expected,unsafe,states(True)))
+        print("PASS: Default OOM policy representation accepted; disabled OOM killing rejected",flush=True)
         epoch=data_epoch(ids,expected,running,states(True),boot)
         verify_epoch(epoch,ids,expected,inspect(),states(True),boot)
         # Restart one application without invalidating data epoch.
@@ -70,6 +79,9 @@ def main():
         # Restart data: immutable identity survives, old epoch must not.
         call("kill","--signal=TERM",ids["db"])
         stopped(ids["db"])
+        mixed=states(True)
+        mixed["db"]=False
+        verify_permanent(ids,expected,inspect(),mixed)
         call("start",ids["db"])
         after=inspect()
         verify_permanent(ids,expected,after,states(True))

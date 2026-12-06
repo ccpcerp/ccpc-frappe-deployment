@@ -26,7 +26,12 @@ def profile(obj,cid,running):
     need(s["Running"] is running and s["Paused"] is False
          and s["Restarting"] is False and s["Dead"] is False
          and not s["OOMKilled"] and not s["Error"],"Unexpected container state")
-    h=obj["HostConfig"]
+    h=dict(obj["HostConfig"])
+    # Docker may materialize the default OOM-kill policy at first start.
+    # Never accept disabled OOM killing or non-boolean truthy/falsy values.
+    oom=h.get("OomKillDisable")
+    need(oom is None or oom is False,"Unexpected OOM kill policy")
+    h["OomKillDisable"]=False
     need(h["RestartPolicy"]["Name"]=="no" and not h["Privileged"]
          and not h.get("PortBindings") and not h.get("PublishAllPorts"),
          "Unsafe container launch policy")
