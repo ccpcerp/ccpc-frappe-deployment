@@ -96,7 +96,10 @@ admin users = root
         credentials.chmod(0o600)
         with (root/"server.log").open("wb") as log:
             daemon=subprocess.Popen(("/usr/sbin/smbd","--foreground","--no-process-group","--debug-stdout","-d","2",
-                "--configfile="+str(config)),stdout=log,stderr=log,start_new_session=True)
+                "--configfile="+str(config)),stdin=subprocess.PIPE,stdout=log,stderr=log,start_new_session=True)
+            # smbd foreground monitors stdin for EOF as a parent-death signal.
+            # Keep our write end open throughout the fixture, even in CI.
+            assert daemon.stdin is not None and not daemon.stdin.closed
             try:
                 end=time.monotonic()+10
                 while True:
@@ -174,5 +177,6 @@ admin users = root
                     import signal
                     os.killpg(daemon.pid,signal.SIGTERM)
                     daemon.wait(timeout=10)
+                daemon.stdin.close()
 
 if __name__=="__main__": main()

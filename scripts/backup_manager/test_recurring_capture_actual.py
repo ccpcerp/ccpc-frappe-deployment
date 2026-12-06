@@ -166,6 +166,9 @@ def main():
                     assert f.extractfile("files/proof.txt").read()==("synthetic "+folder).encode()
             print("PASS: Actual simultaneous DB/files write exclusion, native dump, both attachment archives and verified five-artifact set; releases before synthetic public resume and copy",flush=True)
 
+            from test_restore_capture_actual import exercise as restore_copy
+            restore_copy(call,base,cid,o["Image"],published[0],verify(published[0],TARGET),parent/"restored-fixture")
+            assert sql("SELECT COUNT(*) FROM ccpc_fixture.proof").stdout.strip()==b"1"
             adapter=RealBarriers()
             def interrupted(root,quiet):
                 # Produce an apparently complete set, then destroy the exact
