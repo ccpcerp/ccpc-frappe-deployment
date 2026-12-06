@@ -21,7 +21,7 @@ jobs:
       CCPC_RECOVERY_APP_SHA: 4bdd16a6f82f3f6a4a244a32eb686dd23d0f151a
       CI_DB_ROOT_PASSWORD: ci-recovery-db-${{ github.run_id }}-${{ github.run_attempt }}
       CI_ADMIN_PASSWORD: ci-recovery-admin-${{ github.run_id }}-${{ github.run_attempt }}
-      RECOVERY_BACKUP: ${{ runner.temp }}/ccpc-native-recovery
+
     services:
       mariadb:
         image: mariadb:11.8
@@ -37,18 +37,18 @@ jobs:
         env:
           MARIADB_ROOT_PASSWORD: ci-recovery-db-${{ github.run_id }}-${{ github.run_attempt }}
         ports:
-          - 127.0.0.1:3307:3306
+          - "127.0.0.1:3307:3306"
         options: >-
           --health-cmd="healthcheck.sh --connect --innodb_initialized"
           --health-interval=10s --health-timeout=5s --health-retries=12
       redis-cache:
         image: redis:7-alpine
         ports:
-          - 127.0.0.1:13000:6379
+          - "127.0.0.1:13000:6379"
       redis-queue:
         image: redis:7-alpine
         ports:
-          - 127.0.0.1:11000:6379
+          - "127.0.0.1:11000:6379"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -60,7 +60,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain)"
           test ! -e "$BENCH_DIR"
-          test ! -e "$RECOVERY_BACKUP"
+          test ! -e "$RUNNER_TEMP/ccpc-native-recovery"
+          printf 'RECOVERY_BACKUP=%s/ccpc-native-recovery\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Provision Frappe v16-compatible disposable runner
         uses: actions/setup-python@v6
         with:
