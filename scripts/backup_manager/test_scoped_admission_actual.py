@@ -27,6 +27,8 @@ from storage_identity import StorageGuard
 from test_admission_actual import run,serve,probe,closed,wait
 from test_boot_topology_actual import call,one
 from test_legacy_history import LegacyTests
+from test_storage_identity import VG, LV
+from storage_identity import validate_storage_scope
 
 def inspect(ids):
     return {n:one("inspect",cid) for n,cid in ids.items()}
@@ -44,11 +46,12 @@ def load(root,pin):
     binding=Binding(root,root/"lock",config["enrollment"],inspect,runtime_scope=scope)
     return RuntimeAdmission(binding,lambda ids: (root/"route-ok").is_file())
 
-def guard(root,pin):
+def guard(root,pin,*,diagnose=False):
     # Only the storage observation is substituted. All actual Docker and
     # journal checks run in RuntimeAdmission, including current worker PID.
     with patch("storage_identity.verify_storage_scope",return_value=("synthetic-storage",)):
-        return load(root,pin).allowed()
+        admission=load(root,pin)
+        return admission.verify() if diagnose else admission.allowed()
 
 def bounded(root,pin):
     try:
@@ -100,11 +103,10 @@ def exercise(ids,network,prefix,spec,topology_pin):
                 (root/"lock").touch(mode=0o600)
                 (root/"route-ok").touch(mode=0o600)
                 storage=dict(schema=1,sites="/synthetic-sites",block="/dev/vg/lv",pv="/dev/sda1",
-                    vg_uuid="abcdef-abcd-abcd-abcd-abcd-abcdef",
-                    lv_uuid="ABCDEF-ABCD-ABCD-ABCD-ABCD-ABCDEF",
-                    pv_uuid="abcdef-abcd-abcd-abcd-abcd-abcdeg",
+                    vg_uuid=VG,lv_uuid=LV,pv_uuid="z"+VG[1:],
                     offset=2048,sectors=131072,fs_uuid="00000000-0000-0000-0000-000000000001",
                     protected_paths=["/","/var/lib/docker"],daemon_roles=["dockerd"])
+                validate_storage_scope(storage,digest(storage))
                 scope=dict(schema=2,ids=ids,storage=digest(storage),topology=topology_pin,
                            network_name=prefix,volume_mounts=spec,legacy=legacy.pin)
                 objects=inspect(ids)
@@ -159,7 +161,7 @@ def exercise(ids,network,prefix,spec,topology_pin):
                     child=launch(directory)
                     for phase in BOOT[:-1]:
                         j.mark(phase)
-                    assert guard(root,configpin)
+                    assert guard(root,configpin,diagnose=True)
                     for name,content in files.items():
                         f=Path("/run/systemd/system")/name
                         with f.open("x") as out:
@@ -176,7 +178,7 @@ def exercise(ids,network,prefix,spec,topology_pin):
                         continue
                     j.mark("PUBLIC_VERIFIED")
                     stop_child(child)
-                    assert guard(root,configpin)
+                    assert guard(root,configpin,diagnose=True)
                     if mode=="daily-crash":
                         p=root/"daily/daily-2026-12-06"
                         d=Journal(p)
@@ -190,7 +192,7 @@ def exercise(ids,network,prefix,spec,topology_pin):
                         reject_direct()
                         for phase in DAILY_BAD[2:-1]:
                             d.mark(phase)
-                        assert guard(root,configpin)
+                        assert guard(root,configpin,diagnose=True)
                         # The gate stays alive during maintenance, and the
                         # coordinator (not supervisor) initiates reopening.
                         time.sleep(0.5)
@@ -208,6 +210,17 @@ def exercise(ids,network,prefix,spec,topology_pin):
                         wait(held)
                         reject_direct()
                         print("PASS: Actual data container restart invalidates scoped public ingress and denies replay",flush=True)
+                except Exception:
+                    # Limit diagnostics to the exact disposable units; do not
+                    # print inspect objects, credentials or unrelated logs.
+                    for name in (g,s,a):
+                        if (Path("/run/systemd/system")/name) in created:
+                            p=run("systemctl","show",name,"-p","ActiveState","-p","SubState",
+                                  "-p","Result","-p","ExecMainStatus",check=False)
+                            print(name,p.stdout.decode(errors="replace")[:1000],flush=True)
+                            p=run("journalctl","-u",name,"-n","20","--no-pager",check=False)
+                            print(p.stdout.decode(errors="replace")[-3000:],flush=True)
+                    raise
                 finally:
                     for child in children:
                         if child.poll() is None:
