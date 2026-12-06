@@ -17,6 +17,7 @@ from backup_set import verify
 from capture_local import produce
 import nas_mount
 from publish_nas import publish
+from test_smb_native_restore_actual import capture as native_capture,retrieve,restore
 
 def run(*args,stdin=None,timeout=30):
     p=subprocess.run(args,input=stdin,capture_output=True,timeout=timeout)
@@ -135,13 +136,11 @@ admin users = root
                 site=root/"sites"/"ccpcerp.local"
                 for kind in ("public","private"):
                     folder=site/kind/"files";folder.mkdir(parents=True)
-                    (folder/"fixture.txt").write_text("fixture "+kind)
+                    (folder/"proof.txt").write_text("synthetic "+kind)
                 (site/"site_config.json").write_text('{"encryption_key":"fixture-only"}')
                 (site.parent/"common_site_config.json").write_text("{}")
                 target="a"*64
-                local,receipt=produce(root/"sets",site,target,"daily",{"target":target},
-                     lambda:None,lambda p:p.write_bytes(b"synthetic SQL"),verify)
-                with patch.object(nas_mount,"SHARE",remote),patch.object(nas_mount,"CREDENTIALS",credentials),patch.object(
+                with native_capture(root/"sets",site,target) as (cid,image,local,receipt), patch.object(nas_mount,"SHARE",remote),patch.object(nas_mount,"CREDENTIALS",credentials),patch.object(
                         nas_mount,"RUN",root/"mounts"),patch.object(nas_mount.NasMount,"preflight",staticmethod(preflight)):
                     assert publish(local,receipt,mount,adapter.assert_mount)==receipt
                     assert [m for m,_ in modes]==["rw","ro"]
@@ -160,7 +159,21 @@ admin users = root
                         (dst/"keep").write_bytes(b"old")
                         reject(lambda:rename_noreplace(src,dst),OSError)
                         assert (dst/"keep").read_bytes()==b"old" and (src/"source").read_bytes()==b"new"
+                    retrieved=root/"retrieved"
+                    retrieve(mount,adapter.assert_mount,receipt,retrieved)
+                    assert modes[-1][0]=="ro" and not any(r["source"]==remote for r in nas_mount.records())
+                    restore(cid,image,retrieved,receipt,root/"restored")
                     assert verify(local,target)==receipt
+                    assert verify(share/"daily"/local.name,target)==receipt
+                    print("PASS: Actual native SQL and attachments restored from separately retrieved encrypted SMB read-only copy",flush=True)
+                    # Test corrupted remote content only after successful restore.
+                    # The synthetic server-side file is deliberately changed;
+                    # the good local and retrieved copies must remain intact.
+                    (share/"daily"/local.name/"database.sql.gz").write_bytes(b"fixture-corrupt")
+                    reject(lambda:retrieve(mount,adapter.assert_mount,receipt,root/"rejected"),ValueError,"artifact mismatch")
+                    assert not list((root/"rejected").iterdir())
+                    assert verify(local,target)==verify(retrieved,target)==receipt
+                    print("PASS: Corrupted remote backup rejected before retrieval/import; verified independent copies preserved",flush=True)
                     print("PASS: Actual encrypted SMB3.1.1 RW publication, atomic collision refusal, separate RO remount/readback, preserved local and remote bytes",flush=True)
             except BaseException:
                 print("Disposable Samba exit status:",daemon.poll(),flush=True)

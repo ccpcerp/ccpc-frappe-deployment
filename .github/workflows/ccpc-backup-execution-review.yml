@@ -106,9 +106,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends samba cifs-utils
           sudo modprobe cifs
 
+      - name: Preload disposable MariaDB image for native SMB recovery proof
+        run: docker --host unix:///run/docker.sock pull mariadb:11.8
+
       - name: Actual isolated encrypted SMB publication and RO readback
         working-directory: scripts/backup_manager
-        run: sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" unshare --mount --propagation private --net /usr/bin/python3 -B test_nas_publication_actual.py
+        run: sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_RUN_ID="$GITHUB_RUN_ID" unshare --mount --propagation private --net /usr/bin/python3 -B test_nas_publication_actual.py
 
   package:
     needs: [synthetic, smb]
