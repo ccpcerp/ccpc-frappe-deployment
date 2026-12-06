@@ -20,7 +20,7 @@ jobs:
       - name: Synthetic backup execution regression
         working-directory: scripts/backup_manager
         run: |
-          python3 -B -m unittest -v test_backup_set test_capture_local test_execution test_active_target test_nas_mount test_service_control test_signal_lifecycle test_verified_lifecycle test_websocket_authorization test_recovery_plan test_first_capture test_recover_run test_first_capture_launcher test_restore_input test_restore_stage_launcher test_restore_delivery test_restore_media test_restore_managed_guest test_resume_managed_guest test_daily_policy test_rehearse_websocket_init test_rehearse_websocket_init_dev test_recurring_lifecycle test_db_write_barrier test_barrier_release test_attachment_write_barrier test_filesystem_release test_writer_observation test_cgroup_writers test_recurring_capture test_retention_preview test_backup_alerts test_step9_readonly test_sites_storage_review test_installation_history test_boot_review test_boot_history test_boot_evidence test_runtime_binding test_storage_identity test_legacy_history test_runtime_inspector test_admission_supervisor test_frontend_health test_public_route
+          python3 -B -m unittest -v test_backup_set test_capture_local test_execution test_active_target test_nas_mount test_service_control test_signal_lifecycle test_verified_lifecycle test_websocket_authorization test_recovery_plan test_first_capture test_recover_run test_first_capture_launcher test_restore_input test_restore_stage_launcher test_restore_delivery test_restore_media test_restore_managed_guest test_resume_managed_guest test_daily_policy test_rehearse_websocket_init test_rehearse_websocket_init_dev test_recurring_lifecycle test_db_write_barrier test_barrier_release test_attachment_write_barrier test_filesystem_release test_writer_observation test_cgroup_writers test_recurring_capture test_retention_preview test_backup_alerts test_step9_readonly test_sites_storage_review test_installation_history test_boot_review test_boot_history test_boot_evidence test_runtime_binding test_storage_identity test_legacy_history test_runtime_inspector test_admission_supervisor test_frontend_health test_public_route test_caddy_route
           sudo -n /usr/bin/python3 -B -m unittest -v test_resume_websocket_init_dev
           python3 -I -B first_capture_bundle.py self-test
 
@@ -62,9 +62,18 @@ jobs:
         working-directory: scripts/backup_manager
         run: python3 -B test_boot_identity_actual.py
 
-      - name: Actual isolated Docker network and named volume topology proof
+      - name: Extract disposable Caddy binary from Ubuntu archive (no installation)
+        run: |
+          mkdir "$RUNNER_TEMP/ccpc-caddy"
+          cd "$RUNNER_TEMP/ccpc-caddy"
+          sudo apt-get update -qq
+          apt-get download caddy
+          dpkg-deb -x caddy_*.deb extracted
+          extracted/usr/bin/caddy version
+
+      - name: Actual isolated Docker topology, socket-proxyd and Caddy TLS proof
         working-directory: scripts/backup_manager
-        run: sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" /usr/bin/python3 -B test_boot_topology_actual.py
+        run: sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" CCPC_CADDY_BIN="$RUNNER_TEMP/ccpc-caddy/extracted/usr/bin/caddy" /usr/bin/python3 -B test_boot_topology_actual.py
 
       - name: Actual maintenance admission hold, resume and worker interruption
         working-directory: scripts/backup_manager

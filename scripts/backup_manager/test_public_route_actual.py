@@ -76,6 +76,10 @@ def exercise_proxy(ids,network,prefix):
                 finally:
                     c.close()
                 assert route.configuration()==b"fixture-only"
+                from test_caddy_route_actual import exercise
+                exercise(root,scope,route,
+                         lambda:run("systemctl","stop",s,a),
+                         lambda:run("systemctl","start",s))
                 # Actual unit content drift denied before and after reload.
                 path=Path("/run/systemd/system")/a
                 with path.open("a") as out:
