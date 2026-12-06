@@ -227,14 +227,33 @@ def execute(ids, target, slot_date, lock_path, runs_root, adapter, capture, publ
                     phase("FAILURE_INGRESS_UNVERIFIED")
             raise
 
+        def recheck_public():
+            # A valid durable prefix is not proof that the asynchronous
+            # gate has kept the listener open. In particular the gate can
+            # revoke during a concurrent journal append. Do not reopen,
+            # replay or publish on a failed independent observation.
+            try:
+                bound()
+                adapter.assert_public(ids)
+                if binding is not None:
+                    binding.check_public_https()
+            except Exception as exc:
+                # Deliberately not a recognized terminal/admission prefix.
+                # Preserve prior markers and artifacts, require reconciliation.
+                phase("PUBLIC_RESUME_RECHECK_FAILED")
+                raise RunHeld("Committed public access unverified; reconcile without replay") from exc
+
+        recheck_public()
         if capture_error is not None:
             phase("CAPTURE_FAILED_PUBLIC_RESUMED")
+            recheck_public()
             return {"status":"CAPTURE_FAILED_PUBLIC_RESUMED","alert_required":True,
                     "receipt":None,"retry_authorized":False}
         try:
             need(verify(local,target)==receipt,"Verified candidate changed before publication")
         except Exception:
             phase("LOCAL_REVERIFY_FAILED")
+            recheck_public()
             return {"status":"LOCAL_REVERIFY_FAILED","alert_required":True,
                     "receipt":None,"retry_authorized":False}
         # This is admission evidence, not permission for a later blind retry.
@@ -242,14 +261,20 @@ def execute(ids, target, slot_date, lock_path, runs_root, adapter, capture, publ
         write_private(directory/"publication-eligible.json",encode(receipt))
         syncdir(directory)
         phase("PUBLICATION_ELIGIBLE")
+        recheck_public()
+        phase("NAS_ATTEMPTED")
+        # Keep the health check outside the NAS exception handler: a
+        # revoked ingress is not a failed NAS transfer and no call occurred.
+        recheck_public()
         try:
-            phase("NAS_ATTEMPTED")
             result=publish(local,receipt)
             need(result==receipt,"Independent NAS receipt mismatch")
             phase("NAS_VERIFIED")
         except Exception:
             phase("NAS_FAILED_LOCAL_PRESERVED")
+            recheck_public()
             return {"status":"NAS_FAILED_LOCAL_PRESERVED","alert_required":True,
                     "receipt":receipt,"retry_authorized":False}
+        recheck_public()
         return {"status":"COMPLETE","alert_required":False,"receipt":receipt,
                 "retry_authorized":False}

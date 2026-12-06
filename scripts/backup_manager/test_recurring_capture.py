@@ -169,6 +169,59 @@ class IntegratedTests(unittest.TestCase):
         self.assertFalse((self.runroot/"publication-eligible.json").exists())
         self.assertFalse(self.published)
 
+    def test_postcommit_gate_revocation_preserves_candidate_without_replay(self):
+        from hold_resume import Journal
+        from boot_history import classify,read_markers
+        original=Journal.mark
+        def revoke(journal,phase):
+            original(journal,phase)
+            if phase=="PUBLIC_RESUMED":
+                self.a.ingress=False
+        with patch.object(Journal,"mark",revoke):
+            with self.assertRaisesRegex(RunHeld,"Committed public access unverified"):
+                self.run_one()
+        self.assertEqual(self.phases()[-1],"PUBLIC_RESUME_RECHECK_FAILED")
+        self.assertEqual(classify("daily",read_markers(self.runroot,"daily"))["action"],"HOLD_RECONCILE")
+        self.assertFalse(self.published)
+        self.assertEqual(self.a.calls.count("open"),1)
+        self.assertNotIn("failure_hold",self.a.calls)
+        candidate=next((self.runroot/"candidate-quarantine").iterdir())
+        self.assertEqual(verify(candidate,TARGET)["class"],"daily")
+        self.assertFalse((self.runroot/"publication-eligible.json").exists())
+        with self.assertRaises(RunHeld): self.run_one()
+
+    def test_revocation_at_nas_intent_is_not_a_transfer_failure(self):
+        from hold_resume import Journal
+        original=Journal.mark
+        def revoke(journal,phase):
+            original(journal,phase)
+            if phase=="NAS_ATTEMPTED":
+                self.a.ingress=False
+        with patch.object(Journal,"mark",revoke):
+            with self.assertRaisesRegex(RunHeld,"Committed public access unverified"):
+                self.run_one()
+        self.assertEqual(self.phases()[-1],"PUBLIC_RESUME_RECHECK_FAILED")
+        self.assertIn("NAS_ATTEMPTED",self.phases())
+        self.assertNotIn("NAS_FAILED_LOCAL_PRESERVED",self.phases())
+        self.assertFalse(self.published)
+        self.assertEqual(self.a.calls.count("open"),1)
+
+    def test_terminal_revocation_does_not_report_completed_capture(self):
+        from hold_resume import Journal
+        original=Journal.mark
+        def revoke(journal,phase):
+            original(journal,phase)
+            if phase=="NAS_VERIFIED":
+                self.a.ingress=False
+        with patch.object(Journal,"mark",revoke):
+            with self.assertRaisesRegex(RunHeld,"Committed public access unverified"):
+                self.run_one()
+        self.assertIn("NAS_VERIFIED",self.phases())
+        self.assertEqual(self.phases()[-1],"PUBLIC_RESUME_RECHECK_FAILED")
+        self.assertEqual(len(self.published),1)
+        with self.assertRaises(RunHeld): self.run_one()
+        self.assertEqual(len(self.published),1)
+
     def test_mismatched_nas_receipt_not_success(self):
         r=self.run_one(publish=lambda p,r:dict(r,manifest="0"*64))
         self.assertEqual(r["status"],"NAS_FAILED_LOCAL_PRESERVED")
