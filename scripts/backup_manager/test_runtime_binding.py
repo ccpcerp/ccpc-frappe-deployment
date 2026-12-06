@@ -134,10 +134,16 @@ class BindingTests(unittest.TestCase):
                    protected_paths=["/","/var/lib/docker"],daemon_roles=["dockerd"])
         sp=digest(scope)
         guard=StorageGuard(scope,sp,lambda: {})
-        rs=dict(schema=1,ids=IDS,storage=sp,topology="d"*64,
-                network_name="fixture",volume_mounts={n:{} for n in IDS})
+        from test_legacy_history import LegacyTests
+        legacy=LegacyTests("test_complete_history")
+        self.addCleanup(legacy.doCleanups)
+        legacy.setUp()
+        rs=dict(schema=2,ids=IDS,storage=sp,topology="d"*64,
+                network_name="fixture",volume_mounts={n:{} for n in IDS},legacy=legacy.pin)
         rp=digest(rs)
-        runtime=RuntimeScope(rs,rp,guard,lambda n,m: ({},{}))
+        with self.assertRaises(RuntimeError):
+            RuntimeScope(rs,rp,guard,lambda n,m: ({},{}))
+        runtime=RuntimeScope(rs,rp,guard,lambda n,m: ({},{}),legacy_scope=legacy.scope)
         with self.assertRaises(RuntimeError):
             RuntimeScope(dict(rs,storage="e"*64),digest(dict(rs,storage="e"*64)),guard,lambda n,m: ({},{}))
         with self.assertRaises(RuntimeError):
@@ -153,14 +159,39 @@ class BindingTests(unittest.TestCase):
         self.binding=Binding(root,self.lock,pin,self.binding.inspect,runtime_scope=runtime)
         self.root=root
         self.pin=pin
+        def check_storage(*args):
+            if hasattr(self,"a"):
+                self.assertFalse(self.a.files)
+                self.assertFalse(self.a.db)
+            return ("fixture",)
         with patch("runtime_binding.verify_scope_topology") as topology, patch(
-                "storage_identity.verify_storage_scope",return_value=("fixture",)) as storage:
+                "storage_identity.verify_storage_scope",side_effect=check_storage) as storage:
             self.assertEqual(self.boot_run(),"PUBLIC_VERIFIED")
             self.assertEqual(storage.call_count,2*len(ORDER)+3)
             self.assertGreater(topology.call_count,len(ORDER))
             before=storage.call_count
             self.assertEqual(self.daily_run()["status"],"COMPLETE")
-            self.assertEqual(storage.call_count,before) # RW check cannot run during RO barrier.
-            topology.side_effect=RuntimeError("network changed")
+            self.assertGreater(storage.call_count,before)
+            extra=legacy.run.parent/"unknown"
+            extra.mkdir(mode=0o700)
             with self.assertRaises(RuntimeError):
                 self.daily_run(slot=date(2026,12,7))
+            self.assertFalse((self.root/"daily/daily-2026-12-07").exists())
+            extra.rmdir()
+            # A failed RW storage check after release holds ingress and
+            # must not restart apps or publish a quarantined candidate.
+            def reject_released(*args):
+                check_storage(*args)
+                if "release_files" in self.a.calls:
+                    raise RuntimeError("storage not writable after release")
+                return ("fixture",)
+            storage.side_effect=reject_released
+            with self.assertRaises(RuntimeError):
+                self.daily_run(slot=date(2026,12,7))
+            self.assertFalse(self.a.ingress)
+            self.assertNotIn("start_backend",self.a.calls)
+            self.assertNotIn("open",self.a.calls)
+            self.assertFalse((self.root/"daily/daily-2026-12-07/publication-eligible.json").exists())
+            topology.side_effect=RuntimeError("network changed")
+            with self.assertRaises(RuntimeError):
+                self.binding.snapshot(self.binding.record())

@@ -101,10 +101,15 @@ def validate_runtime_scope(scope, pinned, ids):
     This is not yet a complete live route, legacy history or health scope.
     """
     validate_ids(ids)
-    need(type(scope) is dict and set(scope)=={"schema","ids","storage","topology",
-         "network_name","volume_mounts"} and type(scope["schema"]) is int
-         and scope["schema"]==1 and scope["ids"]==ids and hex_id(pinned)
+    fields={"schema","ids","storage","topology","network_name","volume_mounts"}
+    need(type(scope) is dict and type(scope.get("schema")) is int
+         and scope["schema"] in (1,2),"Unknown runtime scope schema")
+    if scope["schema"]==2:
+        fields.add("legacy")
+    need(set(scope)==fields and scope["ids"]==ids and hex_id(pinned)
          and digest(scope)==pinned,"Runtime scope pin mismatch")
+    if scope["schema"]==2:
+        need(hex_id(scope["legacy"]),"Invalid legacy history pin")
     need(hex_id(scope["storage"]) and hex_id(scope["topology"])
          and name_ok(scope["network_name"]),"Invalid runtime scope")
     mounts=scope["volume_mounts"]

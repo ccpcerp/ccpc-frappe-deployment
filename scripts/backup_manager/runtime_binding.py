@@ -16,6 +16,7 @@ from recurring_capture import write_private
 from hold_resume import validate_ids, DATA, exclusive_lock
 from boot_topology import validate_runtime_scope, verify_scope_topology
 from storage_identity import StorageGuard
+from legacy_history import validate_scope as validate_legacy_scope, verify_inventory as verify_legacy_inventory
 
 def need(ok,msg):
     if not ok:
@@ -62,7 +63,7 @@ class RuntimeScope:
     StorageGuard requires RW, so is used only for cold boot, not RO capture.
     Callers authenticate the inspector, daemon roles and legacy/route gates.
     """
-    def __init__(self, scope, pinned, storage_guard, inspect_topology):
+    def __init__(self, scope, pinned, storage_guard, inspect_topology, *, legacy_scope=None):
         validate_runtime_scope(scope,pinned,scope["ids"])
         need(isinstance(storage_guard,StorageGuard) and storage_guard.pinned==scope["storage"],
              "Storage scope not bound to runtime")
@@ -70,11 +71,27 @@ class RuntimeScope:
         self.pinned=pinned
         self.storage_guard=storage_guard
         self.inspect_topology=inspect_topology
+        self.legacy_scope=legacy_scope
+        self.check_legacy_pin()
+
+    def check_legacy_pin(self):
+        if self.scope["schema"]==2:
+            validate_legacy_scope(self.legacy_scope,self.scope["legacy"])
+        else:
+            need(self.legacy_scope is None,"Legacy evidence must be pinned")
+
+    def check_history(self,record):
+        self.check_record(record)
+        if self.scope["schema"]==2:
+            return verify_legacy_inventory(self.legacy_scope,self.scope["legacy"])
+        # Schema 1 remains historical review compatibility, never live authority.
+        return None
 
     def check_record(self,record):
         validate_runtime_scope(self.scope,self.pinned,record["ids"])
         need(record["scope"]==self.pinned and self.storage_guard.pinned==self.scope["storage"],
              "Runtime scope not bound to permanent enrollment")
+        self.check_legacy_pin()
 
     def check_topology(self,record,objects,running):
         self.check_record(record)
@@ -159,6 +176,8 @@ class Binding:
         need(Path(lock)==self.lock and Path(root)==self.root/"boots","Wrong boot binding namespace")
         record=self.record()
         need(ids==record["ids"] and boot==kernel_boot_id(),"Wrong boot target")
+        if self.runtime_scope is not None:
+            self.runtime_scope.check_history(record)
         epochs=self.history(record)
         need(boot not in epochs,"Current boot already consumed")
         daily=daily_inventory(self.root/"daily",self.pinned,ids,
@@ -221,6 +240,8 @@ class Binding:
              and target==self.pinned,"Wrong daily binding namespace")
         record=self.record()
         need(ids==record["ids"],"Wrong daily IDs")
+        if self.runtime_scope is not None:
+            self.runtime_scope.check_history(record)
         epochs=self.history(record)
         boot=kernel_boot_id()
         need(boot in epochs,"No completed boot enrollment")
@@ -229,6 +250,8 @@ class Binding:
         directory=self.root/"boots"/("boot-"+boot)
         current=self.check_boot_epoch(directory,ids,boot)
         need(current==digest(epochs[boot]),"Epoch changed during inventory")
+        if self.runtime_scope is not None:
+            self.runtime_scope.check_boot_storage()
         self.active=(boot,current)
         return current
 
@@ -238,3 +261,12 @@ class Binding:
         directory=self.root/"boots"/("boot-"+boot)
         need(read_markers(directory,"boot")==BOOT
              and self.check_boot_epoch(directory,ids,boot)==epoch,"Daily epoch invalidated")
+
+
+    def check_daily_writable_storage(self,ids,epoch):
+        """Only before maintenance or after both barriers are proven released.
+        The RW storage guard must never be called during the RO capture.
+        """
+        self.check_daily(ids,epoch)
+        if self.runtime_scope is not None:
+            return self.runtime_scope.check_boot_storage()

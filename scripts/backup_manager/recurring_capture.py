@@ -85,6 +85,8 @@ def execute(ids, target, slot_date, lock_path, runs_root, adapter, capture, publ
             if binding is not None:
                 binding.check_daily(ids,epoch)
         bound()
+        if binding is not None:
+            binding.check_daily_writable_storage(ids,epoch)
         j=Journal(directory)
         intent={"schema":1,"target":target,"slot":slot_date.isoformat(),"ids":ids,"mode":"recurring-review"}
         if binding is not None:
@@ -119,6 +121,8 @@ def execute(ids, target, slot_date, lock_path, runs_root, adapter, capture, publ
             bound()
             adapter.check_db_released()
             adapter.check_files_released()
+            if binding is not None:
+                binding.check_daily_writable_storage(ids,epoch)
 
         def release_known():
             # Even if one release fails, make one independently journaled
@@ -200,10 +204,10 @@ def execute(ids, target, slot_date, lock_path, runs_root, adapter, capture, publ
             released()
             phase("CANDIDATE_READY")
             phase("REOPEN_ATTEMPTED")
-            bound()
+            released()
             adapter.open_ingress()
             adapter.assert_public(ids)
-            bound()
+            released()
             # Public is already verified. Journal or NAS failure below must
             # never close an otherwise healthy resumed application.
             public_resumed=True
