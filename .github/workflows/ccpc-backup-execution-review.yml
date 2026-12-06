@@ -40,6 +40,12 @@ jobs:
         working-directory: scripts/backup_manager
         run: sudo -n env GITHUB_ACTIONS=true unshare --mount --propagation private /usr/bin/python3 -B test_sites_storage_actual.py
 
+      - name: Actual disposable LVM volume and ext4 identity proof
+        working-directory: scripts/backup_manager
+        run: |
+          command -v pvcreate
+          sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" unshare --mount --propagation private /usr/bin/python3 -B test_storage_lvm_actual.py
+
       - name: Actual disposable systemd process interruption and durable journal proof
         working-directory: scripts/backup_manager
         run: sudo -n env GITHUB_ACTIONS=true /usr/bin/python3 -B test_boot_process_actual.py
