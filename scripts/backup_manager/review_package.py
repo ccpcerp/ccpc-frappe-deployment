@@ -18,7 +18,7 @@ from zipfile import ZipFile,ZipInfo,ZIP_STORED
 
 MODULES=tuple(sorted((
     "active_target","admission_review","attachment_write_barrier","backup_alerts",
-    "backup_set","boot_evidence","boot_history","boot_identity","boot_review",
+    "backup_set","boot_evidence","boot_history","boot_identity","boot_review","boot_topology",
     "capture_local","daily_policy","db_write_barrier","hold_resume","nas_mount",
     "recurring_capture","recurring_lifecycle","retention_preview","runtime_binding",
     "service_control","signal_lifecycle","sites_storage_review","verified_lifecycle",
@@ -130,7 +130,7 @@ def main():
             (Path(temp)/name).write_bytes(data)
         subprocess.run((sys.executable,"-I","-B","-c",
                         "import sys;sys.path.insert(0,sys.argv[1]);"
-                        "import runtime_binding,boot_review,recurring_capture,admission_review,"
+                        "import runtime_binding,boot_review,boot_topology,recurring_capture,admission_review,"
                         "db_write_barrier,nas_mount,retention_preview,backup_alerts",temp),
                        check=True,timeout=30)
     out.mkdir(mode=0o700)

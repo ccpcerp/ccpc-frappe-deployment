@@ -52,6 +52,10 @@ jobs:
         working-directory: scripts/backup_manager
         run: python3 -B test_boot_identity_actual.py
 
+      - name: Actual isolated Docker network and named volume topology proof
+        working-directory: scripts/backup_manager
+        run: python3 -B test_boot_topology_actual.py
+
       - name: Build and verify exact-source review bundle (not deployable)
         run: python3 -B scripts/backup_manager/review_package.py "$GITHUB_WORKSPACE" "$GITHUB_SHA" "$RUNNER_TEMP/ccpc-review-package"
 

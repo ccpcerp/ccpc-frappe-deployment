@@ -1,0 +1,120 @@
+"""Actual disposable isolated bridge and named volume topology proof."""
+import ipaddress
+import json
+import os
+import subprocess
+import time
+import uuid
+from boot_topology import evidence,verify
+from hold_resume import DATA,APPS,DOCKER
+
+def call(*args):
+    return subprocess.run(DOCKER+args,check=True,capture_output=True,timeout=30).stdout.decode().strip()
+
+def one(*args):
+    return json.loads(call(*args))[0]
+
+def reject(fn):
+    try:
+        fn()
+    except RuntimeError:
+        return
+    raise AssertionError("Unsafe topology accepted")
+
+def main():
+    assert os.environ.get("GITHUB_ACTIONS")=="true"
+    prefix="ccpc-topology-ci-"+uuid.uuid4().hex
+    tag="ccpc.fixture="+prefix
+    names={n:prefix+"-"+n for n in ("sites","logs","db-data")}
+    ids={}
+    made=[]
+    network=None
+    outsider=None
+    image=one("image","inspect","mariadb:11.8")["Id"]
+    spec={n:{} for n in DATA+APPS}
+    for n in APPS:
+        spec[n]={"/home/frappe/frappe-bench/sites":names["sites"],
+                 "/home/frappe/frappe-bench/logs":names["logs"]}
+    spec["db"]={"/var/lib/mysql":names["db-data"]}
+    try:
+        network=call("network","create","--driver","bridge","--internal","--label",tag,prefix)
+        net=one("network","inspect",network)
+        assert net["Id"]==network and net["Labels"]["ccpc.fixture"]==prefix
+        ipv4=next(ipaddress.ip_network(x["Subnet"]) for x in net["IPAM"]["Config"]
+                  if ":" not in x["Subnet"])
+        static=str(ipv4.network_address+7)
+        for name in names.values():
+            assert call("volume","create","--label",tag,name)==name
+            made.append(name)
+        # Reserve static frontend endpoint before dynamic addresses are allocated.
+        for n in ("frontend",)+tuple(n for n in DATA+APPS if n!="frontend"):
+            args=["create","--name",prefix+"-"+n,"--label",tag,"--network",network,
+                  "--network-alias","fixture-"+n,"--restart","no","--entrypoint","/bin/sh"]
+            if n=="frontend":
+                args+=["--ip",static]
+            if n!="db":
+                args+=["--tmpfs","/var/lib/mysql"]
+            for dest,name in spec[n].items():
+                args+=["--mount","type=volume,source="+name+",target="+dest]
+            ids[n]=call(*args,image,"-c","trap 'exit 0' TERM; while :; do sleep 1 & wait $!; done")
+        def args():
+            objects={n:one("inspect",cid) for n,cid in ids.items()}
+            running={n:o["State"]["Running"] for n,o in objects.items()}
+            volumes={name:one("volume","inspect",name) for name in made}
+            return (ids,objects,running,one("network","inspect",network),volumes,prefix,spec)
+        pin=evidence(*args())
+        for cid in ids.values():
+            call("start",cid)
+        verify(pin,*args())
+        print("PASS: Actual isolated bridge, static frontend endpoint and shared named volumes matched through start",flush=True)
+        outsider=call("run","-d","--name",prefix+"-unexpected","--label",tag,
+                      "--network",network,"--tmpfs","/var/lib/mysql","--entrypoint","/bin/sh",
+                      image,"-c","exec sleep 60")
+        reject(lambda:verify(pin,*args()))
+        obj=one("inspect",outsider)
+        assert obj["Id"]==outsider and obj["Config"]["Labels"]["ccpc.fixture"]==prefix
+        call("rm","-f","-v",outsider)
+        outsider=None
+        verify(pin,*args())
+        import copy
+        a=list(args())
+        fake=copy.deepcopy(a[4])
+        fake[names["sites"]]["Mountpoint"]="/wrong-volume"
+        a[4]=fake
+        reject(lambda:verify(pin,*a))
+        a=list(args())
+        a[3]=dict(a[3],Internal=False)
+        reject(lambda:verify(pin,*a))
+        print("PASS: Unexpected actual network member, wrong volume mountpoint and non-internal network rejected",flush=True)
+        cid=ids["backend"]
+        deadline=time.monotonic()+10
+        while True:
+            status=call("exec",cid,"cat","/proc/1/status")
+            caught=int(next(x.split()[1] for x in status.splitlines() if x.startswith("SigCgt:")),16)
+            if caught & (1<<14):
+                break
+            assert time.monotonic()<deadline
+            time.sleep(0.1)
+        call("kill","--signal=TERM",cid)
+        deadline=time.monotonic()+10
+        while one("inspect",cid)["State"]["Running"]:
+            assert time.monotonic()<deadline
+            time.sleep(0.1)
+        verify(pin,*args())
+        call("start",cid)
+        verify(pin,*args())
+        print("PASS: Exact network membership and volume identity survive actual application stop and same-ID restart",flush=True)
+    finally:
+        for cid in list(ids.values())+([outsider] if outsider else []):
+            obj=one("inspect",cid)
+            assert obj["Id"]==cid and obj["Config"]["Labels"]["ccpc.fixture"]==prefix
+            call("rm","-f","-v",cid)
+        for name in made:
+            assert one("volume","inspect",name)["Labels"]["ccpc.fixture"]==prefix
+            call("volume","rm",name)
+        if network:
+            assert one("network","inspect",network)["Labels"]["ccpc.fixture"]==prefix
+            call("network","rm",network)
+
+if __name__=="__main__":
+    main()
