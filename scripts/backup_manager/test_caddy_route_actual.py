@@ -2,6 +2,7 @@
 Called only by the hosted disposable proxy test. No production endpoints.
 """
 import copy
+import hashlib
 import http.client
 import json
 import os
@@ -12,7 +13,7 @@ import subprocess
 import time
 from boot_identity import digest
 from caddy_route import verify,loaded
-from public_route import tls_ping
+from public_route import tls_ping,PublicRoute
 from test_caddy_route import fixture
 
 def free_port():
@@ -28,7 +29,7 @@ def cert(root,stem,host):
         "-keyout",str(key),"-out",str(pem)),check=True,capture_output=True,timeout=15)
     return key,pem
 
-def exercise(root,public,route,stop_proxy,start_proxy):
+def exercise(root,public,stop_proxy,start_proxy):
     assert os.geteuid()==0 and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
     binary=Path(os.environ["CCPC_CADDY_BIN"])
     assert binary.is_absolute() and binary.is_file()
@@ -36,6 +37,9 @@ def exercise(root,public,route,stop_proxy,start_proxy):
     public=dict(public,port=free_port())
     key,pem=cert(root,"trusted",public["host"])
     _,wrong=cert(root,"wrong",public["host"])
+    public=dict(public,ca=str(pem),files={**public["files"],str(pem):hashlib.sha256(pem.read_bytes()).hexdigest()})
+    public_pin=digest(public)
+    route=PublicRoute(public,public_pin)
     scope=fixture(public)
     admin=free_port()
     assert admin!=public["port"]
@@ -44,7 +48,8 @@ def exercise(root,public,route,stop_proxy,start_proxy):
     config["admin"]["listen"]="127.0.0.1:"+str(admin)
     config["apps"]["tls"]["certificates"]["load_files"]=[{"certificate":str(pem),"key":str(key)}]
     pin=digest(scope)
-    ca=pem.read_bytes()
+    ca=route.configuration()
+    assert ca==pem.read_bytes()
     cfg=root/"config.json"
     cfg.write_text(json.dumps(config))
     env={"PATH":"/usr/bin:/bin","HOME":str(root),"XDG_DATA_HOME":str(root/"data"),
@@ -63,21 +68,40 @@ def exercise(root,public,route,stop_proxy,start_proxy):
                 assert time.monotonic()<end,"Caddy readiness timeout"
                 time.sleep(.1)
             def check(https=True,cert_bytes=ca):
-                return verify(scope,pin,public,digest(public),cert_bytes,https=https)
+                assert route.configuration()==ca
+                return verify(scope,pin,public,public_pin,cert_bytes,https=https)
             assert check()["https_observed"]
             assert not check(False)["authorized"]
-            for host,trust in (("wrong.example.test",ca),(public["host"],wrong.read_bytes())):
-                try:
-                    tls_ping(host,"127.0.0.1",public["port"],trust)
-                except ssl.SSLCertVerificationError:
-                    pass
-                else:
-                    raise AssertionError("Invalid TLS trust accepted")
+            # Unknown SNI can be rejected by Caddy before any certificate is
+            # sent. Accept only a cert verification failure or the observed
+            # server TLS alert; unrelated socket/timeouts must fail the test.
+            try:
+                tls_ping("wrong.example.test","127.0.0.1",public["port"],ca)
+            except ssl.SSLCertVerificationError:
+                pass
+            except ssl.SSLError as e:
+                assert e.reason in ("TLSV1_ALERT_INTERNAL_ERROR","TLSV1_UNRECOGNIZED_NAME"),str(e)
+            else:
+                raise AssertionError("Unknown TLS hostname accepted")
+            # Correct SNI with wrong trust MUST reach certificate verification.
+            try:
+                tls_ping(public["host"],"127.0.0.1",public["port"],wrong.read_bytes())
+            except ssl.SSLCertVerificationError:
+                pass
+            else:
+                raise AssertionError("Wrong CA accepted")
+            try:
+                check(True,wrong.read_bytes())
+            except RuntimeError as e:
+                assert str(e)=="Caddy CA differs from reviewed public trust pin"
+            else:
+                raise AssertionError("Unpinned CA accepted")
+            assert check()["https_observed"]
             stop_proxy()
             try:
                 check()
-            except (OSError,RuntimeError):
-                pass
+            except RuntimeError as e:
+                assert str(e)=="Public ping status rejected",str(e)
             else:
                 raise AssertionError("Held proxy still admitted through Caddy")
             assert check(False)["loaded_route_verified"]
@@ -85,7 +109,7 @@ def exercise(root,public,route,stop_proxy,start_proxy):
             assert check()["https_observed"]
             # Drift the actual loaded config while retaining functional ping.
             changed=copy.deepcopy(config)
-            changed["apps"]["http"]["servers"]["ccpc"]["routes"].append(
+            changed["apps"]["http"]["servers"]["ccpc"]["routes"].insert(0,
                 {"match":[{"path":["/fixture-extra"]}],"handle":[{"handler":"static_response","body":"fixture"}]})
             c=http.client.HTTPConnection("127.0.0.1",admin,timeout=4)
             try:

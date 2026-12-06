@@ -6,6 +6,7 @@ The caller must authenticate admin listener/process custody independently;
 loopback HTTP is not an authenticated transport. No reload, config mutation,
 DNS change, admission or complete route/fencing authority.
 """
+import hashlib
 import http.client
 import json
 import re
@@ -39,7 +40,7 @@ def validate(scope,pin,public,public_pin):
     admin="127.0.0.1:"+str(scope["admin_port"])
     expected={"admin":{"listen":admin,"config":{"persist":False}},
         "apps":{"http":{"servers":{"ccpc":{"listen":["127.0.0.1:"+str(public["port"])],
-            "automatic_https":{"disable":True},"tls_connection_policies":[{}],
+            "automatic_https":{"disable":True},"protocols":["h1","h2"],"tls_connection_policies":[{}],
             "routes":[{"match":[{"host":[public["host"]]}],"handle":[{
                 "handler":"reverse_proxy","upstreams":[{"dial":public["listen"]}],
                 "headers":{"request":{"set":{"Host":[scope["backend_host"]]}}}
@@ -72,6 +73,8 @@ def verify(scope,pin,public,public_pin,ca,*,https=False):
     def check():
         need(digest(loaded(scope["admin_port"]))==digest(expected),"Loaded Caddy configuration drift")
         need(digest(scope)==pin and digest(public)==public_pin,"Route scope changed")
+    need(type(ca) is bytes and hashlib.sha256(ca).hexdigest()==public["files"][public["ca"]],
+         "Caddy CA differs from reviewed public trust pin")
     check()
     if https:
         need(tls_ping(public["host"],public["address"],public["port"],ca) is True,
