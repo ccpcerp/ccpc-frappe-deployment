@@ -79,6 +79,14 @@ jobs:
         working-directory: scripts/backup_manager
         run: sudo -n env GITHUB_ACTIONS=true /usr/bin/python3 -B test_maintenance_admission_actual.py
 
+  smb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
       - name: Install disposable SMB fixture dependencies (no service autostart)
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
@@ -94,12 +102,22 @@ jobs:
             sudo chmod 755 /usr/sbin/policy-rc.d
             trap 'sudo rm -f /usr/sbin/policy-rc.d' EXIT
           fi
+          sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends samba cifs-utils
           sudo modprobe cifs
 
       - name: Actual isolated encrypted SMB publication and RO readback
         working-directory: scripts/backup_manager
         run: sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" unshare --mount --propagation private --net /usr/bin/python3 -B test_nas_publication_actual.py
+
+  package:
+    needs: [synthetic, smb]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
 
       - name: Build and verify exact-source review bundle (not deployable)
         run: python3 -B scripts/backup_manager/review_package.py "$GITHUB_WORKSPACE" "$GITHUB_SHA" "$RUNNER_TEMP/ccpc-review-package"

@@ -50,7 +50,16 @@ def guard(root,pin,*,diagnose=False):
     # journal checks run in RuntimeAdmission, including current worker PID.
     with patch("storage_identity.verify_storage_scope",return_value=("synthetic-storage",)):
         admission=load(root,pin)
-        return admission.verify() if diagnose else admission.allowed()
+        if diagnose:
+            return admission.verify()
+        try:
+            return admission.verify() is True
+        except Exception as exc:
+            # Fixture-only diagnostics, never modify the permit decision.
+            # No object inspection output or environment values.
+            with (root/"guard-denials.log").open("a") as log:
+                log.write(type(exc).__name__+": "+str(exc)[:200]+"\n")
+            return False
 
 def gate(root,pin,s,a):
     command=(sys.executable,"-B",str(Path(__file__).resolve()),"guard",str(root),pin)
@@ -148,9 +157,14 @@ def exercise(ids,network,prefix,spec,topology_pin):
                     assert run("systemctl","start",a,check=False).returncode!=0
                     assert closed(port)
                 try:
+                    # Only the pending-boot crash scenario needs a live
+                    # pending worker. Other scenarios start from a stable
+                    # completed boot receipt, not a concurrent journal edit.
                     child=launch(directory)
-                    for phase in BOOT[:-1]:
+                    for phase in (BOOT[:-1] if mode=="boot-crash" else BOOT):
                         j.mark(phase)
+                    if mode!="boot-crash":
+                        stop_child(child)
                     assert guard(root,configpin,diagnose=True)
                     for name,content in files.items():
                         f=Path("/run/systemd/system")/name
@@ -166,8 +180,6 @@ def exercise(ids,network,prefix,spec,topology_pin):
                         reject_direct()
                         print("PASS: Actual scoped socket revoked after pending boot worker SIGKILL",flush=True)
                         continue
-                    j.mark("PUBLIC_VERIFIED")
-                    stop_child(child)
                     assert guard(root,configpin,diagnose=True)
                     if mode=="daily-crash":
                         p=root/"daily/daily-2026-12-06"
@@ -207,6 +219,9 @@ def exercise(ids,network,prefix,spec,topology_pin):
                         reject_direct()
                         print("PASS: Actual enrolled frontend health loss revokes ingress and denies direct activation",flush=True)
                 except Exception:
+                    denial=root/"guard-denials.log"
+                    if denial.is_file():
+                        print("Fixture guard denials:",denial.read_text()[-3000:],flush=True)
                     # Limit diagnostics to the exact disposable units; do not
                     # print inspect objects, credentials or unrelated logs.
                     for name in (g,s,a):
