@@ -5,7 +5,6 @@ from pathlib import Path
 import sys
 import tarfile
 import frappe
-from frappe.utils.file_manager import save_file
 from frappe.utils.password import set_encrypted_password,get_decrypted_password
 
 SOURCE="ci-ccpc-recovery-source.localhost"
@@ -57,8 +56,18 @@ def seed():
                             item_group=GROUP,stock_uom="Nos",is_stock_item=1))
     doc.insert()
     for private,(name,contents) in FILES.items():
-        f=save_file(name,contents,"Item",doc.name,is_private=int(private))
-        assert f.file_url==("/private/files/" if private else "/files/")+name
+        # Insert content once through the File controller; the legacy helper
+        # prewrites the blob before File.before_insert can allocate its name.
+        dest=Path(SOURCE)/("private" if private else "public")/"files"/name
+        assert not dest.exists() and not dest.is_symlink()
+        assert not frappe.db.exists("File",{"file_name":name})
+        f=frappe.get_doc(dict(doctype="File",file_name=name,content=contents,
+                              attached_to_doctype="Item",attached_to_name=doc.name,
+                              is_private=int(private))).insert()
+        expected=("/private/files/" if private else "/files/")+name
+        assert f.file_name==name and f.file_url==expected and int(f.is_private)==int(private), "Unexpected synthetic attachment identity"
+        assert dest.read_bytes()==contents
+        print("PASS: validated "+("private" if private else "public")+" attachment written once",flush=True)
     set_encrypted_password("User","Administrator",SECRET,"api_secret")
     frappe.db.commit()
     print("PASS: synthetic ERPNext Item, linked File records and encrypted Frappe field",flush=True)
