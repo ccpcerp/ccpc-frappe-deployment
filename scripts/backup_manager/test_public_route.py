@@ -1,0 +1,82 @@
+import hashlib
+import ssl
+import subprocess
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from http.server import HTTPServer,BaseHTTPRequestHandler
+from unittest.mock import patch
+from boot_identity import digest
+from public_route import PublicRoute,validate,tls_ping,COMMON,GATE,SOCKET,SERVICE
+
+class RouteTests(unittest.TestCase):
+    def setUp(self):
+        g,s,a="ccpc-test-gate.service","ccpc-test.socket","ccpc-test.service"
+        def props(unit,keys):
+            return dict({k:"" for k in keys},Id=unit,LoadState="loaded",NeedDaemonReload="no",
+                        FragmentPath="/etc/systemd/system/"+unit)
+        p={g:props(g,GATE),s:props(s,SOCKET),a:props(a,SERVICE)}
+        p[g].update(Type="notify",NotifyAccess="main",Restart="no",WatchdogUSec="12s")
+        p[s].update(BindsTo=g,After=g,Accept="no",Service=a,Listen="127.0.0.1:8080 (Stream)")
+        p[a].update(BindsTo=g+" "+s,After=g+" "+s,Restart="no",PrivateNetwork="no")
+        self.data=b"fixture"
+        self.scope=dict(schema=1,host="erp.example.test",address="192.168.50.186",port=443,
+                        ca="/etc/ccpc/ca.pem",gate=g,socket=s,service=a,properties=p,
+                        files={path:hashlib.sha256(self.data).hexdigest() for path in
+                               ["/etc/ccpc/ca.pem"]+[x["FragmentPath"] for x in p.values()]})
+        self.pin=digest(self.scope)
+    def test_policy_and_pin(self):
+        self.assertEqual(validate(self.scope,self.pin),self.scope)
+        self.scope["properties"][self.scope["socket"]]["BindsTo"]=""
+        with self.assertRaises(RuntimeError):
+            validate(self.scope,digest(self.scope))
+    def test_configuration_and_dns(self):
+        h=PublicRoute(self.scope,self.pin)
+        with patch("public_route.trusted_bytes",return_value=self.data),patch(
+                "public_route.unit_properties",side_effect=lambda u,k:self.scope["properties"][u]),patch(
+                "public_route.socket.getaddrinfo",return_value=[(0,0,0,"",("127.0.0.1",443))]),patch(
+                "public_route.tls_ping") as ping:
+            self.assertEqual(h.configuration(),self.data)
+            with self.assertRaises(RuntimeError):
+                h.public_verified()
+            ping.assert_not_called()
+        with patch("public_route.trusted_bytes",return_value=b"changed"):
+            with self.assertRaises(RuntimeError):
+                h.configuration()
+
+class ActualTLS(unittest.TestCase):
+    def test_verified_tls_and_negative_cases(self):
+        with tempfile.TemporaryDirectory(prefix="ccpc-tls-ci-") as tmp:
+            root=Path(tmp)
+            def cert(host,stem):
+                key=root/(stem+".key"); pem=root/(stem+".pem")
+                subprocess.run(("/usr/bin/openssl","req","-x509","-newkey","rsa:2048","-nodes",
+                                "-days","1","-subj","/CN="+host,"-addext","subjectAltName=DNS:"+host,
+                                "-keyout",str(key),"-out",str(pem)),check=True,capture_output=True,timeout=15)
+                return key,pem
+            key,pem=cert("erp.example.test","trusted")
+            _,wrong=cert("erp.example.test","wrong")
+            class Handler(BaseHTTPRequestHandler):
+                def do_GET(self):
+                    if self.path!="/api/method/ping" or self.headers["Host"]!="erp.example.test":
+                        self.send_error(404);return
+                    raw=b'{"message":"pong"}'
+                    self.send_response(200);self.send_header("Content-Type","application/json")
+                    self.send_header("Content-Length",str(len(raw)));self.end_headers();self.wfile.write(raw)
+                def log_message(self,*args): pass
+            server=HTTPServer(("127.0.0.1",0),Handler)
+            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(pem,key)
+            server.socket=ctx.wrap_socket(server.socket,server_side=True)
+            thread=threading.Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            try:
+                port=server.server_port
+                self.assertTrue(tls_ping("erp.example.test","127.0.0.1",port,pem.read_bytes()))
+                with self.assertRaises(ssl.SSLCertVerificationError):
+                    tls_ping("wrong.example.test","127.0.0.1",port,pem.read_bytes())
+                with self.assertRaises(ssl.SSLCertVerificationError):
+                    tls_ping("erp.example.test","127.0.0.1",port,wrong.read_bytes())
+            finally:
+                server.shutdown();server.server_close();thread.join(timeout=5)
