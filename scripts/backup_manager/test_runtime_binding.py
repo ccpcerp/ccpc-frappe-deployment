@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from datetime import date
 from boot_evidence import kernel_boot_id,intent
+from maintenance_admission import allowed
 from boot_identity import digest
 from runtime_binding import Binding,make_enrollment,enroll
 from boot_review import execute as boot_execute,ORDER
@@ -76,7 +77,10 @@ class BindingTests(unittest.TestCase):
         self.assertEqual(self.boot_run(),"PUBLIC_VERIFIED")
         self.assertEqual(self.daily_run()["status"],"COMPLETE")
         self.assertEqual(self.daily_run(slot=date(2026,12,7))["status"],"COMPLETE")
-        self.assertEqual(intent(self.root/"daily/daily-2026-12-06/intent.json")["schema"],2)
+        record=intent(self.root/"daily/daily-2026-12-06/intent.json")
+        self.assertEqual(record["schema"],2)
+        epoch=record["epoch"]
+        self.assertTrue(allowed(self.root/"daily",self.pin,IDS,{epoch},epoch))
         with self.assertRaises(RuntimeError):
             self.daily_run()
     def test_epoch_change_during_hold(self):
@@ -85,6 +89,8 @@ class BindingTests(unittest.TestCase):
             self.daily_run(change=True)
         self.assertFalse(self.a.ingress)
         self.assertNotIn("start_backend",self.a.calls)
+        epoch=intent(self.root/"daily/daily-2026-12-06/intent.json")["epoch"]
+        self.assertFalse(allowed(self.root/"daily",self.pin,IDS,{epoch},epoch))
     def test_no_boot_or_failed_boot(self):
         with self.assertRaises(RuntimeError):
             self.daily_run()

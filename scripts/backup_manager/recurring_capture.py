@@ -15,6 +15,7 @@ from backup_set import verify
 from capture_local import encode, private_dir, syncdir
 from hold_resume import APPS, Journal, exclusive_lock, start_plan, validate_ids
 from recurring_lifecycle import stop_command
+from maintenance_admission import worker_receipt
 
 
 class RunHeld(RuntimeError):
@@ -89,6 +90,8 @@ def execute(ids, target, slot_date, lock_path, runs_root, adapter, capture, publ
         if binding is not None:
             intent.update(schema=2,epoch=epoch)
         write_private(directory/"intent.json",encode(intent))
+        if binding is not None:
+            write_private(directory/"admission-worker.json",encode(worker_receipt(epoch)))
         candidate=directory/"candidate-quarantine"
         candidate.mkdir(mode=0o700)
         syncdir(directory)

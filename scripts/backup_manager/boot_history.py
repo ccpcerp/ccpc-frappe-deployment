@@ -55,7 +55,7 @@ def read_markers(path, kind):
         phases=[]
         for name in names:
             if (kind=="daily" and name in ("intent.json","candidate-quarantine",
-                    "local-verified.json","publication-eligible.json")
+                    "local-verified.json","publication-eligible.json","admission-worker.json")
                     or kind=="boot" and name in ("intent.json","runtime-epoch.json")):
                 side=os.stat(name,dir_fd=fd,follow_symlinks=False)
                 need(side.st_uid==os.geteuid() and not side.st_mode&0o077

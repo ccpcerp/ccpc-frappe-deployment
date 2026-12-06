@@ -56,6 +56,10 @@ jobs:
         working-directory: scripts/backup_manager
         run: python3 -B test_boot_topology_actual.py
 
+      - name: Actual maintenance admission hold, resume and worker interruption
+        working-directory: scripts/backup_manager
+        run: sudo -n env GITHUB_ACTIONS=true /usr/bin/python3 -B test_maintenance_admission_actual.py
+
       - name: Build and verify exact-source review bundle (not deployable)
         run: python3 -B scripts/backup_manager/review_package.py "$GITHUB_WORKSPACE" "$GITHUB_SHA" "$RUNNER_TEMP/ccpc-review-package"
 
