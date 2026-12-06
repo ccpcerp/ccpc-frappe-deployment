@@ -10,7 +10,7 @@ import tempfile
 from boot_evidence import verify_boot_mount
 from filesystem_release import observe as observe_release,verify as verify_release
 from boot_identity import digest
-from writer_observation import verify as verify_writers
+from writer_observation import verify as verify_writers,observe as observe_writers
 from sites_storage_review import (compare,dev,snapshot,verify_mount,rollback_decision,
     installation_review,original_evidence,review_digest,INSTALL_PHASES)
 
@@ -170,9 +170,14 @@ def main():
             import select
             writer_file=source/"writer-fixture"
             writer_file.write_bytes(b"x"*4096)
-            code=("import os,sys,mmap; mode=sys.argv[1]; "
+            # libc mmap retains no duplicate descriptor (unlike Python mmap).
+            code=("import os,sys,ctypes; mode=sys.argv[1]; "
                   "fd=os.open(sys.argv[2],os.O_RDONLY if mode=='read' else os.O_RDWR); "
-                  "mapping=mmap.mmap(fd,4096,access=mmap.ACCESS_WRITE) if mode=='map' else None; "
+                  "lib=ctypes.CDLL(None,use_errno=True); "
+                  "lib.mmap.argtypes=[ctypes.c_void_p,ctypes.c_size_t,ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_long]; "
+                  "lib.mmap.restype=ctypes.c_void_p; "
+                  "mapping=lib.mmap(None,4096,3,1,fd,0) if mode=='map' else None; "
+                  "assert mode!='map' or mapping not in (None,ctypes.c_void_p(-1).value); "
                   "os.close(fd) if mode=='map' else None; "
                   "print('READY',flush=True); sys.stdin.read()")
             for mode in ("read","write","map"):
@@ -184,6 +189,17 @@ def main():
                     writer_scope=dict(schema=1,filesystem=release_pin,
                                        processes=[list(process_identity(worker.pid))])
                     writer_pin=digest(writer_scope)
+                    import time
+                    target=tuple(map(int,d.split(":")))
+                    observed=observe_writers(writer_scope["processes"],target,time.monotonic()+5)
+                    fd_count=sum(fd for _,threads in observed for _,fd,maps in threads)
+                    map_count=sum(maps for _,threads in observed for _,fd,maps in threads)
+                    if mode=="map":
+                        assert fd_count==0 and map_count>0, "Mapping-only fixture not isolated"
+                    elif mode=="write":
+                        assert fd_count>0 and map_count==0
+                    else:
+                        assert fd_count==map_count==0
                     if mode=="read":
                         checked=verify_writers(writer_scope,writer_pin,scope,release_pin)
                         assert checked["writable_handles_absent_in_observations"]
@@ -202,7 +218,7 @@ def main():
             # Restore original directory mtime before later tree comparison.
             os.utime(source,ns=(1700000000123456789,1700000000123456789))
             assert snapshot(source)==before
-            print("PASS: Actual enrolled read-only handle accepted; writable descriptor and shared mapping denied",flush=True)
+            print("PASS: Actual read-only handle accepted; writable descriptor and mapping-only writer independently denied",flush=True)
             # Same filesystem/contents but an alternate mount instance.
             # Keep the original mounted so the kernel cannot reuse its ID.
             alias=p/"replacement"; alias.mkdir()
