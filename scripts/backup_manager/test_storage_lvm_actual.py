@@ -35,7 +35,7 @@ def reject(fn):
 from contextlib import contextmanager
 
 @contextmanager
-def fixture_db():
+def fixture_db(after_release):
     """One exact new isolated MariaDB container, never a live DB selector."""
     from fixture_db_ready import await_fixture
     from test_db_write_barrier_actual import call
@@ -112,13 +112,113 @@ def fixture_db():
         assert sql("SELECT COUNT(*) FROM ccpc_fixture.proof").stdout.strip()==b"2"
         assert verify_db_release(db,pin,quiet=True)==result
         print("PASS: Actual same-epoch DB release, strict quiet, restored synthetic writing and no authority",flush=True)
+        after_release(db,client)
     finally:
         # Remove only the exact verified disposable container; no prune.
         inspect()
         call(*base,"rm","-f","-v",cid)
 
 
-def exercise_release_writers(root,mount):
+def exercise_review(root,storage,identity,db,client,fs,writers):
+    """Hybrid coordinator test: real journal, lock, DB, LV, ext4 and writer
+    providers; synthetic remaining runtime enrollment, ingress and Caddy.
+    Not an end-to-end deployment or full runtime acceptance test.
+    """
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from boot_identity import digest
+    from boot_evidence import private,kernel_boot_id,read_markers,intent
+    from boot_history import DAILY_HEAD,pair
+    from hold_resume import Journal,exclusive_lock,APPS,DATA
+    from recurring_capture import write_private
+    from capture_local import encode,syncdir
+    from storage_identity import StorageGuard
+    from maintenance_release_review import review
+    from db_write_barrier import GlobalReadLock
+    review_root=root/"review-fixture"
+    review_root.mkdir(mode=0o700)
+    lock=review_root/"lock"
+    lock.touch(mode=0o600)
+    daily=review_root/"daily"
+    daily.mkdir(mode=0o700)
+    boot=kernel_boot_id()
+    ids={n:format(i+1,"064x") for i,n in enumerate(APPS+DATA)}
+    ids["db"]=db["container"]
+    profiles={n:"a"*64 for n in ids}
+    profiles["db"]=db["profile"]
+    record={"ids":ids,"profiles":profiles}
+    epoch_record={"data":{"db":{"pid":db["pid"],"started_at":db["started_at"]}}}
+    epoch=digest(epoch_record)
+    enrolled="b"*64
+    slot="2026-12-06"
+    directory=daily/("daily-"+slot)
+    journal=Journal(directory)
+    record_intent=dict(schema=2,target=enrolled,slot=slot,ids=ids,
+                       mode="recurring-review",epoch=epoch)
+    write_private(directory/"intent.json",encode(record_intent))
+    (directory/"candidate-quarantine").mkdir(mode=0o700)
+    # The historical phase prefix is seeded test evidence, not a claim
+    # that the synthetic app/ingress actions occurred.
+    phases=DAILY_HEAD+("CAPTURE_REJECTED",)+pair("RELEASE",("files","db"))
+    for phase in phases:
+        journal.mark(phase)
+    syncdir(directory)
+    config=dict(schema=2,storage=storage,public={"socket":"fixture.socket","service":"fixture.service"},
+                caddy_listener={"evidence":{"process":identity}})
+    cp=digest(config)
+    scope=dict(schema=1,configuration=cp,slot=slot,journal=list(private(directory)),
+               phases=list(phases),database=db,filesystem=fs,writers=writers)
+    pin=digest(scope)
+    guard=StorageGuard(storage,digest(storage),lambda:{"fixture":tuple(identity)})
+    runtime=SimpleNamespace(check_boot_storage=guard,daemon_epoch=lambda:{"fixture":identity})
+    binding=SimpleNamespace(root=review_root,lock=lock,pinned=enrolled,runtime_scope=runtime,
+        record=lambda:record,history=lambda r:{boot:epoch_record},
+        check_boot_epoch=lambda *a:epoch,snapshot=lambda r:({}, {n:n in DATA for n in ids}))
+    def snapshot():
+        return {p.name:(p.stat().st_ino,p.read_bytes()) for p in directory.iterdir() if p.is_file()}
+    before=snapshot()
+    def invoke():
+        return review(config,cp,scope,pin)
+    def denied(fn,message):
+        try:
+            fn()
+        except RuntimeError as e:
+            assert str(e)==message,str(e)
+        else:
+            raise AssertionError("Expected coordinator denial: "+message)
+    # Only these three boundaries are simulated. Real DB/filesystem,
+    # cgroup scans, journal reads, boot ID, storage guard and flock run.
+    with patch("maintenance_release_review.build_binding",return_value=binding), \
+         patch("maintenance_release_review.observe_caddy",return_value={"authorized":False}), \
+         patch("maintenance_release_review.unit_properties",return_value={"ActiveState":"inactive"}):
+        result=invoke()
+        assert result["status"]=="HELD_RELEASE_REVIEW_ONLY"
+        for key in ("specific_db_session_absent","strict_db_quiet_observed",
+                    "filesystem_rw_observed","enrolled_writer_observation_clear","journal_matches_pin"):
+            assert result[key] is True
+        for key in ("all_barriers_clear","complete_writer_exclusion","restart_authorized",
+                    "admission_authorized","publication_authorized","replay_authorized"):
+            assert result[key] is False
+        assert snapshot()==before
+        with GlobalReadLock(client):
+            denied(invoke,"Other database sessions present")
+        assert invoke()==result
+        with exclusive_lock(lock):
+            try:
+                invoke()
+            except BlockingIOError:
+                pass
+            else:
+                raise AssertionError("Concurrent reviewer accepted")
+        assert snapshot()==before
+        journal.mark("BOTH_BARRIERS_RELEASED")
+        denied(invoke,"Held journal changed")
+        assert read_markers(directory,"daily")==phases+("BOTH_BARRIERS_RELEASED",)
+        assert intent(directory/"intent.json")==record_intent
+    print("PASS: HYBRID held-release coordinator with actual DB/LV/ext4/cgroup/journal/flock; extra DB session, lock contention and changed journal denied; runtime/ingress/Caddy synthetic",flush=True)
+
+
+def exercise_release_writers(root,mount,storage):
     """Actual ext4 + exact cgroup + writer scan; no production daemon enrollment."""
     import time
     from boot_identity import digest
@@ -184,7 +284,7 @@ def exercise_release_writers(root,mount):
                         "all_barriers_clear","authorized"):
                 assert result[key] is False
         clean()
-        with fixture_db() as held_db:
+        with fixture_db(lambda db,client:exercise_review(root,storage,identity,db,client,fs,writers)) as held_db:
             run("mount","-o","remount,ro",str(mount))
             assert verify_fs(fs,fp,"ro")["readonly_observed"]
             reject(clean)
@@ -292,7 +392,7 @@ def main():
             run("mount","-o","remount,rw",str(mount))
             assert guard()==guard()
             print("PASS: Actual pinned combined storage and process view; wrong scope and RO mount rejected",flush=True)
-            exercise_release_writers(root,mount)
+            exercise_release_writers(root,mount,scope)
             (mount/"fixture").write_bytes(b"disposable")
             print("PASS: Actual LVM VG/LV kernel UUID, single linear loop-backed fixture, ext4 mount; wrong LV and raw PV rejected",flush=True)
         finally:
