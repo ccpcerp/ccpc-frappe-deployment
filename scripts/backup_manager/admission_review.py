@@ -79,7 +79,26 @@ def stop_and_observe(socket_unit,service_unit,*,timeout):
     return True
 
 
-def supervise(command,socket_unit,service_unit,*,check_timeout,stop_timeout,interval):
+def supervisor_cycle(command,socket_unit,service_unit,*,transition_root,check_timeout,stop_timeout):
+    """Never let a denied observation escape into a later reopen generation.
+
+    Keep the distinct transition guard until the stop is acknowledged.
+    A cooperating worker cannot commit its new reopen marker until that
+    decision is finished. Failure exits the gate; no stale permit reuse.
+    """
+    from hold_resume import transition_guard
+    _validate_pair(socket_unit,service_unit)
+    if not (0<check_timeout<=120 and 0<stop_timeout<=15):
+        raise ValueError("Invalid supervisor timing")
+    with transition_guard(transition_root,timeout=.5):
+        if bounded_check(command,check_timeout):
+            return True
+        if stop_and_observe(socket_unit,service_unit,timeout=stop_timeout) is not True:
+            raise RuntimeError("Ingress stop not acknowledged")
+        return False
+
+
+def supervise(command,socket_unit,service_unit,*,transition_root,check_timeout,stop_timeout,interval):
     """Long-lived review supervisor, called only with independently reviewed
     exact unit names/checker. Systemd BindsTo and WatchdogSec are required;
     this does not install units, open ingress or authorize replay.
@@ -90,8 +109,10 @@ def supervise(command,socket_unit,service_unit,*,check_timeout,stop_timeout,inte
     _validate_pair(socket_unit,service_unit)
     if not (0<check_timeout<=120 and 0<stop_timeout<=15 and 0<interval<=10):
         raise ValueError("Invalid supervisor timing")
-    if not bounded_check(command,check_timeout):
-        raise RuntimeError("Initial admission denied")
+    from hold_resume import transition_guard
+    with transition_guard(transition_root,timeout=.5):
+        if not bounded_check(command,check_timeout):
+            raise RuntimeError("Initial admission denied")
     addr=os.environ["NOTIFY_SOCKET"]
     if addr.startswith("@"):
         addr="\0"+addr[1:]
@@ -101,9 +122,8 @@ def supervise(command,socket_unit,service_unit,*,check_timeout,stop_timeout,inte
         sock.sendall(b"READY=1")
         acknowledged=False
         while True:
-            if not bounded_check(command,check_timeout):
-                if stop_and_observe(socket_unit,service_unit,timeout=stop_timeout) is not True:
-                    raise RuntimeError("Ingress stop not acknowledged")
+            if not supervisor_cycle(command,socket_unit,service_unit,transition_root=transition_root,
+                                    check_timeout=check_timeout,stop_timeout=stop_timeout):
                 if not acknowledged:
                     print("INGRESS STOP: exact units inactive; no pending jobs observed",flush=True)
                 acknowledged=True

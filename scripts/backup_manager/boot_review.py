@@ -7,7 +7,7 @@ not replayed. No backup, restore, remount, replacement or rollback operation.
 from pathlib import Path
 import os
 import re
-from hold_resume import APPS, DATA, DOCKER, Journal, exclusive_lock, validate_ids
+from hold_resume import APPS, DATA, DOCKER, Journal, exclusive_lock, validate_ids, transition_guard
 
 ORDER = DATA + APPS
 
@@ -95,7 +95,11 @@ def execute(ids, boot_id, lock_path, root, adapter, *, binding=None, storage_gua
             if binding is not None:
                 binding.check_public_config()
             # Scoped binding sealed the current boot worker receipt with the epoch.
-            j.mark("ADMISSION_ATTEMPTED")
+            if binding is not None:
+                with transition_guard(binding.root):
+                    j.mark("ADMISSION_ATTEMPTED")
+            else:
+                j.mark("ADMISSION_ATTEMPTED")
             adapter.open_ingress()
             adapter.assert_public(ids)
             if binding is not None:

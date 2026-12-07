@@ -1,6 +1,6 @@
 import sys
 import unittest
-from admission_review import bounded_check,supervise,stop_and_observe
+from admission_review import bounded_check,supervise,stop_and_observe,supervisor_cycle
 
 class SupervisorTests(unittest.TestCase):
     def test_checker_failure_and_timeout(self):
@@ -9,10 +9,14 @@ class SupervisorTests(unittest.TestCase):
         self.assertFalse(bounded_check((sys.executable,"-c","import time;time.sleep(5)"),.1))
         self.assertFalse(bounded_check(("/missing-ccpc-checker",),1))
     def test_wrong_unit_pair_and_initial_denial(self):
-        with self.assertRaises(ValueError):
-            supervise(("false",),"ccpc-x.socket","ccpc-y.service",check_timeout=1,stop_timeout=1,interval=.1)
-        with self.assertRaises(RuntimeError):
-            supervise(("/usr/bin/false",),"ccpc-x.socket","ccpc-x.service",check_timeout=1,stop_timeout=1,interval=.1)
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            with self.assertRaises(ValueError):
+                supervise(("false",),"ccpc-x.socket","ccpc-y.service",transition_root=root,check_timeout=1,stop_timeout=1,interval=.1)
+            with self.assertRaisesRegex(RuntimeError,"Initial admission denied"):
+                supervise(("/usr/bin/false",),"ccpc-x.socket","ccpc-x.service",transition_root=root,check_timeout=1,stop_timeout=1,interval=.1)
 
     def test_stop_acknowledges_exact_inactive_units_without_reopening(self):
         from types import SimpleNamespace
@@ -54,3 +58,73 @@ class SupervisorTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 stop_and_observe(s,"ccpc-y.service",timeout=2)
             run.assert_not_called()
+
+    def test_reopen_marker_waits_for_inflight_denial_and_stop(self):
+        import tempfile
+        import threading
+        from pathlib import Path
+        from unittest.mock import patch
+        from hold_resume import transition_guard,Journal
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            daily=root/"daily"
+            daily.mkdir(mode=0o700)
+            journal=Journal(daily/"daily-2026-12-07")
+            journal.mark("CANDIDATE_READY")
+            entered=threading.Event()
+            release=threading.Event()
+            attempted=threading.Event()
+            results=[]
+            errors=[]
+            def stop(*args,**kwargs):
+                entered.set()
+                if not release.wait(2):
+                    raise RuntimeError("Fixture stop release timeout")
+                self.assertFalse((journal.directory/"002-REOPEN_ATTEMPTED").exists())
+                return True
+            def gate():
+                try:
+                    results.append(supervisor_cycle(("false",),"ccpc-x.socket","ccpc-x.service",
+                          transition_root=root,check_timeout=1,stop_timeout=1))
+                except BaseException as exc:
+                    errors.append(exc)
+            def reopen():
+                try:
+                    attempted.set()
+                    with transition_guard(root):
+                        journal.mark("REOPEN_ATTEMPTED")
+                except BaseException as exc:
+                    errors.append(exc)
+            with patch("admission_review.bounded_check",return_value=False),patch(
+                    "admission_review.stop_and_observe",side_effect=stop):
+                g=threading.Thread(target=gate,daemon=True)
+                w=threading.Thread(target=reopen,daemon=True)
+                g.start()
+                try:
+                    self.assertTrue(entered.wait(2))
+                    w.start()
+                    self.assertTrue(attempted.wait(1))
+                    self.assertFalse((journal.directory/"002-REOPEN_ATTEMPTED").exists())
+                finally:
+                    release.set()
+                    g.join(3)
+                    if w.ident is not None:
+                        w.join(3)
+                self.assertFalse(g.is_alive() or w.is_alive())
+                self.assertEqual(errors,[])
+                self.assertEqual(results,[False])
+                self.assertTrue((journal.directory/"002-REOPEN_ATTEMPTED").is_file())
+
+    def test_transition_contention_fails_closed_without_checker_or_stop(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from hold_resume import transition_guard
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            with transition_guard(root),patch("admission_review.bounded_check") as check,patch("admission_review.stop_and_observe") as stop:
+                with self.assertRaisesRegex(RuntimeError,"Journal guard contention timeout"):
+                    supervisor_cycle(("true",),"ccpc-x.socket","ccpc-x.service",
+                          transition_root=root,check_timeout=1,stop_timeout=1)
+                check.assert_not_called()
+                stop.assert_not_called()

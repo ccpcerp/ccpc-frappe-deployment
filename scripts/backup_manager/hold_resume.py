@@ -77,6 +77,27 @@ def journal_guard(root, *, write):
     or deny; contention timeout is not permission to reuse old evidence.
     Requires local Linux filesystem flock semantics and cooperating writers.
     """
+    with _directory_guard(root,write=write,timeout=.5):
+        yield
+
+
+@contextmanager
+def transition_guard(root, *, timeout=10):
+    """Serialize a supervisor decision/stop and a new reopen marker.
+
+    Use the enrolled binding root, NOT its boots/daily journal parents.
+    The coordinator holds this only for the durable marker; never through
+    systemctl start or an admission check that might depend on the gate.
+    Supervisor holds it across its bounded checker and stop observation.
+    Both sides must cooperate; no protection against unrelated writers.
+    """
+    require(0<timeout<=10,"Invalid transition guard deadline")
+    with _directory_guard(root,write=True,timeout=timeout):
+        yield
+
+
+@contextmanager
+def _directory_guard(root, *, write, timeout):
     require(type(write) is bool,"Invalid journal guard mode")
     root=Path(root)
     require(root.is_absolute() and root.resolve()==root,"Unsafe journal guard path")
@@ -91,7 +112,7 @@ def journal_guard(root, *, write):
             require((now.st_dev,now.st_ino)==identity and stat.S_ISDIR(now.st_mode)
                     and now.st_uid==os.geteuid() and stat.S_IMODE(now.st_mode)==0o700
                     and root.resolve()==root,"Journal guard directory changed")
-        deadline=time.monotonic()+.5
+        deadline=time.monotonic()+timeout
         op=(fcntl.LOCK_EX if write else fcntl.LOCK_SH)|fcntl.LOCK_NB
         while True:
             require(time.monotonic()<deadline,"Journal guard contention timeout")

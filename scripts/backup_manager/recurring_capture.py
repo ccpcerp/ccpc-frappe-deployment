@@ -13,7 +13,7 @@ import re
 
 from backup_set import verify
 from capture_local import encode, private_dir, syncdir
-from hold_resume import APPS, Journal, exclusive_lock, start_plan, validate_ids, journal_guard
+from hold_resume import APPS, Journal, exclusive_lock, start_plan, validate_ids, journal_guard, transition_guard
 from recurring_lifecycle import stop_command
 from maintenance_admission import worker_receipt
 
@@ -208,7 +208,13 @@ def execute(ids, target, slot_date, lock_path, runs_root, adapter, capture, publ
             phase("CANDIDATE_READY")
             if binding is not None:
                 binding.check_public_config()
-            phase("REOPEN_ATTEMPTED")
+            if binding is not None:
+                # Drain any previous supervisor deny/stop decision before
+                # exposing the new permit-bearing journal prefix.
+                with transition_guard(binding.root):
+                    phase("REOPEN_ATTEMPTED")
+            else:
+                phase("REOPEN_ATTEMPTED")
             released()
             adapter.open_ingress()
             adapter.assert_public(ids)

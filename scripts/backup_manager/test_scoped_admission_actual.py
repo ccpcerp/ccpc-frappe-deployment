@@ -19,7 +19,7 @@ from boot_evidence import intent,kernel_boot_id
 from boot_history import BOOT,DAILY_BAD
 from boot_identity import digest,data_epoch
 from capture_local import encode,syncdir
-from hold_resume import Journal
+from hold_resume import Journal,transition_guard
 from maintenance_admission import worker_receipt
 from recurring_capture import write_private
 from runtime_binding import Binding,RuntimeScope,RuntimeAdmission,make_enrollment,enroll
@@ -63,7 +63,7 @@ def guard(root,pin,*,diagnose=False):
 
 def gate(root,pin,s,a):
     command=(sys.executable,"-B",str(Path(__file__).resolve()),"guard",str(root),pin)
-    supervise(command,s,a,check_timeout=5,stop_timeout=3,interval=.15)
+    supervise(command,s,a,transition_root=root,check_timeout=5,stop_timeout=3,interval=.15)
 
 def worker(directory,epoch):
     write_private(directory/"admission-worker.json",encode(worker_receipt(epoch)))
@@ -240,15 +240,19 @@ def exercise(ids,network,prefix,spec,topology_pin):
                         d.mark("HOLD_ATTEMPTED")
                         acknowledged_hold()
                         reject_direct()
-                        for phase in DAILY_BAD[2:-1]:
+                        for phase in DAILY_BAD[2:-2]:
                             d.mark(phase)
+                        assert DAILY_BAD[-2]=="REOPEN_ATTEMPTED"
+                        with transition_guard(root):
+                            d.mark("REOPEN_ATTEMPTED")
                         assert guard(root,configpin,diagnose=True)
-                        # The gate stays alive during maintenance, and the
-                        # coordinator (not supervisor) initiates reopening.
-                        time.sleep(0.5)
+                        # Reopen immediately after the guarded marker; no
+                        # fixture sleep to let a stale stop request drain.
+                        # The coordinator, not the supervisor, opens ingress.
                         run("systemctl","reset-failed",s,a,check=False)
                         run("systemctl","start",s)
                         wait(lambda:probe(port))
+                        print("PASS: Actual scoped immediate reopen after guarded transition; no settling sleep",flush=True)
                         stop_child(child)
                         acknowledged_hold()
                         reject_direct()
