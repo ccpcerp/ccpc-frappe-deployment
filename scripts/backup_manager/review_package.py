@@ -103,11 +103,8 @@ def verify(raw,commit,expected_sha):
             compile(b,n,"exec")
     return files
 
-def stage(archive,commit,expected_sha,out):
-    """Offline source staging only. Independent trusted verifier and pins
-    required. Never import staged modules, enroll, install or execute.
-    Incomplete output is retained; no reuse, cleanup or overwrite.
-    """
+def verified_archive(archive,commit,expected_sha):
+    """Read an independently pinned archive, without executing its contents."""
     need(re.fullmatch("[0-9a-f]{64}",expected_sha),"Invalid independent archive pin")
     # Read bounded bytes from a regular file, never follow a final symlink.
     with os.fdopen(os.open(archive,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as inp:
@@ -119,7 +116,18 @@ def stage(archive,commit,expected_sha,out):
         need((before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns,before.st_ctime_ns)==
              (after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns)
              and len(raw)==before.st_size,"Archive changed during read")
-    files=verify(raw,commit,expected_sha)
+    return verify(raw,commit,expected_sha)
+
+def stage_receipt(commit,expected_sha,files):
+    return {"schema":1,"status":"SOURCE_REVIEW_STAGED_ONLY","commit":commit,
+            "archive_sha256":expected_sha,"files":{n:sha(b) for n,b in files.items()},
+            "deployment_authorized":False,"execution_authorized":False}
+
+def stage(archive,commit,expected_sha,out):
+    """Offline source staging only. Never import, enroll, install or execute.
+    Incomplete output is retained; no reuse, cleanup or overwrite.
+    """
+    files=verified_archive(archive,commit,expected_sha)
     out=Path(out)
     parent=out.parent
     need(out.is_absolute() and out.name not in ("",".","..") and
@@ -150,9 +158,7 @@ def stage(archive,commit,expected_sha,out):
                 put(name,data)
             need(set(os.listdir(fd))==set(files),"Unexpected stage inventory")
             os.fsync(fd)
-            receipt={"schema":1,"status":"SOURCE_REVIEW_STAGED_ONLY","commit":commit,
-                     "archive_sha256":expected_sha,"files":{n:sha(b) for n,b in files.items()},
-                     "deployment_authorized":False,"execution_authorized":False}
+            receipt=stage_receipt(commit,expected_sha,files)
             put("STAGED-REVIEW.json",encode(receipt))
             os.fsync(fd)
             os.fsync(pfd)
@@ -162,6 +168,61 @@ def stage(archive,commit,expected_sha,out):
                  set(os.listdir(fd))==set(files)|{"STAGED-REVIEW.json"},
                  "Stage identity or inventory changed")
             return receipt
+        finally:
+            os.close(fd)
+    finally:
+        os.close(pfd)
+
+def check_stage(archive,commit,expected_sha,out):
+    """Reverify a retained stage before review. No execution or authority.
+    Requires the original independently pinned archive, not receipt trust.
+    Point-in-time evidence only; not a privileged-writer exclusion proof.
+    """
+    files=verified_archive(archive,commit,expected_sha)
+    receipt=stage_receipt(commit,expected_sha,files)
+    expected=dict(files,**{"STAGED-REVIEW.json":encode(receipt)})
+    out=Path(out)
+    need(out.is_absolute() and out.parent!=Path("/") and out.resolve()==out,
+         "Unsafe stage path")
+    def identity(s):
+        return (s.st_dev,s.st_ino,s.st_uid,s.st_mode,s.st_size,s.st_mtime_ns,s.st_ctime_ns,s.st_nlink)
+    def private_dir(s):
+        need(stat.S_ISDIR(s.st_mode) and s.st_uid==os.geteuid() and
+             stat.S_IMODE(s.st_mode)==0o700,"Stage directory not private")
+    pfd=os.open(out.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        parent=os.fstat(pfd)
+        private_dir(parent)
+        fd=os.open(out.name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=pfd)
+        try:
+            directory=os.fstat(fd)
+            private_dir(directory)
+            def scan():
+                need(set(os.listdir(fd))==set(expected),"Unexpected stage inventory")
+                seen={}
+                for name,data in sorted(expected.items()):
+                    with os.fdopen(os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,
+                                           dir_fd=fd),"rb") as f:
+                        before=os.fstat(f.fileno())
+                        need(stat.S_ISREG(before.st_mode) and before.st_uid==os.geteuid()
+                             and stat.S_IMODE(before.st_mode)==0o600 and before.st_nlink==1
+                             and before.st_size==len(data),"Unsafe staged member")
+                        need(f.read(len(data)+1)==data,"Staged member differs from archive")
+                        after=os.fstat(f.fileno())
+                        need(identity(before)==identity(after) and
+                             identity(after)==identity(os.stat(name,dir_fd=fd,follow_symlinks=False)),
+                             "Staged member changed during read")
+                        seen[name]=identity(after)
+                return seen
+            first=scan()
+            need(scan()==first and set(os.listdir(fd))==set(expected),
+                 "Stage inventory changed during review")
+            need(identity(os.fstat(fd))==identity(directory)==identity(out.lstat()) and
+                 identity(os.fstat(pfd))==identity(parent)==identity(out.parent.lstat()),
+                 "Stage path changed during review")
+            return {"schema":1,"status":"SOURCE_REVIEW_REVERIFIED_ONLY","commit":commit,
+                    "archive_sha256":expected_sha,"files_verified":len(files),
+                    "execution_authorized":False,"deployment_authorized":False}
         finally:
             os.close(fd)
     finally:
@@ -184,6 +245,42 @@ def test_stage(raw,commit,checksum,files,tampered):
             except (RuntimeError,OSError):
                 return
             raise RuntimeError("Unsafe staging accepted")
+        checked=check_stage(archive,commit,checksum,dest)
+        need(checked["status"]=="SOURCE_REVIEW_REVERIFIED_ONLY" and
+             checked["files_verified"]==len(files) and
+             checked["execution_authorized"] is False and checked["deployment_authorized"] is False,
+             "Stage recheck returned authority")
+        denied(lambda:check_stage(archive,commit,"0"*64,dest))
+        member=dest/"boot_review.py"
+        original=files[member.name]
+        member.write_bytes(original+b"\n# modified\n")
+        denied(lambda:check_stage(archive,commit,checksum,dest))
+        member.write_bytes(original)
+        member.chmod(0o644)
+        denied(lambda:check_stage(archive,commit,checksum,dest))
+        member.chmod(0o600)
+        extra=dest/"extra"
+        extra.touch()
+        denied(lambda:check_stage(archive,commit,checksum,dest))
+        extra.unlink()
+        alias=root/"hardlink"
+        os.link(member,alias)
+        denied(lambda:check_stage(archive,commit,checksum,dest))
+        alias.unlink()
+        member.unlink()
+        source=root/"external.py"
+        source.write_bytes(original)
+        member.symlink_to(source)
+        denied(lambda:check_stage(archive,commit,checksum,dest))
+        member.unlink()
+        member.write_bytes(original)
+        member.chmod(0o600)
+        receipt=dest/"STAGED-REVIEW.json"
+        receipt.write_bytes(encode(dict(result,execution_authorized=True)))
+        denied(lambda:check_stage(archive,commit,checksum,dest))
+        receipt.write_bytes(encode(result))
+        need(check_stage(archive,commit,checksum,dest)==checked,"Clean stage recheck changed")
+        print("PASS: Independent retained-stage recheck; content, mode, inventory, hardlink, symlink and receipt tamper denied",flush=True)
         denied(lambda:stage(archive,commit,checksum,dest))
         denied(lambda:stage(archive,commit,"0"*64,root/"wrong-pin"))
         archive.write_bytes(tampered)
@@ -204,6 +301,10 @@ def test_stage(raw,commit,checksum,files,tampered):
         print("PASS: Offline exact-source private staging; wrong pin, tamper, symlinks, duplicate and unsafe parent denied",flush=True)
 
 def main():
+    if len(sys.argv)>1 and sys.argv[1]=="check-stage":
+        need(len(sys.argv)==6,"Usage: review_package.py check-stage ARCHIVE COMMIT SHA256 PRIVATE_DIRECTORY")
+        print(json.dumps(check_stage(*sys.argv[2:]),sort_keys=True),flush=True)
+        return
     if len(sys.argv)>1 and sys.argv[1]=="stage":
         need(len(sys.argv)==6,"Usage: review_package.py stage ARCHIVE COMMIT SHA256 NEW_PRIVATE_DIRECTORY")
         result=stage(*sys.argv[2:])
