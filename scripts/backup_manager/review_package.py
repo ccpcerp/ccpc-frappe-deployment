@@ -8,6 +8,7 @@ and expected commit; the embedded manifest alone is not authentication.
 import hashlib
 import io
 import json
+import os
 import re
 import stat
 import subprocess
@@ -102,7 +103,112 @@ def verify(raw,commit,expected_sha):
             compile(b,n,"exec")
     return files
 
+def stage(archive,commit,expected_sha,out):
+    """Offline source staging only. Independent trusted verifier and pins
+    required. Never import staged modules, enroll, install or execute.
+    Incomplete output is retained; no reuse, cleanup or overwrite.
+    """
+    need(re.fullmatch("[0-9a-f]{64}",expected_sha),"Invalid independent archive pin")
+    # Read bounded bytes from a regular file, never follow a final symlink.
+    with os.fdopen(os.open(archive,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as inp:
+        before=os.fstat(inp.fileno())
+        need(stat.S_ISREG(before.st_mode) and 0<before.st_size<=8*1024*1024,
+             "Unsafe archive file")
+        raw=inp.read(8*1024*1024+1)
+        after=os.fstat(inp.fileno())
+        need((before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns,before.st_ctime_ns)==
+             (after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns,after.st_ctime_ns)
+             and len(raw)==before.st_size,"Archive changed during read")
+    files=verify(raw,commit,expected_sha)
+    out=Path(out)
+    parent=out.parent
+    need(out.is_absolute() and out.name not in ("",".","..") and
+         parent!=Path("/") and parent.resolve()==parent,"Unsafe stage destination")
+    pfd=os.open(parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        p=os.fstat(pfd)
+        need(p.st_uid==os.geteuid() and stat.S_IMODE(p.st_mode)==0o700,
+             "Stage parent must be owned and private (0700)")
+        # mkdir refuses both existing directories and symlinks. All member
+        # writes are relative to the freshly opened private directory.
+        os.mkdir(out.name,0o700,dir_fd=pfd)
+        os.fsync(pfd)
+        fd=os.open(out.name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=pfd)
+        try:
+            o=os.fstat(fd)
+            need(o.st_uid==os.geteuid() and stat.S_IMODE(o.st_mode)==0o700,
+                 "Stage directory not private")
+            def put(name,data):
+                with os.fdopen(os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
+                                       0o600,dir_fd=fd),"wb") as dest:
+                    dest.write(data)
+                    dest.flush()
+                    os.fsync(dest.fileno())
+                with os.fdopen(os.open(name,os.O_RDONLY|os.O_NOFOLLOW,dir_fd=fd),"rb") as check:
+                    need(check.read(len(data)+1)==data,"Staged member readback mismatch")
+            for name,data in sorted(files.items()):
+                put(name,data)
+            need(set(os.listdir(fd))==set(files),"Unexpected stage inventory")
+            os.fsync(fd)
+            receipt={"schema":1,"status":"SOURCE_REVIEW_STAGED_ONLY","commit":commit,
+                     "archive_sha256":expected_sha,"files":{n:sha(b) for n,b in files.items()},
+                     "deployment_authorized":False,"execution_authorized":False}
+            put("STAGED-REVIEW.json",encode(receipt))
+            os.fsync(fd)
+            os.fsync(pfd)
+            # Detect path replacement before reporting success.
+            now=out.lstat()
+            need((now.st_dev,now.st_ino)==(o.st_dev,o.st_ino) and
+                 set(os.listdir(fd))==set(files)|{"STAGED-REVIEW.json"},
+                 "Stage identity or inventory changed")
+            return receipt
+        finally:
+            os.close(fd)
+    finally:
+        os.close(pfd)
+
+def test_stage(raw,commit,checksum,files,tampered):
+    with tempfile.TemporaryDirectory(prefix="ccpc-stage-ci-") as temp:
+        root=Path(temp)
+        archive=root/"source.zip"
+        archive.write_bytes(raw)
+        dest=root/"stage"
+        result=stage(archive,commit,checksum,dest)
+        need(result["execution_authorized"] is False and result["deployment_authorized"] is False,
+             "Staging returned authority")
+        need(all((dest/n).read_bytes()==b for n,b in files.items()),"Staged bytes differ")
+        need((dest/"STAGED-REVIEW.json").read_bytes()==encode(result),"Stage receipt differs")
+        def denied(fn):
+            try:
+                fn()
+            except (RuntimeError,OSError):
+                return
+            raise RuntimeError("Unsafe staging accepted")
+        denied(lambda:stage(archive,commit,checksum,dest))
+        denied(lambda:stage(archive,commit,"0"*64,root/"wrong-pin"))
+        archive.write_bytes(tampered)
+        denied(lambda:stage(archive,commit,sha(tampered),root/"tampered"))
+        archive.write_bytes(raw)
+        link=root/"link.zip"
+        link.symlink_to(archive)
+        denied(lambda:stage(link,commit,checksum,root/"link-stage"))
+        (root/"stage-link").symlink_to(dest,target_is_directory=True)
+        denied(lambda:stage(archive,commit,checksum,root/"stage-link"))
+        public=root/"public"
+        public.mkdir(mode=0o755)
+        public.chmod(0o755)
+        denied(lambda:stage(archive,commit,checksum,public/"stage"))
+        need(not any((root/n).exists() for n in ("wrong-pin","tampered","link-stage"))
+             and not (public/"stage").exists(),"Rejected staging created output")
+        need(all((dest/n).read_bytes()==b for n,b in files.items()),"Existing stage changed")
+        print("PASS: Offline exact-source private staging; wrong pin, tamper, symlinks, duplicate and unsafe parent denied",flush=True)
+
 def main():
+    if len(sys.argv)>1 and sys.argv[1]=="stage":
+        need(len(sys.argv)==6,"Usage: review_package.py stage ARCHIVE COMMIT SHA256 NEW_PRIVATE_DIRECTORY")
+        result=stage(*sys.argv[2:])
+        print(result["status"]+" "+result["commit"]+" "+str(len(result["files"]))+" files",flush=True)
+        return
     need(len(sys.argv)==4,"Usage: review_package.py CHECKOUT COMMIT OUTPUT_DIRECTORY")
     root=Path(sys.argv[1]).resolve()
     commit=sys.argv[2]
@@ -125,6 +231,7 @@ def main():
         pass
     else:
         raise RuntimeError("Tampered member accepted")
+    test_stage(raw,commit,checksum,files,buf.getvalue())
     with tempfile.TemporaryDirectory(prefix="ccpc-package-ci-") as temp:
         for name,data in files.items():
             (Path(temp)/name).write_bytes(data)
