@@ -35,7 +35,25 @@ def reject(fn):
 from contextlib import contextmanager
 
 @contextmanager
-def fixture_db(after_release):
+def fixture_network():
+    from test_boot_topology_actual import call,one
+    stem="ccpc-held-review-"+uuid.uuid4().hex
+    net=call("network","create","--driver","bridge","--internal","--label","ccpc.fixture="+stem,stem)
+    def exact():
+        o=one("network","inspect",net)
+        assert o["Id"]==net and o["Name"]==stem and o["Internal"] is True
+        assert o["Labels"]["ccpc.fixture"]==stem
+        return o
+    try:
+        exact()
+        yield stem,net
+    finally:
+        assert not exact()["Containers"],"Unexpected remaining network members"
+        call("network","rm",net)
+
+
+@contextmanager
+def fixture_db(after_release,network):
     """One exact new isolated MariaDB container, never a live DB selector."""
     from fixture_db_ready import await_fixture
     from test_db_write_barrier_actual import call
@@ -44,18 +62,23 @@ def fixture_db(after_release):
     from boot_evidence import kernel_boot_id
     from barrier_release import verify_db_release
     base=("/usr/bin/docker","--host","unix:///run/docker.sock")
-    name="ccpc-lvm-db-"+uuid.uuid4().hex
-    label="ccpc.fixture="+name
-    cid=call(*base,"create","--name",name,"--label",label,"--network","none",
+    stem,net=network
+    name=stem+"-db"
+    label="ccpc.fixture="+stem
+    # Same private bridge as the disposable application roles, but the
+    # database must remain Unix-socket-only, including during initialization.
+    cid=call(*base,"create","--name",name,"--label",label,"--network",net,
              "--restart=no","--tmpfs","/var/lib/mysql",
-             "-e","MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1","mariadb:11.8",
+             "-e","MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1","mariadb:11.8","--skip-networking",
              timeout=120).stdout.decode().strip()
     assert re.fullmatch("[0-9a-f]{64}",cid)
     def inspect():
         o=json.loads(call(*base,"inspect",cid).stdout)[0]
         assert o["Id"]==cid and o["Name"]=="/"+name
-        assert o["Config"]["Labels"]["ccpc.fixture"]==name
-        assert o["HostConfig"]["NetworkMode"]=="none" and not o["HostConfig"].get("PortBindings")
+        assert o["Config"]["Labels"]["ccpc.fixture"]==stem
+        assert o["HostConfig"]["NetworkMode"] in (net,stem) and not o["HostConfig"].get("PortBindings")
+        assert set(o["NetworkSettings"]["Networks"])=={stem}
+        assert o["Config"]["Cmd"]==["--skip-networking"]
         # Docker may omit tmpfs from Mounts before startup (and from
         # the volume inventory generally). Authenticate the requested
         # configuration here, then prove the kernel mount after startup.
@@ -74,6 +97,11 @@ def fixture_db(after_release):
             return call(*client,"-e",statement,check=check,timeout=15)
         await_fixture(call,base,cid,sql)
         inspect()
+        assert sql("SELECT @@skip_networking").stdout.strip()==b"1"
+        for table in ("tcp","tcp6"):
+            raw=call(*base,"exec",cid,"cat","/proc/net/"+table).stdout.decode()
+            assert not any(row.split()[3]=="0A" for row in raw.splitlines()[1:]),"Unexpected DB TCP listener"
+        print("PASS: Actual socket-only disposable database on enrolled internal bridge",flush=True)
         mountinfo=call(*base,"exec",cid,"cat","/proc/1/mountinfo").stdout.decode()
         rows=[line.split() for line in mountinfo.splitlines()]
         exact=[row for row in rows if row[4]=="/var/lib/mysql"]
@@ -120,7 +148,7 @@ def fixture_db(after_release):
 
 
 @contextmanager
-def fixture_ingress(root):
+def fixture_ingress(root,network,db):
     """Actual isolated HTTP upstream and exact socket-proxyd units.
     The responder and gate policy are synthetic, not real ERPNext admission.
     No published ports, host-network container or existing target selection.
@@ -133,7 +161,9 @@ def fixture_ingress(root):
     from frontend_health import ping,route
     from test_boot_topology_actual import call,one
     from public_route import unit_properties,GATE_V2,SOCKET_V2,SERVICE
-    stem="ccpc-held-review-"+uuid.uuid4().hex
+    import ipaddress
+    from hold_resume import APPS,DATA
+    stem,net=network
     tag="ccpc.fixture="+stem
     g,s,a=stem+"-gate.service",stem+".socket",stem+".service"
     dep=admission_dependencies(g,s)
@@ -141,28 +171,53 @@ def fixture_ingress(root):
     private.mkdir(mode=0o700)
     script=Path(__file__).with_name("test_admission_actual.py").resolve()
     assert not any(c.isspace() for c in str(script)+str(private))
-    net=cid=responder=None
+    responder=None
+    ids={"db":db["container"]}
     created=[]
+    def exact(n):
+        cid=ids[n]
+        o=one("inspect",cid)
+        assert o["Id"]==cid and o["Config"]["Labels"]["ccpc.fixture"]==stem
+        assert o["Name"]=="/"+stem+"-"+n
+        assert not o["HostConfig"].get("PortBindings")
+        assert o["HostConfig"]["NetworkMode"] in (stem,net)
+        return o
+    def stop_app(n):
+        assert n in APPS
+        o=exact(n)
+        assert o["State"]["Running"]
+        call("kill","--signal=TERM",ids[n])
+        wait(lambda:not exact(n)["State"]["Running"])
+    def hold_apps():
+        nonlocal responder
+        stop_health(responder)
+        responder=None
+        for n in APPS:
+            stop_app(n)
     try:
-        net=call("network","create","--driver","bridge","--internal","--label",tag,stem)
-        network=one("network","inspect",net)
-        assert network["Id"]==net and network["Internal"] is True
-        assert network["Labels"]["ccpc.fixture"]==stem
-        cid=call("create","--name",stem+"-http","--label",tag,"--network",net,
-                 "--restart=no","--tmpfs","/var/lib/mysql","--entrypoint","/bin/sh",
-                 "mariadb:11.8","-c","exec sleep 180")
-        def exact():
-            o=one("inspect",cid)
-            assert o["Id"]==cid and o["Config"]["Labels"]["ccpc.fixture"]==stem
-            assert not o["HostConfig"].get("PortBindings")
-            assert o["HostConfig"]["NetworkMode"] in (stem,net)
-            return o
-        exact()
-        call("start",cid)
-        o=exact()
+        network_object=one("network","inspect",net)
+        assert network_object["Id"]==net and network_object["Internal"] is True
+        assert network_object["Labels"]["ccpc.fixture"]==stem
+        assert set(network_object["Containers"])=={ids["db"]}
+        exact("db")
+        subnet=next(ipaddress.ip_network(x["Subnet"]) for x in network_object["IPAM"]["Config"] if ":" not in x["Subnet"])
+        static=str(subnet.broadcast_address-2)
+        assert all(m["IPv4Address"].split("/")[0]!=static for m in network_object["Containers"].values())
+        for n in ("frontend",)+tuple(n for n in DATA+APPS if n not in ("db","frontend")):
+            args=["create","--name",stem+"-"+n,"--label",tag,"--network",net,
+                  "--restart=no","--tmpfs","/var/lib/mysql","--entrypoint","/bin/sh"]
+            if n=="frontend":
+                args+=["--ip",static]
+            ids[n]=call(*args,"mariadb:11.8","-c","exec sleep 180")
+            exact(n)
+            call("start",ids[n])
+        o=exact("frontend")
         assert o["State"]["Running"] and set(o["NetworkSettings"]["Networks"])=={stem}
         address=o["NetworkSettings"]["Networks"][stem]["IPAddress"]
+        assert address==static
         bridge,source=route(address)
+        health=dict(schema=1,frontend=ids["frontend"],network=stem,address=address,
+                    source=source,bridge=bridge,port=8080,host="ccpcerp.local")
         responder=subprocess.Popen(("/usr/bin/nsenter","--target",str(o["State"]["Pid"]),
                                     "--net","/usr/bin/python3","-B","-c",RESPONDER,address))
         def ready():
@@ -198,7 +253,7 @@ def fixture_ingress(root):
         assert ping("127.0.0.1",port,"ccpcerp.local","127.0.0.1")
         run("systemctl","stop",s,a)
         wait(lambda:closed(port))
-        yield public,port
+        yield public,port,ids,health,hold_apps,stop_app
     finally:
         if len(created)==3:
             run("systemctl","stop",s,a,g)
@@ -208,12 +263,10 @@ def fixture_ingress(root):
             run("systemctl","daemon-reload")
         if responder is not None:
             stop_health(responder)
-        if cid is not None:
-            exact()
-            call("rm","-f","-v",cid)
-        if net is not None:
-            assert one("network","inspect",net)["Labels"]["ccpc.fixture"]==stem
-            call("network","rm",net)
+        for n in tuple(ids):
+            if n!="db":
+                exact(n)
+                call("rm","-f","-v",ids[n])
 
 
 @contextmanager
@@ -281,11 +334,11 @@ def fixture_caddy(root,public):
         run("systemctl","stop",unit)
 
 
-def exercise_review(root,storage,identity,db,client,fs,writers):
+def exercise_review(root,storage,identity,db,client,fs,writers,network):
     from filesystem_release import observe
     from boot_identity import digest
     from cgroup_writers import verify_group_writers
-    with fixture_ingress(root) as (public,port):
+    with fixture_ingress(root,network,db) as (public,port,ids,health,hold_apps,stop_app):
         with fixture_caddy(root,public) as caddy:
             public,scope,custody,route,leaf=caddy
             caddy_identity=custody["evidence"]["process"]
@@ -297,17 +350,26 @@ def exercise_review(root,storage,identity,db,client,fs,writers):
             # or broader cgroups to make the inventory pass.
             assert verify_group_writers(combined_writers,digest(combined_writers),combined,digest(combined))["enrolled_leaf_membership_verified"]
             exercise_held_review(root,storage,identity,db,client,combined,combined_writers,
-                                 (public["socket"],public["service"],port),caddy)
+                                 (public["socket"],public["service"],port),caddy,
+                                 ids,health,hold_apps,stop_app)
 
 
-def exercise_held_review(root,storage,identity,db,client,fs,writers,ingress,caddy):
-    """Hybrid coordinator test: real journal, lock, DB, LV, ext4, writer,
-    systemd and Caddy observations; synthetic runtime enrollment remains.
-    Not an end-to-end deployment or full runtime acceptance test.
+def exercise_held_review(root,storage,identity,db,client,fs,writers,ingress,caddy,
+                         ids,health,hold_apps,stop_app):
+    """Actual review factory/providers; synthetic application roles, fixture
+    daemon role and historical phases. Not production or full ERPNext proof.
     """
-    from types import SimpleNamespace
-    from unittest.mock import patch
-    from boot_identity import digest
+    from boot_identity import digest,data_epoch
+    from runtime_binding import make_enrollment,enroll
+    from runtime_inspector import inspect_containers,inspect_topology,daemon_observation
+    from boot_topology import evidence
+    from maintenance_admission import worker_receipt
+    from boot_history import BOOT
+    from test_legacy_history import LegacyTests
+    from test_boot_topology_actual import call
+    from frontend_health import FrontendHealth
+    from deployment_preflight import build_binding
+    from boot_identity import verify_permanent
     from boot_evidence import private,kernel_boot_id,read_markers,intent
     from boot_history import DAILY_HEAD,pair
     from hold_resume import Journal,exclusive_lock,APPS,DATA
@@ -322,15 +384,66 @@ def exercise_held_review(root,storage,identity,db,client,fs,writers,ingress,cadd
     lock.touch(mode=0o600)
     daily=review_root/"daily"
     daily.mkdir(mode=0o700)
+    boots=review_root/"boots"
+    boots.mkdir(mode=0o700)
     boot=kernel_boot_id()
-    ids={n:format(i+1,"064x") for i,n in enumerate(APPS+DATA)}
-    ids["db"]=db["container"]
-    profiles={n:"a"*64 for n in ids}
-    profiles["db"]=db["profile"]
-    record={"ids":ids,"profiles":profiles}
-    epoch_record={"data":{"db":{"pid":db["pid"],"started_at":db["started_at"]}}}
+    objects=inspect_containers(ids)
+    running={n:True for n in ids}
+    mounts={n:{} for n in ids}
+    network,volumes=inspect_topology(health["network"],mounts)
+    topology=evidence(ids,objects,running,network,volumes,health["network"],mounts)
+    # The real fixture writer is a private-namespace systemd process,
+    # not dockerd. Never enroll the runner's unrelated host daemon.
+    leaf=next(g for g in writers["groups"] if identity in g["processes"])
+    entry,actual=daemon_observation(Path(leaf["path"]).name)
+    assert list(actual)==identity
+    daemons=dict(schema=1,roles={"fixture":entry})
+    legacy=LegacyTests("test_complete_history")
+    legacy.setUp()
+    try:
+        exercise_bound_review(review_root,lock,daily,boots,boot,ids,objects,running,mounts,
+                              topology,daemons,legacy,storage,identity,db,client,fs,writers,
+                              ingress,caddy,health,hold_apps,stop_app)
+    finally:
+        legacy.doCleanups()
+
+
+def exercise_bound_review(review_root,lock,daily,boots,boot,ids,objects,running,mounts,
+                          topology,daemons,legacy,storage,identity,db,client,fs,writers,
+                          ingress,caddy,health,hold_apps,stop_app):
+    from boot_identity import digest,data_epoch
+    from boot_evidence import private,read_markers,intent
+    from runtime_binding import make_enrollment,enroll
+    from runtime_inspector import inspect_containers
+    from maintenance_admission import worker_receipt
+    from boot_history import BOOT,DAILY_HEAD,pair
+    from hold_resume import Journal,exclusive_lock,APPS,DATA
+    from recurring_capture import write_private
+    from capture_local import encode,syncdir
+    from maintenance_release_review import review
+    from db_write_barrier import GlobalReadLock
+    from deployment_preflight import build_binding
+    from frontend_health import FrontendHealth
+    from test_boot_topology_actual import call
+    public,caddy_scope,custody,route,_=caddy
+    rs=dict(schema=5,ids=ids,storage=digest(storage),topology=topology,
+            network_name=health["network"],volume_mounts=mounts,legacy=legacy.pin,
+            daemons=digest(daemons),health=digest(health),public_route=digest(public))
+    record=make_enrollment(ids,objects,running,digest(rs))
+    assert record["profiles"]["db"]==db["profile"]
+    epoch_record=data_epoch(ids,record["profiles"],objects,running,boot)
     epoch=digest(epoch_record)
-    enrolled="b"*64
+    enrolled=digest(record)
+    enroll(review_root,lock,record,enrolled,"ENROLL-REVIEWED-PERMANENT-IDENTITY")
+    bd=boots/("boot-"+boot)
+    bj=Journal(bd)
+    write_private(bd/"intent.json",encode(dict(schema=1,enrollment=enrolled,boot_id=boot,ids=ids)))
+    write_private(bd/"runtime-epoch.json",encode(epoch_record))
+    write_private(bd/"admission-worker.json",encode(worker_receipt(epoch)))
+    write_private(bd/"daemon-epoch.json",encode({"fixture":identity}))
+    for phase in BOOT:
+        bj.mark(phase)
+    syncdir(bd)
     slot="2026-12-06"
     directory=daily/("daily-"+slot)
     journal=Journal(directory)
@@ -351,9 +464,9 @@ def exercise_held_review(root,storage,identity,db,client,fs,writers,ingress,cadd
     import http.client
     socket_unit,service_unit,port=ingress
     public,caddy_scope,custody,route,_=caddy
-    config=dict(schema=2,storage=storage,public=public,caddy=caddy_scope,
-                caddy_listener=custody,runtime={"public_route":digest(public)},
-                health={"host":"ccpcerp.local"})
+    config=dict(schema=2,root=str(review_root),lock=str(lock),enrollment=enrolled,
+                storage=storage,public=public,caddy=caddy_scope,caddy_listener=custody,
+                runtime=rs,health=health,daemons=daemons,legacy=legacy.scope)
     ca=route.configuration()
     def public_ping():
         return tls_ping(public["host"],public["address"],public["port"],ca)
@@ -371,11 +484,19 @@ def exercise_held_review(root,storage,identity,db,client,fs,writers,ingress,cadd
     scope=dict(schema=1,configuration=cp,slot=slot,journal=list(private(directory)),
                phases=list(phases),database=db,filesystem=fs,writers=writers)
     pin=digest(scope)
-    guard=StorageGuard(storage,digest(storage),lambda:{"fixture":tuple(identity)})
-    runtime=SimpleNamespace(check_boot_storage=guard,daemon_epoch=lambda:{"fixture":identity},public_route=route)
-    binding=SimpleNamespace(root=review_root,lock=lock,pinned=enrolled,runtime_scope=runtime,
-        record=lambda:record,history=lambda r:{boot:epoch_record},
-        check_boot_epoch=lambda *a:epoch,snapshot=lambda r:({}, {n:n in DATA for n in ids}))
+    binding=build_binding(config,cp)
+    assert binding.record()==record
+    assert binding.history(record)=={boot:epoch_record}
+    assert binding.check_boot_epoch(bd,ids,boot,require_all=True)==epoch
+    assert FrontendHealth(health,digest(health))(ids)
+    run("systemctl","start",socket_unit)
+    assert public_ping()
+    run("systemctl","stop",socket_unit,service_unit)
+    wait(lambda:closed(port))
+    hold_apps()
+    assert binding.check_boot_epoch(bd,ids,boot)==epoch
+    assert binding.snapshot(record)[1]=={n:n in DATA for n in ids}
+    print("PASS: Actual six-container enrolled identity/topology/data epoch, private HTTP/TLS, then application-only hold",flush=True)
     def snapshot():
         return {p.name:(p.stat().st_ino,p.read_bytes()) for p in directory.iterdir() if p.is_file()}
     before=snapshot()
@@ -388,62 +509,68 @@ def exercise_held_review(root,storage,identity,db,client,fs,writers,ingress,cadd
             assert str(e)==message,str(e)
         else:
             raise AssertionError("Expected coordinator denial: "+message)
-    # Only runtime binding is simulated. Actual observe_caddy executes
-    # its full independent public-scope, process/listener and TLS checks.
-    with patch("maintenance_release_review.build_binding",return_value=binding):
-        result=invoke()
-        assert result["status"]=="HELD_RELEASE_REVIEW_ONLY"
-        for key in ("specific_db_session_absent","strict_db_quiet_observed",
-                    "filesystem_rw_observed","enrolled_writer_observation_clear","journal_matches_pin"):
-            assert result[key] is True
-        for key in ("all_barriers_clear","complete_writer_exclusion","restart_authorized",
-                    "admission_authorized","publication_authorized","replay_authorized"):
-            assert result[key] is False
-        assert snapshot()==before
-        assert closed(port)
-        # Negative case: actual ingress active. Review must deny without
-        # closing it or altering its journal; fixture owns the later stop.
-        run("systemctl","start",socket_unit)
-        assert public_ping()
-        denied(invoke,"Ingress stop not independently observed")
-        assert public_ping()
-        assert snapshot()==before
-        run("systemctl","stop",socket_unit,service_unit)
-        wait(lambda:closed(port))
-        assert invoke()==result
-        with GlobalReadLock(client):
-            denied(invoke,"Other database sessions present")
-        assert invoke()==result
-        with exclusive_lock(lock):
-            try:
-                invoke()
-            except BlockingIOError:
-                pass
-            else:
-                raise AssertionError("Concurrent reviewer accepted")
-        assert snapshot()==before
-        # Actual loaded-route drift while held. Keep the independent
-        # enrollment pins unchanged and require rejection without repair.
-        changed=copy.deepcopy(caddy_scope["config"])
-        changed["apps"]["http"]["servers"]["ccpc"]["routes"].insert(0,
-            {"match":[{"path":["/fixture-extra"]}],"handle":[{"handler":"static_response","body":"fixture"}]})
-        reload_fixture(changed)
-        assert digest(loaded(caddy_scope["admin_port"]))==digest(changed)
+    # Actual build_binding and every review provider execute without a mock.
+    # Historical phases are seeded fixture evidence, not a live capture.
+    result=invoke()
+    assert result["status"]=="HELD_RELEASE_REVIEW_ONLY"
+    for key in ("specific_db_session_absent","strict_db_quiet_observed",
+                "filesystem_rw_observed","enrolled_writer_observation_clear","journal_matches_pin"):
+        assert result[key] is True
+    for key in ("all_barriers_clear","complete_writer_exclusion","restart_authorized",
+                "admission_authorized","publication_authorized","replay_authorized"):
+        assert result[key] is False
+    assert snapshot()==before
+    assert closed(port)
+    # Actual socket opened while all apps remain held. No HTTP success
+    # is expected; the review must reject without stopping the socket.
+    run("systemctl","start",socket_unit)
+    assert run("systemctl","show",socket_unit,"-p","ActiveState","--value")=="active"
+    denied(invoke,"Ingress stop not independently observed")
+    assert run("systemctl","show",socket_unit,"-p","ActiveState","--value")=="active"
+    assert snapshot()==before
+    run("systemctl","stop",socket_unit,service_unit)
+    wait(lambda:closed(port))
+    assert invoke()==result
+    # Actual unexpected app startup is denied without stopping it.
+    call("start",ids["backend"])
+    denied(invoke,"Apps not fully held")
+    assert inspect_containers(ids)["backend"]["State"]["Running"]
+    assert snapshot()==before
+    stop_app("backend")
+    assert invoke()==result
+    with GlobalReadLock(client):
+        denied(invoke,"Other database sessions present")
+    assert invoke()==result
+    with exclusive_lock(lock):
         try:
             invoke()
-        except RuntimeError as exc:
-            assert str(exc) in ("Loaded Caddy configuration drift","Caddy process, listener or TLS file changed"),str(exc)
+        except BlockingIOError:
+            pass
         else:
-            raise AssertionError("Actual Caddy drift accepted")
-        assert digest(loaded(caddy_scope["admin_port"]))==digest(changed)
-        assert snapshot()==before
-        # Do not assume reload preserves listener identity: the original
-        # pin is immutable, so further clean observations are not asserted.
-        journal.mark("BOTH_BARRIERS_RELEASED")
-        denied(invoke,"Held journal changed")
-        assert read_markers(directory,"daily")==phases+("BOTH_BARRIERS_RELEASED",)
-        assert intent(directory/"intent.json")==record_intent
-    print("PASS: HYBRID held-release coordinator with actual DB/LV/ext4/cgroup/journal/flock/systemd ingress/Caddy; actual open ingress, extra DB session, lock contention, Caddy route drift and changed journal denied; runtime binding synthetic",flush=True)
+            raise AssertionError("Concurrent reviewer accepted")
+    assert snapshot()==before
+    # Actual loaded-route drift while held. Keep the independent
+    # enrollment pins unchanged and require rejection without repair.
+    changed=copy.deepcopy(caddy_scope["config"])
+    changed["apps"]["http"]["servers"]["ccpc"]["routes"].insert(0,
+        {"match":[{"path":["/fixture-extra"]}],"handle":[{"handler":"static_response","body":"fixture"}]})
+    reload_fixture(changed)
+    assert digest(loaded(caddy_scope["admin_port"]))==digest(changed)
+    try:
+        invoke()
+    except RuntimeError as exc:
+        assert str(exc) in ("Loaded Caddy configuration drift","Caddy process, listener or TLS file changed"),str(exc)
+    else:
+        raise AssertionError("Actual Caddy drift accepted")
+    assert digest(loaded(caddy_scope["admin_port"]))==digest(changed)
+    assert snapshot()==before
+    # Do not assume reload preserves listener identity: the original
+    # pin is immutable, so further clean observations are not asserted.
+    journal.mark("BOTH_BARRIERS_RELEASED")
+    denied(invoke,"Held journal changed")
+    assert read_markers(directory,"daily")==phases+("BOTH_BARRIERS_RELEASED",)
+    assert intent(directory/"intent.json")==record_intent
+    print("PASS: Actual held-release review factory and all providers; six-container epoch/topology, DB/LV/ext4/cgroup/journal/flock/systemd/Caddy; active app/ingress, extra DB session, lock contention, Caddy drift and journal change denied; synthetic application/daemon roles and seeded history",flush=True)
 
 
 def exercise_release_writers(root,mount,storage):
@@ -512,16 +639,17 @@ def exercise_release_writers(root,mount,storage):
                         "all_barriers_clear","authorized"):
                 assert result[key] is False
         clean()
-        with fixture_db(lambda db,client:exercise_review(root,storage,identity,db,client,fs,writers)) as held_db:
-            run("mount","-o","remount,ro",str(mount))
-            assert verify_fs(fs,fp,"ro")["readonly_observed"]
-            reject(clean)
-            held_db()
-            # Both barriers were independently observed in the same interval.
-            assert verify_fs(fs,fp,"ro")["readonly_observed"]
-            run("mount","-o","remount,rw",str(mount))
-            clean()
-            held_db()
+        with fixture_network() as network:
+            with fixture_db(lambda db,client:exercise_review(root,storage,identity,db,client,fs,writers,network),network) as held_db:
+                run("mount","-o","remount,ro",str(mount))
+                assert verify_fs(fs,fp,"ro")["readonly_observed"]
+                reject(clean)
+                held_db()
+                # Both barriers independently observed in the same interval.
+                assert verify_fs(fs,fp,"ro")["readonly_observed"]
+                run("mount","-o","remount,rw",str(mount))
+                clean()
+                held_db()
         clean()
         print("PASS: Actual dedicated ext4 and DB barrier overlap; filesystem released before DB; both independently reverified",flush=True)
         (control/"open").touch()
