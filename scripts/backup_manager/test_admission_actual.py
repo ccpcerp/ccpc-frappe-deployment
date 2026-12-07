@@ -29,6 +29,10 @@ def gate(root,mode):
     with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as s:
         s.connect(addr)
         s.sendall(b"READY=1")
+        if mode=="heartbeat":
+            while True:
+                s.sendall(b"WATCHDOG=1")
+                time.sleep(1)
     while True:
         signal.pause()
 

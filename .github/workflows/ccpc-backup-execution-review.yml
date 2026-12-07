@@ -40,11 +40,20 @@ jobs:
         working-directory: scripts/backup_manager
         run: sudo -n env GITHUB_ACTIONS=true unshare --mount --propagation private /usr/bin/python3 -B test_sites_storage_actual.py
 
+      - name: Extract disposable Caddy binary from Ubuntu archive (no installation)
+        run: |
+          mkdir "$RUNNER_TEMP/ccpc-caddy"
+          cd "$RUNNER_TEMP/ccpc-caddy"
+          sudo apt-get update -qq
+          apt-get download caddy
+          dpkg-deb -x caddy_*.deb extracted
+          extracted/usr/bin/caddy version
+
       - name: Actual disposable LVM volume and ext4 identity proof
         working-directory: scripts/backup_manager
         run: |
           command -v pvcreate
-          sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" unshare --mount --propagation private /usr/bin/python3 -B test_storage_lvm_actual.py
+          sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" CCPC_CADDY_BIN="$RUNNER_TEMP/ccpc-caddy/extracted/usr/bin/caddy" unshare --mount --propagation private /usr/bin/python3 -B test_storage_lvm_actual.py
 
       - name: Actual disposable systemd process interruption and durable journal proof
         working-directory: scripts/backup_manager
@@ -61,15 +70,6 @@ jobs:
       - name: Actual six-container permanent identity and runtime epoch proof
         working-directory: scripts/backup_manager
         run: python3 -B test_boot_identity_actual.py
-
-      - name: Extract disposable Caddy binary from Ubuntu archive (no installation)
-        run: |
-          mkdir "$RUNNER_TEMP/ccpc-caddy"
-          cd "$RUNNER_TEMP/ccpc-caddy"
-          sudo apt-get update -qq
-          apt-get download caddy
-          dpkg-deb -x caddy_*.deb extracted
-          extracted/usr/bin/caddy version
 
       - name: Actual isolated Docker topology, socket-proxyd and Caddy TLS proof
         working-directory: scripts/backup_manager

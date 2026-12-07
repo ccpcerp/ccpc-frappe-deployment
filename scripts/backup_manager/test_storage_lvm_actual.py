@@ -120,53 +120,189 @@ def fixture_db(after_release):
 
 
 @contextmanager
-def fixture_ingress():
-    """Actual unique loopback socket and service on the hosted test runner.
-    Create exclusive fixture units only; never select a preexisting target.
+def fixture_ingress(root):
+    """Actual isolated HTTP upstream and exact socket-proxyd units.
+    The responder and gate policy are synthetic, not real ERPNext admission.
+    No published ports, host-network container or existing target selection.
     """
-    import socket
-    from test_admission_actual import probe,closed,wait
+    import hashlib
+    from admission_review import admission_dependencies
+    from test_admission_actual import closed,wait
+    from test_caddy_route_actual import free_port,cert
+    from test_frontend_health_actual import RESPONDER,stop_health
+    from frontend_health import ping,route
+    from test_boot_topology_actual import call,one
+    from public_route import unit_properties,GATE_V2,SOCKET_V2,SERVICE
     stem="ccpc-held-review-"+uuid.uuid4().hex
-    s,a=stem+".socket",stem+".service"
+    tag="ccpc.fixture="+stem
+    g,s,a=stem+"-gate.service",stem+".socket",stem+".service"
+    dep=admission_dependencies(g,s)
+    private=root/"ingress"
+    private.mkdir(mode=0o700)
     script=Path(__file__).with_name("test_admission_actual.py").resolve()
-    assert not any(c.isspace() for c in str(script))
-    with socket.socket() as reserve:
-        reserve.bind(("127.0.0.1",0))
-        port=reserve.getsockname()[1]
-    contents={
-        s:"[Socket]\nListenStream=127.0.0.1:"+str(port)+"\nAccept=no\nService="+a+"\n",
-        a:"[Service]\nExecStart=/usr/bin/python3 -B "+str(script)+" serve\nRestart=no\n",
-    }
+    assert not any(c.isspace() for c in str(script)+str(private))
+    net=cid=responder=None
     created=[]
     try:
+        net=call("network","create","--driver","bridge","--internal","--label",tag,stem)
+        network=one("network","inspect",net)
+        assert network["Id"]==net and network["Internal"] is True
+        assert network["Labels"]["ccpc.fixture"]==stem
+        cid=call("create","--name",stem+"-http","--label",tag,"--network",net,
+                 "--restart=no","--tmpfs","/var/lib/mysql","--entrypoint","/bin/sh",
+                 "mariadb:11.8","-c","exec sleep 180")
+        def exact():
+            o=one("inspect",cid)
+            assert o["Id"]==cid and o["Config"]["Labels"]["ccpc.fixture"]==stem
+            assert not o["HostConfig"].get("PortBindings")
+            assert o["HostConfig"]["NetworkMode"] in (stem,net)
+            return o
+        exact()
+        call("start",cid)
+        o=exact()
+        assert o["State"]["Running"] and set(o["NetworkSettings"]["Networks"])=={stem}
+        address=o["NetworkSettings"]["Networks"][stem]["IPAddress"]
+        bridge,source=route(address)
+        responder=subprocess.Popen(("/usr/bin/nsenter","--target",str(o["State"]["Pid"]),
+                                    "--net","/usr/bin/python3","-B","-c",RESPONDER,address))
+        def ready():
+            assert responder.poll() is None
+            try:
+                return ping(address,8080,"ccpcerp.local",source)
+            except (OSError,RuntimeError):
+                return False
+        wait(ready)
+        port=free_port()
+        listener="127.0.0.1:"+str(port)
+        upstream=address+":8080"
+        contents={
+            g:"[Service]\nType=notify\nNotifyAccess=main\nRestart=no\nWatchdogSec=30s\nTimeoutStartSec=8\nExecStart=/usr/bin/python3 -B "+str(script)+" gate "+str(private)+" heartbeat\n",
+            s:dep["socket"]+"[Socket]\nListenStream="+listener+"\nAccept=no\nService="+a+"\n",
+            a:dep["service"]+"[Service]\nExecStart=/usr/lib/systemd/systemd-socket-proxyd "+upstream+"\nRestart=no\n",
+        }
         for name,content in contents.items():
             path=Path("/run/systemd/system")/name
             with path.open("x") as out:
                 out.write(content)
             created.append(path)
         run("systemctl","daemon-reload")
+        props={u:unit_properties(u,k) for u,k in ((g,GATE_V2),(s,SOCKET_V2),(a,SERVICE))}
+        public_port=free_port()
+        assert public_port!=port
+        _,ca=cert(private,"initial","erp.example.test")
+        files={str(path):hashlib.sha256(path.read_bytes()).hexdigest() for path in created+[ca]}
+        public=dict(schema=2,host="erp.example.test",address="127.0.0.1",port=public_port,
+                    ca=str(ca),files=files,gate=g,socket=s,service=a,properties=props,
+                    upstream=upstream,listen=listener,watchdog_seconds=30)
         run("systemctl","start",s)
-        wait(lambda:probe(port))
+        assert ping("127.0.0.1",port,"ccpcerp.local","127.0.0.1")
         run("systemctl","stop",s,a)
         wait(lambda:closed(port))
-        yield s,a,port
+        yield public,port
     finally:
-        if len(created)==2:
-            run("systemctl","stop",s,a)
+        if len(created)==3:
+            run("systemctl","stop",s,a,g)
         for path in created:
             path.unlink()
         if created:
             run("systemctl","daemon-reload")
+        if responder is not None:
+            stop_health(responder)
+        if cid is not None:
+            exact()
+            call("rm","-f","-v",cid)
+        if net is not None:
+            assert one("network","inspect",net)["Labels"]["ccpc.fixture"]==stem
+            call("network","rm",net)
+
+
+@contextmanager
+def fixture_caddy(root,public):
+    """Exact disposable Caddy in a dedicated leaf, sharing the private LVM
+    mount namespace. No unrelated host process is enrolled as a writer.
+    """
+    import hashlib
+    import shutil
+    import time
+    from test_caddy_route_actual import cert,free_port
+    from test_caddy_route import fixture
+    from caddy_route import loaded
+    from caddy_listener import observe
+    from boot_identity import digest
+    from boot_evidence import kernel_boot_id
+    from public_route import PublicRoute
+    from cgroup_writers import observe_leaf
+    private=root/"held-caddy"
+    private.mkdir(mode=0o700)
+    binary=Path(os.environ["CCPC_CADDY_BIN"])
+    assert binary.is_absolute() and binary.is_file()
+    local=private/"caddy-bin"
+    shutil.copyfile(binary,local)
+    local.chmod(0o755)
+    key,pem=cert(private,"trusted",public["host"])
+    public=dict(public,ca=str(pem),files={**public["files"],str(pem):hashlib.sha256(pem.read_bytes()).hexdigest()})
+    public_pin=digest(public)
+    route=PublicRoute(public,public_pin)
+    scope=fixture(public)
+    admin=free_port()
+    assert admin!=public["port"] and admin!=int(public["listen"].rsplit(":",1)[1])
+    scope.update(admin_port=admin,cert=str(pem),key=str(key))
+    cfg=scope["config"]
+    cfg["admin"]["listen"]="127.0.0.1:"+str(admin)
+    cfg["apps"]["tls"]["certificates"]["load_files"]=[{"certificate":str(pem),"key":str(key)}]
+    cfgpath=private/"config.json"
+    cfgpath.write_text(json.dumps(cfg))
+    unit="ccpc-held-caddy-"+uuid.uuid4().hex+".service"
+    try:
+        run("systemd-run","--unit="+unit,"--property=Type=exec",
+            "--property=Restart=no","--property=RuntimeMaxSec=150",
+            "/usr/bin/nsenter","--mount=/proc/"+str(os.getpid())+"/ns/mnt","--",
+            "/usr/bin/env","-i","PATH=/usr/bin:/bin","HOME="+str(private),
+            "XDG_DATA_HOME="+str(private/"data"),"XDG_CONFIG_HOME="+str(private/"config"),
+            "GOMAXPROCS=2",str(local),"run","--config",str(cfgpath))
+        end=time.monotonic()+10
+        while True:
+            pid=int(run("systemctl","show",unit,"-p","MainPID","--value"))
+            if pid>1:
+                try:
+                    if digest(loaded(admin))==digest(cfg):
+                        break
+                except (RuntimeError,OSError):
+                    pass
+            assert time.monotonic()<end,"Held Caddy readiness timeout"
+            time.sleep(.1)
+        evidence=observe(pid,sorted((admin,public["port"])),str(local),str(pem),str(key))
+        custody=dict(schema=1,boot=kernel_boot_id(),route=digest(scope),evidence=evidence)
+        group=run("systemctl","show",unit,"-p","ControlGroup","--value")
+        leaf=observe_leaf(group)
+        assert leaf["processes"]==[evidence["process"]]
+        yield public,scope,custody,route,leaf
+    finally:
+        run("systemctl","stop",unit)
 
 
 def exercise_review(root,storage,identity,db,client,fs,writers):
-    with fixture_ingress() as ingress:
-        exercise_held_review(root,storage,identity,db,client,fs,writers,ingress)
+    from filesystem_release import observe
+    from boot_identity import digest
+    from cgroup_writers import verify_group_writers
+    with fixture_ingress(root) as (public,port):
+        with fixture_caddy(root,public) as caddy:
+            public,scope,custody,route,leaf=caddy
+            caddy_identity=custody["evidence"]["process"]
+            identities=sorted([v["process"] for v in fs["views"]]+[caddy_identity])
+            combined=observe(fs["root"],fs["protected"],"ext4",identities,"rw")
+            groups=sorted(writers["groups"]+[leaf],key=lambda g:g["path"])
+            combined_writers=dict(writers,filesystem=digest(combined),groups=groups)
+            # Enrollment is fixture-specific and scoped; do not add host daemon
+            # or broader cgroups to make the inventory pass.
+            assert verify_group_writers(combined_writers,digest(combined_writers),combined,digest(combined))["enrolled_leaf_membership_verified"]
+            exercise_held_review(root,storage,identity,db,client,combined,combined_writers,
+                                 (public["socket"],public["service"],port),caddy)
 
 
-def exercise_held_review(root,storage,identity,db,client,fs,writers,ingress):
-    """Hybrid coordinator test: real journal, lock, DB, LV, ext4, writer
-    and systemd ingress observations; synthetic runtime enrollment and Caddy.
+def exercise_held_review(root,storage,identity,db,client,fs,writers,ingress,caddy):
+    """Hybrid coordinator test: real journal, lock, DB, LV, ext4, writer,
+    systemd and Caddy observations; synthetic runtime enrollment remains.
     Not an end-to-end deployment or full runtime acceptance test.
     """
     from types import SimpleNamespace
@@ -208,16 +344,35 @@ def exercise_held_review(root,storage,identity,db,client,fs,writers,ingress):
     for phase in phases:
         journal.mark(phase)
     syncdir(directory)
-    from test_admission_actual import probe,closed,wait
+    from test_admission_actual import closed,wait
+    from public_route import tls_ping
+    from caddy_route import loaded
+    import copy
+    import http.client
     socket_unit,service_unit,port=ingress
-    config=dict(schema=2,storage=storage,public={"socket":socket_unit,"service":service_unit},
-                caddy_listener={"evidence":{"process":identity}})
+    public,caddy_scope,custody,route,_=caddy
+    config=dict(schema=2,storage=storage,public=public,caddy=caddy_scope,
+                caddy_listener=custody,runtime={"public_route":digest(public)},
+                health={"host":"ccpcerp.local"})
+    ca=route.configuration()
+    def public_ping():
+        return tls_ping(public["host"],public["address"],public["port"],ca)
+    def reload_fixture(config):
+        # Exact isolated admin endpoint only; never a live Caddy service.
+        con=http.client.HTTPConnection("127.0.0.1",caddy_scope["admin_port"],timeout=4)
+        try:
+            con.request("POST","/load",json.dumps(config),{"Content-Type":"application/json"})
+            response=con.getresponse()
+            assert response.status==200
+            response.read()
+        finally:
+            con.close()
     cp=digest(config)
     scope=dict(schema=1,configuration=cp,slot=slot,journal=list(private(directory)),
                phases=list(phases),database=db,filesystem=fs,writers=writers)
     pin=digest(scope)
     guard=StorageGuard(storage,digest(storage),lambda:{"fixture":tuple(identity)})
-    runtime=SimpleNamespace(check_boot_storage=guard,daemon_epoch=lambda:{"fixture":identity})
+    runtime=SimpleNamespace(check_boot_storage=guard,daemon_epoch=lambda:{"fixture":identity},public_route=route)
     binding=SimpleNamespace(root=review_root,lock=lock,pinned=enrolled,runtime_scope=runtime,
         record=lambda:record,history=lambda r:{boot:epoch_record},
         check_boot_epoch=lambda *a:epoch,snapshot=lambda r:({}, {n:n in DATA for n in ids}))
@@ -233,11 +388,9 @@ def exercise_held_review(root,storage,identity,db,client,fs,writers,ingress):
             assert str(e)==message,str(e)
         else:
             raise AssertionError("Expected coordinator denial: "+message)
-    # Only these two boundaries are simulated. Real DB/filesystem,
-    # cgroup scans, journal reads, boot ID, storage guard, flock and
-    # exact loaded systemd unit observations run without substitution.
-    with patch("maintenance_release_review.build_binding",return_value=binding), \
-         patch("maintenance_release_review.observe_caddy",return_value={"authorized":False}):
+    # Only runtime binding is simulated. Actual observe_caddy executes
+    # its full independent public-scope, process/listener and TLS checks.
+    with patch("maintenance_release_review.build_binding",return_value=binding):
         result=invoke()
         assert result["status"]=="HELD_RELEASE_REVIEW_ONLY"
         for key in ("specific_db_session_absent","strict_db_quiet_observed",
@@ -251,9 +404,9 @@ def exercise_held_review(root,storage,identity,db,client,fs,writers,ingress):
         # Negative case: actual ingress active. Review must deny without
         # closing it or altering its journal; fixture owns the later stop.
         run("systemctl","start",socket_unit)
-        wait(lambda:probe(port))
+        assert public_ping()
         denied(invoke,"Ingress stop not independently observed")
-        assert probe(port)
+        assert public_ping()
         assert snapshot()==before
         run("systemctl","stop",socket_unit,service_unit)
         wait(lambda:closed(port))
@@ -269,11 +422,28 @@ def exercise_held_review(root,storage,identity,db,client,fs,writers,ingress):
             else:
                 raise AssertionError("Concurrent reviewer accepted")
         assert snapshot()==before
+        # Actual loaded-route drift while held. Keep the independent
+        # enrollment pins unchanged and require rejection without repair.
+        changed=copy.deepcopy(caddy_scope["config"])
+        changed["apps"]["http"]["servers"]["ccpc"]["routes"].insert(0,
+            {"match":[{"path":["/fixture-extra"]}],"handle":[{"handler":"static_response","body":"fixture"}]})
+        reload_fixture(changed)
+        assert digest(loaded(caddy_scope["admin_port"]))==digest(changed)
+        try:
+            invoke()
+        except RuntimeError as exc:
+            assert str(exc) in ("Loaded Caddy configuration drift","Caddy process, listener or TLS file changed"),str(exc)
+        else:
+            raise AssertionError("Actual Caddy drift accepted")
+        assert digest(loaded(caddy_scope["admin_port"]))==digest(changed)
+        assert snapshot()==before
+        # Do not assume reload preserves listener identity: the original
+        # pin is immutable, so further clean observations are not asserted.
         journal.mark("BOTH_BARRIERS_RELEASED")
         denied(invoke,"Held journal changed")
         assert read_markers(directory,"daily")==phases+("BOTH_BARRIERS_RELEASED",)
         assert intent(directory/"intent.json")==record_intent
-    print("PASS: HYBRID held-release coordinator with actual DB/LV/ext4/cgroup/journal/flock/systemd ingress; actual open ingress, extra DB session, lock contention and changed journal denied; runtime/Caddy synthetic",flush=True)
+    print("PASS: HYBRID held-release coordinator with actual DB/LV/ext4/cgroup/journal/flock/systemd ingress/Caddy; actual open ingress, extra DB session, lock contention, Caddy route drift and changed journal denied; runtime binding synthetic",flush=True)
 
 
 def exercise_release_writers(root,mount,storage):
