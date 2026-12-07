@@ -119,9 +119,54 @@ def fixture_db(after_release):
         call(*base,"rm","-f","-v",cid)
 
 
+@contextmanager
+def fixture_ingress():
+    """Actual unique loopback socket and service on the hosted test runner.
+    Create exclusive fixture units only; never select a preexisting target.
+    """
+    import socket
+    from test_admission_actual import probe,closed,wait
+    stem="ccpc-held-review-"+uuid.uuid4().hex
+    s,a=stem+".socket",stem+".service"
+    script=Path(__file__).with_name("test_admission_actual.py").resolve()
+    assert not any(c.isspace() for c in str(script))
+    with socket.socket() as reserve:
+        reserve.bind(("127.0.0.1",0))
+        port=reserve.getsockname()[1]
+    contents={
+        s:"[Socket]\nListenStream=127.0.0.1:"+str(port)+"\nAccept=no\nService="+a+"\n",
+        a:"[Service]\nExecStart=/usr/bin/python3 -B "+str(script)+" serve\nRestart=no\n",
+    }
+    created=[]
+    try:
+        for name,content in contents.items():
+            path=Path("/run/systemd/system")/name
+            with path.open("x") as out:
+                out.write(content)
+            created.append(path)
+        run("systemctl","daemon-reload")
+        run("systemctl","start",s)
+        wait(lambda:probe(port))
+        run("systemctl","stop",s,a)
+        wait(lambda:closed(port))
+        yield s,a,port
+    finally:
+        if len(created)==2:
+            run("systemctl","stop",s,a)
+        for path in created:
+            path.unlink()
+        if created:
+            run("systemctl","daemon-reload")
+
+
 def exercise_review(root,storage,identity,db,client,fs,writers):
-    """Hybrid coordinator test: real journal, lock, DB, LV, ext4 and writer
-    providers; synthetic remaining runtime enrollment, ingress and Caddy.
+    with fixture_ingress() as ingress:
+        exercise_held_review(root,storage,identity,db,client,fs,writers,ingress)
+
+
+def exercise_held_review(root,storage,identity,db,client,fs,writers,ingress):
+    """Hybrid coordinator test: real journal, lock, DB, LV, ext4, writer
+    and systemd ingress observations; synthetic runtime enrollment and Caddy.
     Not an end-to-end deployment or full runtime acceptance test.
     """
     from types import SimpleNamespace
@@ -163,7 +208,9 @@ def exercise_review(root,storage,identity,db,client,fs,writers):
     for phase in phases:
         journal.mark(phase)
     syncdir(directory)
-    config=dict(schema=2,storage=storage,public={"socket":"fixture.socket","service":"fixture.service"},
+    from test_admission_actual import probe,closed,wait
+    socket_unit,service_unit,port=ingress
+    config=dict(schema=2,storage=storage,public={"socket":socket_unit,"service":service_unit},
                 caddy_listener={"evidence":{"process":identity}})
     cp=digest(config)
     scope=dict(schema=1,configuration=cp,slot=slot,journal=list(private(directory)),
@@ -186,11 +233,11 @@ def exercise_review(root,storage,identity,db,client,fs,writers):
             assert str(e)==message,str(e)
         else:
             raise AssertionError("Expected coordinator denial: "+message)
-    # Only these three boundaries are simulated. Real DB/filesystem,
-    # cgroup scans, journal reads, boot ID, storage guard and flock run.
+    # Only these two boundaries are simulated. Real DB/filesystem,
+    # cgroup scans, journal reads, boot ID, storage guard, flock and
+    # exact loaded systemd unit observations run without substitution.
     with patch("maintenance_release_review.build_binding",return_value=binding), \
-         patch("maintenance_release_review.observe_caddy",return_value={"authorized":False}), \
-         patch("maintenance_release_review.unit_properties",return_value={"ActiveState":"inactive"}):
+         patch("maintenance_release_review.observe_caddy",return_value={"authorized":False}):
         result=invoke()
         assert result["status"]=="HELD_RELEASE_REVIEW_ONLY"
         for key in ("specific_db_session_absent","strict_db_quiet_observed",
@@ -200,6 +247,17 @@ def exercise_review(root,storage,identity,db,client,fs,writers):
                     "admission_authorized","publication_authorized","replay_authorized"):
             assert result[key] is False
         assert snapshot()==before
+        assert closed(port)
+        # Negative case: actual ingress active. Review must deny without
+        # closing it or altering its journal; fixture owns the later stop.
+        run("systemctl","start",socket_unit)
+        wait(lambda:probe(port))
+        denied(invoke,"Ingress stop not independently observed")
+        assert probe(port)
+        assert snapshot()==before
+        run("systemctl","stop",socket_unit,service_unit)
+        wait(lambda:closed(port))
+        assert invoke()==result
         with GlobalReadLock(client):
             denied(invoke,"Other database sessions present")
         assert invoke()==result
@@ -215,7 +273,7 @@ def exercise_review(root,storage,identity,db,client,fs,writers):
         denied(invoke,"Held journal changed")
         assert read_markers(directory,"daily")==phases+("BOTH_BARRIERS_RELEASED",)
         assert intent(directory/"intent.json")==record_intent
-    print("PASS: HYBRID held-release coordinator with actual DB/LV/ext4/cgroup/journal/flock; extra DB session, lock contention and changed journal denied; runtime/ingress/Caddy synthetic",flush=True)
+    print("PASS: HYBRID held-release coordinator with actual DB/LV/ext4/cgroup/journal/flock/systemd ingress; actual open ingress, extra DB session, lock contention and changed journal denied; runtime/Caddy synthetic",flush=True)
 
 
 def exercise_release_writers(root,mount,storage):

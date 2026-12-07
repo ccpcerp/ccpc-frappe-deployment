@@ -43,11 +43,20 @@ def stop_and_observe(socket_unit,service_unit,*,timeout):
     a point-in-time acknowledgement, not continuous exclusion, proof of
     closed alternate routes, or permission to reopen. No retry or start.
     """
+    return _observe_units(socket_unit,service_unit,timeout=timeout,stop=True)
+
+
+def observe_inactive_units(socket_unit,service_unit,*,timeout):
+    """Read-only exact loaded unit observations. Never stop or start."""
+    return _observe_units(socket_unit,service_unit,timeout=timeout,stop=False)
+
+
+def _observe_units(socket_unit,service_unit,*,timeout,stop):
     import subprocess
     import time
     _validate_pair(socket_unit,service_unit)
     if not (0<timeout<=15):
-        raise ValueError("Invalid stop deadline")
+        raise ValueError("Invalid stop observation deadline")
     deadline=time.monotonic()+timeout
     def run(args):
         remaining=deadline-time.monotonic()
@@ -62,7 +71,8 @@ def stop_and_observe(socket_unit,service_unit,*,timeout):
         return p.stdout
     # Without --no-block, systemctl waits for both stop jobs. Do not
     # resubmit a failed or ambiguous stop, reset unit state, or reopen.
-    run(("/usr/bin/systemctl","stop",socket_unit,service_unit))
+    if stop:
+        run(("/usr/bin/systemctl","stop",socket_unit,service_unit))
     keys=("Id","LoadState","ActiveState","SubState","Job")
     for unit in (socket_unit,service_unit):
         raw=run(("/usr/bin/systemctl","show","--all","--no-pager",unit,

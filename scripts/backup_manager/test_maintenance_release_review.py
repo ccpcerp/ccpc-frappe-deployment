@@ -49,7 +49,7 @@ class ReleaseTests(unittest.TestCase):
         start("intent",dict(schema=2,target=self.b.pinned,slot=self.scope["slot"],ids=self.ids,
                             mode="recurring-review",epoch=digest(self.data)))
         self.markers=start("read_markers",tuple(self.scope["phases"]))
-        self.units=start("unit_properties",{"ActiveState":"inactive"})
+        self.units=start("observe_inactive_units",True)
         start("observe_caddy",{"authorized":False})
         self.db=start("verify_db_release",{"specific_session_absent":True,"strict_quiet_observed":True})
         self.fs=start("verify_filesystem",{"readwrite_observed":True})
@@ -79,9 +79,9 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"filesystem scope"): self.check()
         self.db.assert_not_called()
     def test_live_ingress_or_app_denied(self):
-        self.units.return_value={"ActiveState":"active"}
+        self.units.return_value=False
         with self.assertRaisesRegex(RuntimeError,"Ingress"): self.check()
-        self.units.return_value={"ActiveState":"inactive"}
+        self.units.return_value=True
         self.b.snapshot.return_value=({},dict.fromkeys(self.ids,True))
         with self.assertRaisesRegex(RuntimeError,"Apps"): self.check()
         self.db.assert_not_called()

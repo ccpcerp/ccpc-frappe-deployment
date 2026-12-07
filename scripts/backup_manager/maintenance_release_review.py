@@ -12,7 +12,7 @@ from boot_evidence import kernel_boot_id,private,intent
 from boot_history import DAILY_HEAD,pair,read_markers
 from hold_resume import exclusive_lock,APPS,DATA
 from deployment_preflight import build_binding,observe_caddy
-from public_route import unit_properties
+from admission_review import observe_inactive_units
 from barrier_release import verify_db_release
 from filesystem_release import verify as verify_filesystem
 from cgroup_writers import verify_group_writers
@@ -70,9 +70,8 @@ def review(config,config_pin,scope,pin):
                  "Data epoch changed")
             _,running=b.snapshot(record)
             need(running=={n:n in DATA for n in APPS+DATA},"Apps not fully held")
-            for role in ("socket","service"):
-                need(unit_properties(config["public"][role],("ActiveState",))["ActiveState"]=="inactive",
-                     "Ingress not held")
+            need(observe_inactive_units(config["public"]["socket"],config["public"]["service"],timeout=3) is True,
+                 "Ingress not held")
             storage=s.check_boot_storage()
             need(storage[1][0]==boot and storage[1][1]==fs["device"],
                  "Release device differs from enrolled LV")
