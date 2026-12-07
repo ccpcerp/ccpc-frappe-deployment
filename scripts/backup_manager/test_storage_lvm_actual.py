@@ -52,6 +52,53 @@ def fixture_network():
         call("network","rm",net)
 
 
+def verify_fixture_dns(call,base,cid,inspect):
+    def listeners():
+        found=[]
+        for table in ("tcp","tcp6"):
+            raw=call(*base,"exec",cid,"cat","/proc/net/"+table).stdout.decode()
+            for line in raw.splitlines()[1:]:
+                row=line.split()
+                if row[3]=="0A":
+                    found.append((table,row[1],row[9]))
+        return sorted(found)
+    def socket_fds(pid):
+        result=set()
+        for fd in Path("/proc",str(pid),"fd").iterdir():
+            try:
+                target=os.readlink(fd)
+            except FileNotFoundError:
+                continue
+            if re.fullmatch(r"socket:\[\d+\]",target):
+                result.add(target)
+        return result
+    db=inspect()["State"]["Pid"]
+    assert db>1 and Path("/proc",str(db),"comm").read_text().strip()=="mariadbd"
+    seen=listeners()
+    if not seen:
+        assert listeners()==seen and inspect()["State"]["Pid"]==db
+        return
+    resolver=call(*base,"exec",cid,"cat","/etc/resolv.conf").stdout.decode()
+    names=[line.split()[1] for line in resolver.splitlines() if line.startswith("nameserver ")]
+    assert names==["127.0.0.11"],"Unexpected fixture DNS resolver"
+    assert len(seen)==1,"Unexpected DB namespace TCP listeners: "+repr(seen)
+    family,address,inode=seen[0]
+    assert family=="tcp" and re.fullmatch(r"0B00007F:[0-9A-Fa-f]{4}",address),repr(seen)
+    assert int(address.split(":")[1],16) not in (0,3306,33060) and int(inode)>0,repr(seen)
+    daemon=int(run("systemctl","show","docker.service","-p","MainPID","--value"))
+    assert daemon>1 and daemon!=db
+    assert Path("/proc",str(daemon),"comm").read_text().strip()=="dockerd"
+    sock="socket:["+inode+"]"
+    daemon_epoch=Path("/proc",str(daemon),"stat").read_text().split(") ",1)[1].split()[19]
+    assert sock in socket_fds(daemon),"DNS listener not owned by exact dockerd: "+repr(seen)
+    assert sock not in socket_fds(db),"Database owns unexpected TCP listener"
+    assert listeners()==seen and inspect()["State"]["Pid"]==db
+    assert int(run("systemctl","show","docker.service","-p","MainPID","--value"))==daemon
+    assert Path("/proc",str(daemon),"stat").read_text().split(") ",1)[1].split()[19]==daemon_epoch
+    assert sock in socket_fds(daemon) and sock not in socket_fds(db)
+    print("PASS: Only exact dockerd-owned embedded DNS TCP socket; no database TCP listener",flush=True)
+
+
 @contextmanager
 def fixture_db(after_release,network):
     """One exact new isolated MariaDB container, never a live DB selector."""
@@ -98,9 +145,8 @@ def fixture_db(after_release,network):
         await_fixture(call,base,cid,sql)
         inspect()
         assert sql("SELECT @@skip_networking").stdout.strip()==b"1"
-        for table in ("tcp","tcp6"):
-            raw=call(*base,"exec",cid,"cat","/proc/net/"+table).stdout.decode()
-            assert not any(row.split()[3]=="0A" for row in raw.splitlines()[1:]),"Unexpected DB TCP listener"
+        # Embedded DNS is not a database listener, but must be authenticated.
+        verify_fixture_dns(call,base,cid,inspect)
         print("PASS: Actual socket-only disposable database on enrolled internal bridge",flush=True)
         mountinfo=call(*base,"exec",cid,"cat","/proc/1/mountinfo").stdout.decode()
         rows=[line.split() for line in mountinfo.splitlines()]
@@ -186,8 +232,16 @@ def fixture_ingress(root,network,db):
         assert n in APPS
         o=exact(n)
         assert o["State"]["Running"]
+        def term_ready():
+            status=call("exec",ids[n],"cat","/proc/1/status")
+            masks={line.split()[0]:int(line.split()[1],16)
+                   for line in status.splitlines()
+                   if line.startswith(("SigCgt:","SigBlk:"))}
+            return bool(masks["SigCgt:"] & (1<<14)) and not bool(masks["SigBlk:"] & (1<<14))
+        wait(term_ready)
         call("kill","--signal=TERM",ids[n])
         wait(lambda:not exact(n)["State"]["Running"])
+        assert exact(n)["State"]["ExitCode"]==0
     def hold_apps():
         nonlocal responder
         stop_health(responder)
@@ -208,7 +262,7 @@ def fixture_ingress(root,network,db):
                   "--restart=no","--tmpfs","/var/lib/mysql","--entrypoint","/bin/sh"]
             if n=="frontend":
                 args+=["--ip",static]
-            ids[n]=call(*args,"mariadb:11.8","-c","exec sleep 180")
+            ids[n]=call(*args,"mariadb:11.8","-c","trap 'exit 0' TERM; while :; do sleep 1 & wait $!; done")
             exact(n)
             call("start",ids[n])
         o=exact("frontend")
