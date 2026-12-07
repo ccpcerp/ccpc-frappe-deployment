@@ -26,6 +26,23 @@ def reject(fn):
         return
     raise AssertionError("Unsafe topology accepted")
 
+def unused_fixture_subnet():
+    # Hosted disposable networks only; no host route or existing network changes.
+    assert os.environ.get("GITHUB_ACTIONS")=="true"
+    occupied=[]
+    for netid in call("network","ls","-q","--no-trunc").splitlines():
+        for entry in one("network","inspect",netid)["IPAM"]["Config"] or []:
+            if entry.get("Subnet") and ":" not in entry["Subnet"]:
+                occupied.append(ipaddress.ip_network(entry["Subnet"]))
+    routes=json.loads(subprocess.run(("ip","-j","-4","route","show","table","all"),
+                        check=True,capture_output=True,timeout=10).stdout)
+    for route in routes:
+        if route.get("dst") and route["dst"]!="default":
+            occupied.append(ipaddress.ip_network(route["dst"],strict=False))
+    candidates=(ipaddress.ip_network("10.253."+str(i)+".0/24") for i in range(1,255))
+    subnet=next(n for n in candidates if not any(n.overlaps(o) for o in occupied))
+    return subnet
+
 def main():
     assert os.environ.get("GITHUB_ACTIONS")=="true"
     prefix="ccpc-topology-ci-"+uuid.uuid4().hex
@@ -42,18 +59,7 @@ def main():
                  "/home/frappe/frappe-bench/logs":names["logs"]}
     spec["db"]={"/var/lib/mysql":names["db-data"]}
     try:
-        occupied=[]
-        for netid in call("network","ls","-q","--no-trunc").splitlines():
-            for entry in one("network","inspect",netid)["IPAM"]["Config"] or []:
-                if entry.get("Subnet") and ":" not in entry["Subnet"]:
-                    occupied.append(ipaddress.ip_network(entry["Subnet"]))
-        routes=json.loads(subprocess.run(("ip","-j","-4","route","show","table","all"),
-                            check=True,capture_output=True,timeout=10).stdout)
-        for route in routes:
-            if route.get("dst") and route["dst"]!="default":
-                occupied.append(ipaddress.ip_network(route["dst"],strict=False))
-        candidates=(ipaddress.ip_network("10.253."+str(i)+".0/24") for i in range(1,255))
-        subnet=next(n for n in candidates if not any(n.overlaps(o) for o in occupied))
+        subnet=unused_fixture_subnet()
         network=call("network","create","--driver","bridge","--internal","--subnet",str(subnet),
                      "--label",tag,prefix)
         net=one("network","inspect",network)

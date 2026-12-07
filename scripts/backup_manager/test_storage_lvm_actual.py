@@ -36,16 +36,20 @@ from contextlib import contextmanager
 
 @contextmanager
 def fixture_network():
-    from test_boot_topology_actual import call,one
+    from test_boot_topology_actual import call,one,unused_fixture_subnet
     stem="ccpc-held-review-"+uuid.uuid4().hex
-    net=call("network","create","--driver","bridge","--internal","--label","ccpc.fixture="+stem,stem)
+    subnet=unused_fixture_subnet()
+    net=call("network","create","--driver","bridge","--internal","--subnet",str(subnet),
+             "--label","ccpc.fixture="+stem,stem)
     def exact():
         o=one("network","inspect",net)
         assert o["Id"]==net and o["Name"]==stem and o["Internal"] is True
-        assert o["Labels"]["ccpc.fixture"]==stem
+        assert o["Labels"]["ccpc.fixture"]==stem and o["Driver"]=="bridge"
+        assert [x["Subnet"] for x in o["IPAM"]["Config"] if ":" not in x["Subnet"]]==[str(subnet)]
         return o
     try:
         exact()
+        print("PASS: Explicit isolated nonoverlapping fixture subnet",flush=True)
         yield stem,net
     finally:
         assert not exact()["Containers"],"Unexpected remaining network members"
