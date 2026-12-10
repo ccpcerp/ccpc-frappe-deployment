@@ -30,9 +30,9 @@ class StorageIdentityTests(unittest.TestCase):
         for bad in (good.replace("253:9","253:0"),
                     good.replace(" / "," /old "),
                     good.replace(" rw"," ro"),
-                    good+"\\n"+good,
-                    good+f"\\n11 10 253:9 / /alias rw - ext4 /dev/dm-9 rw",
-                    good+f"\\n11 10 0:9 / {dest}/nested rw - tmpfs tmpfs rw"):
+                    good+"\n"+good,
+                    good+f"\n11 10 253:9 / /alias rw - ext4 /dev/dm-9 rw",
+                    good+f"\n11 10 0:9 / {dest}/nested rw - tmpfs tmpfs rw"):
             with self.assertRaises(RuntimeError):
                 check_container_mount(parse_mountinfo(bad),dest,"253:9")
 
