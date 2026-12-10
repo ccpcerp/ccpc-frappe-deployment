@@ -220,8 +220,100 @@ def main():
             a=args()
             return verify_scope_topology(scope,scope_pin,*a[:5])
         scoped()
-        for cid in ids.values():
-            call("start",cid)
+        # Actual ordered migrated startup on the existing unique fixture
+        # named volume. Only this hosted runner's disposable volume is mounted.
+        from runtime_binding import MigrationAppStartup
+        from boot_identity import profiles,data_epoch
+        from boot_evidence import kernel_boot_id
+        from sites_storage_review import dev,verify_mount
+        from pathlib import Path
+        import tempfile
+        assert os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
+        assert os.geteuid()==0
+        for n in DATA:
+            call("start",ids[n])
+        v=one("volume","inspect",names["sites"])
+        assert v["Labels"]["ccpc.fixture"]==prefix and v["Name"]==names["sites"]
+        point=Path(v["Mountpoint"])
+        assert point.resolve()==point and point.parent.name==names["sites"] and point.name=="_data"
+        protected=dev(point)
+        with tempfile.TemporaryDirectory(prefix=prefix+"-startup-") as tmp:
+            img=Path(tmp)/"sites.img"
+            with img.open("xb") as out:
+                out.truncate(64*1024**2)
+            def command(*argv):
+                return subprocess.run(argv,check=True,capture_output=True,timeout=30).stdout.decode().strip()
+            ns=Path("/proc/self/ns/mnt").readlink()
+            for unit in ("docker.service","containerd.service"):
+                pid=int(command("systemctl","show",unit,"-p","MainPID","--value"))
+                assert pid>1 and Path(f"/proc/{pid}/ns/mnt").readlink()==ns
+            command("mkfs.ext4","-q","-F",str(img))
+            loop=command("losetup","--find","--show",str(img))
+            mounted=False
+            try:
+                assert command("losetup","--noheadings","--output","BACK-FILE",loop)==str(img)
+                st=Path(loop).stat()
+                device="%d:%d"%(os.major(st.st_rdev),os.minor(st.st_rdev))
+                from attachment_write_barrier import parse_mountinfo
+                assert device!=protected and not any(m.device==device or m.point==point or point in m.point.parents
+                    for m in parse_mountinfo(Path("/proc/self/mountinfo").read_text()))
+                command("mount","--no-mtab","-t","ext4","-o","rw,nosuid,nodev",loop,str(point))
+                mounted=True
+                (point/"startup-marker").write_bytes(b"fixture")
+                objects,running=args()[1:3]
+                pp=profiles(ids,objects,running)
+                ss=dict(schema=1,ids=ids,profiles=pp,topology=pin,network=prefix,mounts=spec,
+                        sites=str(point),device=device,protected=protected,
+                        destination="/home/frappe/frappe-bench/sites",
+                        data_epoch=data_epoch(ids,pp,objects,running,kernel_boot_id()))
+                calls=[]
+                def storage():
+                    verify_mount(point,device,protected,"rw")
+                def held(started):
+                    # Fixture network only; no public proxy yet.
+                    assert one("network","inspect",network)["Internal"] is True
+                def start(cmd,cid):
+                    assert cmd==DOCKER+("start",cid) and cid in [ids[n] for n in APPS]
+                    calls.append(cid)
+                    call("start",cid)
+                def ready(n,cid):
+                    assert ids[n]==cid
+                    assert call("exec",cid,"cat",ss["destination"]+"/startup-marker")=="fixture"
+                startup=MigrationAppStartup(ss,digest(ss),verify_storage=storage,
+                                             verify_held=held,start=start,ready=ready)
+                startup.pre_start()
+                startup.start_apps()
+                startup.verify_started()
+                reject(startup.start_apps)
+                assert calls==[ids[n] for n in APPS]
+                print("PASS: Actual ordered three-app startup on dedicated ext4 with exact six-service topology and data epoch",flush=True)
+            finally:
+                if mounted:
+                    for n in APPS:
+                        obj=one("inspect",ids[n])
+                        assert obj["Id"]==ids[n] and obj["Config"]["Labels"]["ccpc.fixture"]==prefix
+                        if obj["State"]["Running"]:
+                            # Graceful TERM (fixture shell traps it), no forced exit
+                            # so permanent-profile and later existing tests stay valid.
+                            deadline=time.monotonic()+10
+                            while True:
+                                status=call("exec",ids[n],"cat","/proc/1/status")
+                                caught=int(next(x.split()[1] for x in status.splitlines() if x.startswith("SigCgt:")),16)
+                                if caught & (1<<14):
+                                    break
+                                assert time.monotonic()<deadline
+                                time.sleep(.1)
+                            call("kill","--signal=TERM",ids[n])
+                            deadline=time.monotonic()+10
+                            while one("inspect",ids[n])["State"]["Running"]:
+                                assert time.monotonic()<deadline
+                                time.sleep(.1)
+                    verify_mount(point,device,protected,"rw")
+                    command("umount","--no-mtab",str(point))
+                assert command("losetup","--noheadings","--output","BACK-FILE",loop)==str(img)
+                command("losetup","-d",loop)
+        for n in APPS:
+            call("start",ids[n])
         verify(pin,*args())
         scoped()
         reject(lambda:verify_scope_topology(dict(scope,storage="b"*64),scope_pin,*args()[:5]))

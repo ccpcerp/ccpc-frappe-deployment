@@ -173,6 +173,116 @@ class RuntimeScope:
         return self.storage_guard()
 
 
+class MigrationAppStartup:
+    """Ordered startup callback for installation_history.first_write.
+
+    Exact independently pinned six-service profiles, topology, storage target
+    and live data epoch. Use only after durable phase5 acknowledgment under
+    the existing maintenance lock. Caller supplies actual continuous held
+    ingress/writer evidence, concrete storage verification and readiness,
+    and external failure supervision. No public open or replay. The fixed
+    start callback must execute only the supplied exact same-ID command.
+    """
+    def __init__(self,scope,pin,*,verify_storage,verify_held,start,ready,
+                 inspect=None,inspect_network=None):
+        from hold_resume import APPS
+        from boot_topology import name_ok
+        from runtime_inspector import inspect_containers,inspect_topology
+        need(type(scope) is dict and set(scope)==
+             {"schema","ids","profiles","topology","network","mounts","sites",
+              "device","protected","destination","data_epoch"}
+             and type(scope["schema"]) is int and scope["schema"]==1
+             and hex_digest(pin) and digest(scope)==pin,"Startup scope pin mismatch")
+        validate_ids(scope["ids"])
+        need(set(scope["profiles"])==set(scope["ids"])
+             and all(hex_digest(v) for v in scope["profiles"].values())
+             and hex_digest(scope["topology"]) and name_ok(scope["network"])
+             and type(scope["mounts"]) is dict and set(scope["mounts"])==set(scope["ids"])
+             and all(type(m) is dict for m in scope["mounts"].values())
+             and all(isinstance(scope[k],str) and re.fullmatch(r"[0-9]+:[0-9]+",scope[k])
+                     for k in ("device","protected")) and scope["device"]!=scope["protected"]
+             and all(isinstance(scope[k],str) and Path(scope[k]).is_absolute()
+                     and str(Path(scope[k]))==scope[k] and ".." not in Path(scope[k]).parts
+                     and scope[k]!="/" for k in ("sites","destination")),
+             "Invalid migrated startup scope")
+        dest=scope["destination"]
+        names=[scope["mounts"][n].get(dest) for n in APPS]
+        need(all(name_ok(n) for n in names) and len(set(names))==1
+             and all(names[0] not in scope["mounts"][n].values() for n in DATA),
+             "Wrong enrolled application sites volume")
+        need(all(callable(f) for f in (verify_storage,verify_held,start,ready)),
+             "Missing startup evidence provider")
+        self.scope,self.pin=scope,pin
+        self.verify_storage,self.verify_held=verify_storage,verify_held
+        self.start,self.ready=start,ready
+        self.inspect=inspect if inspect is not None else inspect_containers
+        self.inspect_network=inspect_network if inspect_network is not None else inspect_topology
+        self.app_epochs={}
+        self.consumed=False
+
+    def check(self,started):
+        from hold_resume import APPS
+        from boot_topology import verify
+        from storage_identity import process_identity,verify_container_sites
+        s=self.scope
+        need(digest(s)==self.pin and started==APPS[:len(started)],
+             "Startup scope or running prefix changed")
+        need(self.verify_storage() is None and self.verify_held(started) is None,
+             "Invalid held startup evidence")
+        def snapshot():
+            objects=self.inspect(s["ids"])
+            running={n:o["State"]["Running"] for n,o in objects.items()}
+            need(set(running)==set(s["ids"]) and all(type(v) is bool for v in running.values())
+                 and {n for n,v in running.items() if v}==set(DATA+started),
+                 "Unexpected migrated startup state")
+            verify_epoch(s["data_epoch"],s["ids"],s["profiles"],objects,running,kernel_boot_id())
+            net,volumes=self.inspect_network(s["network"],s["mounts"])
+            verify(s["topology"],s["ids"],objects,running,net,volumes,s["network"],s["mounts"])
+            name=s["mounts"][APPS[0]][s["destination"]]
+            need(volumes[name]["Mountpoint"]==s["sites"],"Wrong migrated sites volume source")
+            identities={}
+            for n in started:
+                state=objects[n]["State"]
+                pid=state["Pid"]
+                need(type(pid) is int and pid>1 and isinstance(state["StartedAt"],str)
+                     and not state["StartedAt"].startswith("0001-"),"Invalid application process")
+                identities[n]=(process_identity(pid),state["StartedAt"])
+            if started:
+                verify_container_sites(s["sites"],s["device"],s["protected"],s["destination"],
+                                       tuple(identities[n][0] for n in started))
+            return identities
+        first=snapshot()
+        need(snapshot()==first,"Migrated application process evidence changed")
+        need(all(first.get(n)==v for n,v in self.app_epochs.items()),
+             "Previously started application changed")
+        self.app_epochs.update(first)
+        need(self.verify_storage() is None and self.verify_held(started) is None,
+             "Held startup evidence lost")
+
+    def pre_start(self):
+        need(not self.consumed,"Migrated startup already consumed")
+        self.check(())
+
+    def start_apps(self):
+        from hold_resume import APPS,start_plan
+        need(not self.consumed,"Migrated startup already consumed")
+        self.consumed=True
+        started=()
+        for n in APPS:
+            self.check(started)
+            need(self.start(start_plan(self.scope["ids"],n),self.scope["ids"][n]) is None,
+                 "Invalid application start result")
+            started+=(n,)
+            self.check(started)
+            need(self.ready(n,self.scope["ids"][n]) is None,"Application readiness denied")
+            self.check(started)
+
+    def verify_started(self):
+        from hold_resume import APPS
+        need(self.consumed,"Migrated startup not attempted")
+        self.check(APPS)
+
+
 class Binding:
     def __init__(self,root,lock,pinned,inspect,*,runtime_scope=None):
         self.root=Path(root)
