@@ -110,6 +110,37 @@ class DailyPolicyTests(unittest.TestCase):
             propose_inventory_checkpoint(NOW,TARGET,result["candidate"],result["candidate_head"],
                                          [old,new],[old,new],[old,new],good)
 
+    def test_external_anchor_comparison_rejects_stale_local_and_changed_observation(self):
+        from boot_identity import digest
+        from boot_history import DAILY_OK
+        from daily_policy import review_checkpoint_anchor
+        scope={"schema":2,"configuration":"e"*64,"expected":[],"historical":[]}
+        baseline={"schema":1,"sequence":0,"previous":None,"target":TARGET,
+                  "scope":scope,"history":[]}
+        complete=DAILY_OK+("PUBLICATION_ELIGIBLE","NAS_ATTEMPTED","NAS_VERIFIED")
+        new=receipt()
+        proposal=propose_inventory_checkpoint(NOW,TARGET,baseline,digest(baseline),
+                     [new],[new],[new],[["2026-12-05",list(complete)]])
+        current=proposal["candidate"]
+        old_anchor={"schema":1,"target":TARGET,"configuration":"e"*64,
+                    "sequence":0,"head":digest(baseline)}
+        new_anchor=dict(old_anchor,sequence=1,head=proposal["candidate_head"])
+        result=review_checkpoint_anchor(current,TARGET,"e"*64,new_anchor,new_anchor.copy())
+        self.assertTrue(result["observations_match"])
+        for key in ("custody_established","latest_head_verified","advance_authorized"):
+            self.assertFalse(result[key])
+        for local,before,after in (
+            (baseline,new_anchor,new_anchor),
+            (current,old_anchor,old_anchor),
+            (current,old_anchor,new_anchor),
+            (current,new_anchor,dict(new_anchor,head="0"*64)),
+            (current,dict(new_anchor,sequence=True),dict(new_anchor,sequence=True)),
+            (current,new_anchor,dict(new_anchor,configuration="f"*64)),
+            (current,new_anchor,None),
+        ):
+            with self.subTest(before=before,after=after),self.assertRaises(ValueError):
+                review_checkpoint_anchor(local,TARGET,"e"*64,before,after)
+
     def test_current_pair(self):
         r = receipt()
         a = assess(NOW, TARGET, [r], [r.copy()])

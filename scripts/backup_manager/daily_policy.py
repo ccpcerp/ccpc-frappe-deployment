@@ -225,3 +225,51 @@ def propose_inventory_checkpoint(now,target,previous,head_pin,expected,local,nas
             "advance_authorized":False,"capture_authorized":False,
             "publication_authorized":False,"deletion_authorized":False,
             "replay_authorized":False}
+
+
+def review_checkpoint_anchor(checkpoint,target,configuration,before,after):
+    """Pure comparison of an exact local checkpoint with two external observations.
+
+    The caller must independently authenticate both observations, ensure their
+    freshness and obtain them around the locked local verification. This
+    function cannot establish external custody, freshness, or permission to
+    adopt or write a head. Never derive the external observations from the
+    local checkpoint being checked.
+    """
+    from boot_identity import digest
+    def hex64(value):
+        return type(value) is str and re.fullmatch("[0-9a-f]{64}",value) is not None
+    check(hex64(target) and hex64(configuration),"invalid anchor scope")
+    check(type(checkpoint) is dict and set(checkpoint)==
+          {"schema","sequence","previous","target","scope","history"}
+          and type(checkpoint["schema"]) is int and checkpoint["schema"]==1
+          and type(checkpoint["sequence"]) is int
+          and 0<=checkpoint["sequence"]<=10000
+          and checkpoint["target"]==target
+          and ((checkpoint["sequence"]==0 and checkpoint["previous"] is None)
+               or (checkpoint["sequence"]>0 and hex64(checkpoint["previous"])))
+          and type(checkpoint["scope"]) is dict
+          and set(checkpoint["scope"])=={"schema","configuration","expected","historical"}
+          and type(checkpoint["scope"]["schema"]) is int
+          and checkpoint["scope"]["schema"]==2
+          and checkpoint["scope"]["configuration"]==configuration
+          and type(checkpoint["scope"]["expected"]) is list
+          and type(checkpoint["scope"]["historical"]) is list
+          and type(checkpoint["history"]) is list,
+          "invalid local checkpoint envelope")
+    for observed in (before,after):
+        check(type(observed) is dict and set(observed)==
+              {"schema","target","configuration","sequence","head"}
+              and type(observed["schema"]) is int and observed["schema"]==1
+              and observed["target"]==target and observed["configuration"]==configuration
+              and type(observed["sequence"]) is int
+              and 0<=observed["sequence"]<=10000 and hex64(observed["head"]),
+              "invalid independent anchor observation")
+    check(before==after,"independent anchor changed during review")
+    check(before["sequence"]==checkpoint["sequence"]
+          and before["head"]==digest(checkpoint),
+          "local checkpoint differs from independent anchor")
+    return {"status":"ANCHOR_COMPARISON_ONLY","sequence":before["sequence"],
+            "head":before["head"],"observations_match":True,
+            "custody_established":False,"latest_head_verified":False,
+            "advance_authorized":False}
