@@ -91,6 +91,92 @@ def wait(check):
         assert time.monotonic()<deadline,"Fixture state did not settle"
         time.sleep(0.1)
 
+def handoff_scope(root):
+    import json
+    from boot_identity import digest
+    scope=json.loads((root/"scope.json").read_text())
+    return scope,digest(scope)
+
+
+def handoff_checker(root,mode):
+    from maintenance_admission import worker_alive
+    from boot_evidence import intent
+    if mode=="migration":
+        return (root/"migration-ok").is_file()
+    if (root/"runtime-complete").is_file():
+        return True
+    request=intent(root/"supervisor-handoff"/"requested.json")
+    return (root/"runtime-pending").is_file() and worker_alive(request["worker"])
+
+
+def exercise_handoff(script):
+    from admission_review import HandoffGate
+    from boot_identity import digest
+    from boot_evidence import kernel_boot_id
+    import json
+    assert os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
+    for failure in ("pending-worker-exit","runtime-denial"):
+        with tempfile.TemporaryDirectory(prefix="ccpc-admit-handoff-") as tmp:
+            root=Path(tmp)
+            prefix="ccpc-handoff-"+uuid.uuid4().hex
+            g,s,a=prefix+"-gate.service",prefix+".socket",prefix+".service"
+            dep=admission_dependencies(g,s)
+            with socket.socket() as reserve:
+                reserve.bind(("127.0.0.1",0)); port=reserve.getsockname()[1]
+            python="/usr/bin/python3.12"
+            assert Path(python).resolve()==Path(python) and Path(python).is_file()
+            scope=dict(schema=1,root=tmp,boot=kernel_boot_id(),gate=g,socket=s,service=a,
+                       migration=[python,"-B",str(script),"check-handoff",tmp,"migration"],
+                       runtime=[python,"-B",str(script),"check-handoff",tmp,"runtime"])
+            (root/"scope.json").write_text(json.dumps(scope))
+            (root/"migration-ok").touch()
+            (root/"runtime-pending").touch()
+            selector=HandoffGate(scope,digest(scope))
+            files={g:"[Service]\nType=notify\nNotifyAccess=main\nRestart=no\nWatchdogSec=20s\nTimeoutStartSec=8\nExecStart="+python+" -B "+str(script)+" serve-handoff "+tmp+"\n",
+                   s:dep["socket"]+"[Socket]\nListenStream=127.0.0.1:"+str(port)+"\n",
+                   a:dep["service"]+"[Service]\nExecStart="+python+" -B "+str(script)+" serve\nRestart=no\n"}
+            created=[]
+            worker=None
+            try:
+                for u,data in files.items():
+                    p=Path("/run/systemd/system")/u
+                    with p.open("x") as f: f.write(data)
+                    created.append(p)
+                run("systemctl","daemon-reload")
+                run("systemctl","start",s)
+                wait(lambda:probe(port))
+                before=run("systemctl","show",g,"-p","MainPID","--value").stdout
+                worker=subprocess.Popen((python,"-B",str(script),"request-handoff",tmp))
+                wait(lambda:(root/"worker-ack").is_file())
+                selector.verify_accepted()
+                assert probe(port)
+                assert run("systemctl","show",g,"-p","MainPID","--value").stdout==before
+                if failure=="runtime-denial":
+                    (root/"runtime-complete").touch()
+                    worker.terminate(); worker.wait(timeout=5)
+                    assert probe(port)
+                    (root/"runtime-complete").unlink()
+                else:
+                    worker.kill(); worker.wait(timeout=5)
+                wait(lambda:closed(port) and all(run("systemctl","is-active",u,check=False).returncode!=0 for u in (s,a)))
+                assert (root/"migration-ok").is_file()
+                assert selector.switched is False  # controller instance never runs the checker
+                try:
+                    selector.request(timeout=1)
+                except RuntimeError as e:
+                    assert "Prior handoff attempt" in str(e)
+                else:
+                    raise AssertionError("Handoff replay accepted")
+                print("PASS: Actual same-process systemd supervisor handoff; "+failure+
+                      " closes ingress without migration fallback or replay",flush=True)
+            finally:
+                if worker is not None and worker.poll() is None:
+                    worker.kill(); worker.wait(timeout=5)
+                run("systemctl","stop",s,a,g,check=False)
+                for p in created: p.unlink()
+                run("systemctl","daemon-reload")
+
+
 def main():
     assert os.environ.get("GITHUB_ACTIONS")=="true" and os.geteuid()==0
     check_closed_contract()
@@ -147,8 +233,26 @@ def main():
                     f.unlink()
                 run("systemctl","daemon-reload")
 
+    exercise_handoff(script)
+
+
 if __name__=="__main__":
-    if len(sys.argv)==4 and sys.argv[1]=="gate":
+    if len(sys.argv)==5 and sys.argv[1]=="check-handoff":
+        raise SystemExit(0 if handoff_checker(Path(sys.argv[2]),sys.argv[3]) else 1)
+    elif len(sys.argv)==4 and sys.argv[1]=="check-handoff":
+        raise SystemExit(0 if handoff_checker(Path(sys.argv[2]),sys.argv[3]) else 1)
+    elif len(sys.argv)==3 and sys.argv[1] in ("serve-handoff","request-handoff"):
+        from admission_review import HandoffGate
+        root=Path(sys.argv[2])
+        scope,pin=handoff_scope(root)
+        selector=HandoffGate(scope,pin)
+        if sys.argv[1]=="serve-handoff":
+            selector.serve(check_timeout=2,stop_timeout=5,interval=.2)
+        else:
+            selector.request(timeout=10)
+            (root/"worker-ack").touch()
+            while True: signal.pause()
+    elif len(sys.argv)==4 and sys.argv[1]=="gate":
         gate(Path(sys.argv[2]),sys.argv[3])
     elif sys.argv[1:]==["serve"]:
         serve()

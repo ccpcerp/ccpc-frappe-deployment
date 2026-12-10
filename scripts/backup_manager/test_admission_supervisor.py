@@ -115,6 +115,24 @@ class SupervisorTests(unittest.TestCase):
                 self.assertEqual(results,[False])
                 self.assertTrue((journal.directory/"002-REOPEN_ATTEMPTED").is_file())
 
+    def test_handoff_requires_distinct_pinned_commands(self):
+        from admission_review import HandoffGate
+        from boot_identity import digest
+        from boot_evidence import kernel_boot_id
+        from pathlib import Path
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            scope=dict(schema=1,root=d,boot=kernel_boot_id(),gate="ccpc-x-gate.service",
+                       socket="ccpc-x.socket",service="ccpc-x.service",
+                       migration=[str(Path(sys.executable).resolve()),"-c","pass"],
+                       runtime=[str(Path(sys.executable).resolve()),"-c","raise SystemExit(1)"])
+            HandoffGate(scope,digest(scope))
+            with self.assertRaisesRegex(RuntimeError,"scope mismatch"):
+                HandoffGate(scope,"0"*64)
+            scope["runtime"]=scope["migration"]
+            with self.assertRaisesRegex(RuntimeError,"Distinct"):
+                HandoffGate(scope,digest(scope))
+
     def test_transition_contention_fails_closed_without_checker_or_stop(self):
         import tempfile
         from pathlib import Path
