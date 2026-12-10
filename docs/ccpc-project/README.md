@@ -5,7 +5,7 @@ This directory preserves CCPC-specific ERPNext deployment and DEVELOPMENT engine
 ## Start here
 
 - **[GitHub-first development workflow](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) — permanent development rules.** Start every new thread here; keep PRODUCTION separate.
-- **[CURRENT-HANDOFF-5.md](CURRENT-HANDOFF-5.md) — ACTIVE compact rolling GitHub checkpoint (2026-11-22).** Read after the workflow for verified current Phase 1 merge state, DEVELOPMENT boundaries, and the next action.
+- **[CURRENT-HANDOFF-5.md](CURRENT-HANDOFF-5.md) — ACTIVE compact rolling GitHub checkpoint (2026-11-22).** Read after the workflow for the active four-phase dashboard, verified checkpoints, dependencies and next action. Owner-approved single-thread phase switching: Phase 2 business operations is the initial default; "Continue Phase N" selects a phase, and "Continue" resumes the recorded selection.
 - [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) — preserved earlier checkpoint (now oversized), historical. Do not append new milestones.
 - [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) — preserved earlier continuation, historical; not the current handoff.
 - [CURRENT-HANDOFF-2.md](CURRENT-HANDOFF-2.md) — preserved previous checkpoint, now historical. It became oversized; do not keep appending milestone logs there.
@@ -24,6 +24,10 @@ This directory preserves CCPC-specific ERPNext deployment and DEVELOPMENT engine
 - [Deployment framework](framework.md) and [Recovery guide](recovery.md) — historical reference; current active-target procedures supersede legacy commands.
 
 GitHub [Issue #22](https://github.com/ccpcerp/ccpc-frappe-deployment/issues/22) contains the first verified controlled engineering-report submission. Automated GitHub publishing and AI review remained **disabled** at this checkpoint; the temporary token was revoked and removed.
+
+## Phase navigation
+
+Use [the active phase dashboard](CURRENT-HANDOFF-5.md#active-phase-dashboard--owner-approved-single-thread-navigation) to resume one of the four workstreams. The current [workflow rules](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md#single-conversation-phase-switching--owner-approved-2026-12-10) define phase scope and switching behavior. Detailed runbooks and PRs retain evidence; do not create competing handoffs. Selection never authorizes live changes or bypasses safety dependencies.
 
 ## Updating these files
 
