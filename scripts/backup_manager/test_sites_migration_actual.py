@@ -68,7 +68,7 @@ sys.stdin.read()
     print("PASS: Actual separate mount namespace rejects retained original and verifies dedicated sites inode",flush=True)
 
 
-def exercise(failure, reversal_failure=False):
+def exercise(failure, reversal_failure=False, first_write=None):
     with tempfile.TemporaryDirectory(prefix="ccpc-migration-ci-") as temp:
         root = Path(temp)
         sites = root / "sites"
@@ -161,9 +161,54 @@ def exercise(failure, reversal_failure=False):
                 assert original_evidence(work / "original") == baseline
                 denied(invoke, "Prior migration attempt")
                 print("PASS: Actual ext4 guarded copy, durable phase anchors and retained-original path switch", flush=True)
-                if not reversal_failure:
+                if not reversal_failure and not first_write:
                     verify_process_views(root, sites, work / "original", device, plan["protected"])
                 latest = result["anchor"]
+                if first_write:
+                    auth=dict(schema=1,history=scope["history_pin"],
+                              latest=latest,attempt="d"*64)
+                    written=sites/"first-write"
+                    def read_latest():
+                        return __import__("json").loads((anchors/("005" if (anchors/"005").exists() else "004")).read_bytes())
+                    def pre():
+                        held()
+                        block_check(loop,device,fsid)
+                        from sites_storage_review import verify_mount
+                        verify_mount(sites,device,plan["protected"],"rw")
+                        assert compare(work/"original",sites)["verified"]
+                        assert not written.exists()
+                    def start():
+                        assert (anchors/"005").is_file() and (work/"journal"/"005.json").is_file()
+                        code="import pathlib,sys; pathlib.Path(sys.argv[1]).write_bytes(b'first synthetic application write')"
+                        run(sys.executable,"-B","-c",code,str(written))
+                    def started():
+                        assert written.read_bytes()==b"first synthetic application write"
+                    def no_failure():
+                        raise AssertionError("Unexpected fixture hold callback")
+                    def authorize():
+                        return history.first_write(hs,scope["history_pin"],auth,review_digest(auth),
+                            read_anchor=read_latest,acknowledge=ack if first_write=="success" else lambda a:a,
+                            verify_pre_start=pre,start_apps=start,verify_started=started,
+                            hold_on_failure=no_failure)
+                    if first_write=="success":
+                        receipt=authorize()
+                        assert receipt["anchor"]["seq"]==5 and not receipt["public_authorized"]
+                        assert written.exists()
+                    else:
+                        denied(authorize,"Independent latest anchor mismatch")
+                        assert not written.exists() and not (anchors/"005").exists()
+                        assert compare(work/"original",sites)["verified"]
+                    assert history.scan(work/"journal",scope["history_pin"])["seq"]==5
+                    denied(authorize,"anchor mismatch")
+                    rs=dict(schema=1,migration=pin,latest=latest,
+                            attempt=str(history.reversal_paths(work/"journal")[0]),
+                            placeholder=str(history.reversal_paths(work/"journal")[1]))
+                    denied(lambda: reverse(rs,review_digest(rs),scope,pin,plan,latest,
+                           verify_held=held,verify_block=block_check,acknowledge=lambda a:a),
+                           "anchor mismatch")
+                    assert original_evidence(work/"original")==baseline
+                    print("PASS: Actual ext4 first-write gate "+first_write+"; phase5 denies stale reversal and replay",flush=True)
+                    return
                 attempt, placeholder = history.reversal_paths(work / "journal")
                 rs = dict(schema=1, migration=pin, latest=latest,
                           attempt=str(attempt), placeholder=str(placeholder))
@@ -251,3 +296,5 @@ if __name__ == "__main__":
     for failure in (None, "anchor", "after-rename"):
         exercise(failure)
     exercise(None, reversal_failure=True)
+    exercise(None, first_write="success")
+    exercise(None, first_write="missing-readback")

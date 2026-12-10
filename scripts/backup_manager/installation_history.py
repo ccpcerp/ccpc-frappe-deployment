@@ -170,6 +170,75 @@ def inspect(scope,pin,expected):
     with exclusive_lock(lock):
         return matched(journal,pin,expected)
 
+def first_write(scope,pin,authorization,authorization_pin,*,read_anchor,
+                acknowledge,verify_pre_start,start_apps,verify_started,hold_on_failure):
+    """One-shot first-write coordination, NOT a live startup adapter.
+
+    The separately authorized scope binds exact history and latest phase4.
+    Trusted callbacks must independently authenticate current remote anchor
+    custody, all-app hold, block/mount/daemon views and continuous exclusion
+    of other writers; start_apps must guard each app start and verify its
+    actual mount, health and held ingress. All callbacks execute under the
+    existing lock and must not acquire it again. No public ingress opening.
+    After phase5 exists, never retry this function or restore stale original.
+    A process kill after starting requires external hold/reconciliation.
+    """
+    journal,lock=scope_paths(scope,pin)
+    need(type(authorization) is dict and set(authorization)==
+         {"schema","history","latest","attempt"} and
+         type(authorization["schema"]) is int and authorization["schema"]==1
+         and authorization["history"]==pin and hex64(authorization["attempt"])
+         and hex64(authorization_pin) and review_digest(authorization)==authorization_pin
+         and type(authorization["latest"]) is dict
+         and type(authorization["latest"].get("seq")) is int
+         and authorization["latest"]["seq"]==4,
+         "First-write authorization scope mismatch")
+    need(all(callable(f) for f in (read_anchor,acknowledge,verify_pre_start,
+             start_apps,verify_started,hold_on_failure)),"Missing first-write adapter")
+    expected=json.loads(encode(authorization["latest"]))
+    with exclusive_lock(lock):
+        lock_id=ident(lock.lstat())
+        parent_id=private(journal.parent.lstat())
+        current=expected
+        def guard():
+            need(review_digest(scope)==pin and review_digest(authorization)==authorization_pin
+                 and ident(lock.lstat())==lock_id
+                 and private(journal.parent.lstat())==parent_id
+                 and journal.parent.resolve()==journal.parent,
+                 "First-write custody changed")
+            require_no_reversal(journal)
+            matched(journal,pin,current)
+            observed=read_anchor()
+            need(type(observed) is dict and encode(observed)==encode(current),
+                 "Independent latest anchor mismatch; HOLD")
+            require_no_reversal(journal)
+            matched(journal,pin,current)
+        guard()
+        need(verify_pre_start() is None,"Invalid pre-start evidence")
+        guard()
+        current=write_marker(journal,pin,5,current["head"],(current["device"],current["inode"]))
+        raw=encode(current)
+        receipt=acknowledge(json.loads(raw))
+        need(type(receipt) is dict and encode(receipt)==raw,
+             "First-write anchor not acknowledged; HOLD")
+        guard()
+        need(verify_pre_start() is None,"Invalid pre-start evidence")
+        guard()
+        try:
+            need(start_apps() is None,"Invalid startup callback")
+            guard()
+            need(verify_started() is None,"Invalid started evidence")
+            guard()
+        except BaseException:
+            # No reversal even when start failed or appears not to have run.
+            # Preserve phase5 and current data. Callback must verify hold.
+            need(hold_on_failure() is None,"Startup failure hold unverified")
+            raise
+        return {"status":"FIRST_WRITE_ATTEMPTED_APPS_VERIFIED_HELD_INGRESS",
+                "anchor":dict(current),"public_authorized":False,
+                "reversal_authorized":False,"deployment_authorized":False}
+
+
 def verify_public_history(scope,pin,expected):
     """Read-only prerequisite for subsequent boot/admission, not a permit.
 

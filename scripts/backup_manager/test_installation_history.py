@@ -80,6 +80,87 @@ class InstallationHistoryTests(unittest.TestCase):
             initialize(scope,review_digest(scope))
         self.assertFalse(journal.exists())
 
+    def first_write_fixture(self):
+        for phase in INSTALL_PHASES[1:4]:
+            self.append(phase)
+        auth=dict(schema=1,history=self.pin,latest=copy.deepcopy(self.anchor),attempt="c"*64)
+        remote=copy.deepcopy(self.anchor)
+        calls=[]
+        def ack(a):
+            remote.clear(); remote.update(a)
+            calls.append("ack")
+            return dict(remote)
+        def pre():
+            calls.append("pre")
+        def start():
+            self.assertEqual(remote["seq"],5)
+            self.assertTrue((self.journal/"005.json").is_file())
+            calls.append("start")
+        def started():
+            calls.append("verified")
+        def hold():
+            calls.append("hold")
+        args=dict(read_anchor=lambda:dict(remote),acknowledge=ack,verify_pre_start=pre,
+                  start_apps=start,verify_started=started,hold_on_failure=hold)
+        def invoke(**overrides):
+            from installation_history import first_write
+            return first_write(self.scope,self.pin,auth,review_digest(auth),
+                               **dict(args,**overrides))
+        return invoke,calls,remote
+
+    def test_first_write_ack_before_start_and_no_replay(self):
+        invoke,calls,remote=self.first_write_fixture()
+        result=invoke()
+        self.assertEqual(calls,["pre","ack","pre","start","verified"])
+        self.assertEqual(result["anchor"],remote)
+        self.assertFalse(result["public_authorized"])
+        self.assertFalse(result["reversal_authorized"])
+        with self.assertRaisesRegex(RuntimeError,"anchor mismatch"):
+            invoke()
+        self.assertEqual(calls.count("start"),1)
+
+    def test_first_write_failed_ack_never_starts(self):
+        invoke,calls,remote=self.first_write_fixture()
+        def bad(a):
+            a["head"]="0"*64
+            return a
+        with self.assertRaisesRegex(RuntimeError,"not acknowledged"):
+            invoke(acknowledge=bad)
+        self.assertEqual(calls,["pre"])
+        self.assertEqual(remote["seq"],4)
+        self.assertTrue((self.journal/"005.json").exists())
+        with self.assertRaisesRegex(RuntimeError,"anchor mismatch"):
+            invoke()
+
+    def test_first_write_ack_echo_without_readback_denied(self):
+        invoke,calls,remote=self.first_write_fixture()
+        with self.assertRaisesRegex(RuntimeError,"Independent latest anchor mismatch"):
+            invoke(acknowledge=lambda a:a)
+        self.assertEqual(calls,["pre"])
+        self.assertEqual(remote["seq"],4)
+
+    def test_first_write_started_failure_holds_and_preserves_phase(self):
+        invoke,calls,remote=self.first_write_fixture()
+        def fail():
+            raise RuntimeError("synthetic startup failure")
+        with self.assertRaisesRegex(RuntimeError,"synthetic startup failure"):
+            invoke(verify_started=fail)
+        self.assertEqual(calls,["pre","ack","pre","start","hold"])
+        self.assertEqual(remote["seq"],5)
+        self.assertEqual(inspect(self.scope,self.pin,remote),remote)
+        with self.assertRaisesRegex(RuntimeError,"anchor mismatch"):
+            invoke()
+
+    def test_first_write_reversal_and_lock_rejected(self):
+        invoke,calls,remote=self.first_write_fixture()
+        with exclusive_lock(self.lock):
+            with self.assertRaises(BlockingIOError): invoke()
+        attempt,_=reversal_paths(self.journal)
+        attempt.mkdir(mode=0o700)
+        with self.assertRaisesRegex(RuntimeError,"Prior reversal"): invoke()
+        self.assertEqual(calls,[])
+        self.assertEqual(remote["seq"],4)
+
     def test_truncated_history_and_stale_anchor(self):
         old=copy.deepcopy(self.anchor)
         self.append("COPY_VERIFIED")
