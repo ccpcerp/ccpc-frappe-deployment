@@ -36,7 +36,7 @@ def reject(fn,error,match=None):
         return
     raise AssertionError("Unsafe fixture operation accepted")
 
-def exercise_combined_review(root,local,receipt):
+def exercise_combined_review(root,local,receipt,*,legacy=None,legacy_remote=None):
     """Actual local bytes/journal/flock and encrypted RO NAS provider.
     Synthetic binding/epoch/installation receipt only; no live enrollment.
     Runs inside the existing independently guarded hosted SMB namespace.
@@ -51,7 +51,7 @@ def exercise_combined_review(root,local,receipt):
     from capture_local import encode
     from daily_policy import slot
     from deployment_preflight import review_daily_backups
-    review_root=root/"combined-review"
+    review_root=root/("combined-review" if legacy is None else "combined-historical-review")
     review_root.mkdir(mode=0o700)
     lock=review_root/"lock"
     lock.touch(mode=0o600)
@@ -74,8 +74,17 @@ def exercise_combined_review(root,local,receipt):
     for phase in DAILY_OK+("PUBLICATION_ELIGIBLE","NAS_ATTEMPTED","NAS_VERIFIED"):
         j.mark(phase)
     config={"schema":3}
+    historical=()
+    if legacy is not None:
+        from legacy_history import verify_inventory
+        assert legacy_remote is not None and legacy_remote.is_dir()
+        historical=verify_inventory(legacy.scope,legacy.pin,include_receipts=True)["receipts"]
+        assert len(historical)==1
+        config.update(legacy=legacy.scope,runtime={"legacy":legacy.pin})
     cp=digest(config)
     scope={"schema":1,"configuration":cp,"expected":[receipt]}
+    if legacy is not None:
+        scope.update(schema=2,historical=list(historical))
     pin=digest(scope)
     binding=MagicMock(root=review_root,lock=lock,pinned=receipt["target"])
     binding.record.return_value={"ids":ids}
@@ -91,6 +100,38 @@ def exercise_combined_review(root,local,receipt):
         assert result["local_verified"]==result["nas_verified"]==1
         assert not result["missing_local"] and not result["missing_nas"]
         assert result["nas_live_verified"] and not result["review_required"]
+        assert result["historical_nas_verified"]==len(historical)
+        assert not result["historical_missing"]
+        if legacy is not None:
+            # A different but self-consistent review pin cannot override the
+            # exact independently pinned earlier-generation inventory.
+            bad=dict(scope,historical=[])
+            reject(lambda:review_daily_backups(config,cp,bad,digest(bad),now),
+                   RuntimeError,"Historical NAS receipt inventory differs")
+            preserved_old=review_root/"preserved-old"
+            legacy_remote.rename(preserved_old)
+            try:
+                missing=invoke()
+                assert missing["policy"]["decision"]=="CURRENT_PAIR_VERIFIED"
+                assert missing["local_verified"]==missing["nas_verified"]==1
+                assert missing["historical_nas_verified"]==0
+                assert missing["historical_missing"]==(historical[0]["run_id"],)
+                assert missing["review_required"]
+                assert {e["code"] for e in missing["events"]}=={"HISTORICAL_NAS_COPY_MISSING"}
+                assert verify(preserved_old,historical[0]["target"])==historical[0]
+            finally:
+                preserved_old.rename(legacy_remote)
+            # A damaged local historical artifact must stop the review before
+            # it can classify the remote inventory as trusted.
+            artifact=legacy.backup/"recovery.json"
+            saved=artifact.read_bytes()
+            artifact.write_bytes(b"fixture-corruption")
+            try:
+                reject(invoke,ValueError,"artifact mismatch")
+            finally:
+                artifact.write_bytes(saved)
+            assert invoke()["historical_nas_verified"]==1
+            print("PASS: Schema2 combined review with real legacy verification and encrypted RO NAS; missing historical alert despite current pair, pin and corruption denial",flush=True)
         for flag in ("capture_authorized","delivery_authorized","publication_authorized",
                      "restore_authorized","deployment_authorized","replay_authorized","deletion_authorized"):
             assert result[flag] is False
@@ -360,6 +401,7 @@ admin users = root
                         old_remote=share/"daily"/old_receipt["run_id"]
                         assert not old_remote.exists()
                         shutil.copytree(old.backup,old_remote)
+                        exercise_combined_review(root,local,receipt,legacy=old,legacy_remote=old_remote)
                         mixed=review_nas_inventory(target,[receipt],local.parent,mount,adapter.assert_mount,
                                                    historical=historical)
                         assert mixed["nas"]==(receipt,) and mixed["historical_nas"]==historical
