@@ -98,6 +98,72 @@ def verify_host_namespaces(root, device, protected_device, identities):
     return first
 
 
+def check_container_mount(rows, destination, device):
+    """Require a whole-device RW ext4 view, never a stale original bind.
+
+    The destination is an independently pinned in-container path. Aliases
+    and nested mounts are refused for this narrow sites-only contract.
+    """
+    destination = Path(destination)
+    need(destination.is_absolute() and destination != Path("/")
+         and ".." not in destination.parts, "Unsafe container sites path")
+    exact = [r for r in rows if r.point == destination]
+    need(len(exact) == 1, "Missing or stacked container sites mount")
+    m = exact[0]
+    need(m.device == device and m.root == Path("/") and m.fstype == "ext4"
+         and "rw" in m.options and "ro" not in m.options
+         and "rw" in m.super_options and "ro" not in m.super_options,
+         "Wrong container sites filesystem or mode")
+    need(sum(r.device == device for r in rows) == 1
+         and not any(destination in r.point.parents for r in rows),
+         "Container sites alias or nested mount")
+    return m
+
+
+def verify_container_sites(root, device, protected_device, destination, identities):
+    """Read-only check of enrolled running application process mount views.
+
+    Caller independently authenticates exact roles, container IDs and PIDs
+    using fresh Docker evidence, and supplies exact running-prefix inventory.
+    This is a snapshot, not a pre-start writer fence or startup authority.
+    Phase ADMISSION_ATTEMPTED must precede any possible application writes.
+    No process namespace entry or service action is performed here.
+    """
+    root, destination = Path(root), Path(destination)
+    identities = tuple(identities)
+    need(identities and all(type(x) is tuple and len(x) == 4
+         and all(type(v) is int and v > 0 for v in x) for x in identities)
+         and len({x[0] for x in identities}) == len(identities),
+         "Missing or duplicate container process identities")
+    def inode(p):
+        s = p.stat()
+        return s.st_dev, s.st_ino
+    def snapshot():
+        host = verify_mount(root, device, protected_device, "rw")
+        expected = inode(root)
+        results = []
+        for identity in identities:
+            p = Path("/proc") / str(identity[0])
+            need(process_identity(identity[0]) == identity,
+                 "Container process or namespace changed")
+            rows = parse_mountinfo((p / "mountinfo").read_text())
+            m = check_container_mount(rows, destination, device)
+            view = p / "root" / destination.relative_to("/")
+            need(inode(view) == expected
+                 and not os.statvfs(view).f_flag & os.ST_RDONLY,
+                 "Container sites inode or mode differs")
+            need(process_identity(identity[0]) == identity,
+                 "Container process changed during check")
+            results.append((identity, m, expected))
+        need(inode(root) == expected and
+             verify_mount(root, device, protected_device, "rw") == host,
+             "Host sites mount changed")
+        return tuple(results)
+    first = snapshot()
+    need(snapshot() == first, "Container sites evidence changed")
+    return first
+
+
 def check_linear_table(text, pv_device, offset, sectors):
     """Exact single linear extent mapping in kernel 512-byte sectors."""
     need(isinstance(pv_device, str) and re.fullmatch(r"[0-9]+:[0-9]+", pv_device)

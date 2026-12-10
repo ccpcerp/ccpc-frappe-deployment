@@ -21,6 +21,26 @@ class StorageIdentityTests(unittest.TestCase):
     def test_no_namespace_inventory(self):
         with self.assertRaises(RuntimeError):
             verify_host_namespaces("/nonexistent", "1:1", "1:2", ())
+    def test_container_mount_exact_whole_device(self):
+        from attachment_write_barrier import parse_mountinfo
+        from storage_identity import check_container_mount
+        dest="/home/frappe/frappe-bench/sites"
+        good=f"10 1 253:9 / {dest} rw - ext4 /dev/dm-9 rw"
+        self.assertEqual(check_container_mount(parse_mountinfo(good),dest,"253:9").device,"253:9")
+        for bad in (good.replace("253:9","253:0"),
+                    good.replace(" / "," /old "),
+                    good.replace(" rw"," ro"),
+                    good+"\\n"+good,
+                    good+f"\\n11 10 253:9 / /alias rw - ext4 /dev/dm-9 rw",
+                    good+f"\\n11 10 0:9 / {dest}/nested rw - tmpfs tmpfs rw"):
+            with self.assertRaises(RuntimeError):
+                check_container_mount(parse_mountinfo(bad),dest,"253:9")
+
+    def test_empty_container_inventory(self):
+        from storage_identity import verify_container_sites
+        with self.assertRaises(RuntimeError):
+            verify_container_sites("/nonexistent","253:9","253:0","/sites",())
+
     def test_nonblock_rejected(self):
         with self.assertRaises(RuntimeError):
             verify_lvm_device("/dev/null", VG, LV)

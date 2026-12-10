@@ -1,6 +1,8 @@
 """Actual isolated ext4 storage-switch component; synthetic hold/anchor custody."""
 import os
 import subprocess
+import select
+import sys
 import tempfile
 from pathlib import Path
 import installation_history as history
@@ -21,6 +23,49 @@ def denied(fn, message):
         assert message in str(e), str(e)
     else:
         raise AssertionError("Unsafe migration accepted")
+
+
+def verify_process_views(root, sites, retained, device, protected):
+    # Actual private child mount namespace. It emulates the exact mount view
+    # contract, not Docker/containerd startup. No host mount propagation.
+    from storage_identity import process_identity, verify_container_sites
+    dest = root / "container-sites"
+    dest.mkdir()
+    code = """import subprocess,sys
+src,dest,sites=sys.argv[1:]
+subprocess.run(("mount","--bind",src,dest),check=True,timeout=15)
+subprocess.run(("umount",sites),check=True,timeout=15)
+print("READY",flush=True)
+sys.stdin.read()
+"""
+    for source, good in ((retained, False), (sites, True)):
+        with subprocess.Popen(("unshare","--mount","--propagation","private",
+                               sys.executable,"-B","-c",code,str(source),
+                               str(dest),str(sites)),stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as child:
+            try:
+                assert select.select([child.stdout],[],[],20)[0], "Namespace ready timeout"
+                assert child.stdout.readline().strip() == "READY"
+                ident = process_identity(child.pid)
+                assert ident[3] != process_identity(os.getpid())[3]
+                def check():
+                    return verify_container_sites(sites,device,protected,dest,(ident,))
+                if good:
+                    assert check()[0][0] == ident
+                    denied(lambda: verify_container_sites(sites,device,protected,dest,
+                           ((ident[0],ident[1]+1,ident[2],ident[3]),)),
+                           "Container process or namespace changed")
+                else:
+                    denied(check,"Wrong container sites filesystem")
+            finally:
+                child.stdin.close()
+                try:
+                    child.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait(timeout=5)
+                assert child.returncode == 0
+    print("PASS: Actual separate mount namespace rejects retained original and verifies dedicated sites inode",flush=True)
 
 
 def exercise(failure, reversal_failure=False):
@@ -116,6 +161,8 @@ def exercise(failure, reversal_failure=False):
                 assert original_evidence(work / "original") == baseline
                 denied(invoke, "Prior migration attempt")
                 print("PASS: Actual ext4 guarded copy, durable phase anchors and retained-original path switch", flush=True)
+                if not reversal_failure:
+                    verify_process_views(root, sites, work / "original", device, plan["protected"])
                 latest = result["anchor"]
                 attempt, placeholder = history.reversal_paths(work / "journal")
                 rs = dict(schema=1, migration=pin, latest=latest,
