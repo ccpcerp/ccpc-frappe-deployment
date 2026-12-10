@@ -64,6 +64,8 @@ class EvidenceTests(unittest.TestCase):
                 path,receipt=self.eligible_fixture(root,end)
                 result=local_daily_receipts(root,TARGET,IDS)
                 self.assertEqual(result["local"],(receipt,))
+                self.assertEqual(result["expected"],(receipt,))
+                self.assertEqual(result["missing_local"],())
                 self.assertFalse(result["nas_live_verified"])
                 self.assertFalse(result["publication_authorized"])
                 self.assertFalse(result["replay_authorized"])
@@ -85,6 +87,24 @@ class EvidenceTests(unittest.TestCase):
             (path.parent/"extra").mkdir(mode=0o700)
             with self.assertRaisesRegex(RuntimeError,"candidate inventory"):
                 local_daily_receipts(root,TARGET,IDS)
+
+    def test_missing_local_keeps_expected_nas_receipt(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            path,receipt=self.eligible_fixture(root)
+            # Move only the disposable fixture's set outside the journal
+            # namespace, preserving all bytes for an independent comparison.
+            with tempfile.TemporaryDirectory() as preserved:
+                import shutil
+                shutil.move(str(path),str(Path(preserved)/path.name))
+                result=local_daily_receipts(root,TARGET,IDS)
+                self.assertEqual(result["local"],())
+                self.assertEqual(result["expected"],(receipt,))
+                self.assertEqual(result["missing_local"],(receipt["run_id"],))
+                self.assertFalse(result["nas_live_verified"])
+                self.assertFalse(result["publication_authorized"])
+                from backup_set import verify
+                self.assertEqual(verify(Path(preserved)/path.name,TARGET),receipt)
 
     def test_wrong_target(self):
         with tempfile.TemporaryDirectory() as d:

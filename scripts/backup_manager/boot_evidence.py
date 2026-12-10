@@ -97,8 +97,9 @@ def daily_inventory(root, target, ids, *, epochs=None, include_phases=False):
 def local_daily_receipts(root,target,ids,*,epochs=None):
     """Rehash exact eligible local recurring sets under caller's maintenance lock.
 
-    Return journal history plus locally verified receipt inventory. Rejected
-    or incomplete attempts remain in history, never count as usable backups.
+    Return journal history, expected receipts and verified local inventory.
+    An empty eligible candidate directory is reported missing, not verified.
+    Rejected or incomplete attempts remain in history, never count as usable backups.
     This is read-only; no claim of fresh NAS evidence, recoverability,
     publication authority, complete writer exclusion or permission to replay.
     """
@@ -112,6 +113,8 @@ def local_daily_receipts(root,target,ids,*,epochs=None):
     eligible={DAILY_OK+("PUBLICATION_ELIGIBLE","NAS_ATTEMPTED",end)
               for end in ("NAS_VERIFIED","NAS_FAILED_LOCAL_PRESERVED")}
     receipts=[]
+    expected_receipts=[]
+    missing=[]
     seen=set()
     for day,phases in history:
         if phases not in eligible:
@@ -121,29 +124,42 @@ def local_daily_receipts(root,target,ids,*,epochs=None):
         candidate=directory/"candidate-quarantine"
         candidate_id=private(candidate)
         expected=intent(directory/"publication-eligible.json")
-        need(type(expected) is dict and expected==intent(directory/"local-verified.json")
+        need(type(expected) is dict and set(expected)==
+             {"target","run_id","manifest","class","captured_at"}
+             and expected==intent(directory/"local-verified.json")
+             and expected["target"]==target
+             and isinstance(expected["manifest"],str)
+             and re.fullmatch("[0-9a-f]{64}",expected["manifest"])
              and isinstance(expected.get("run_id"),str)
              and re.fullmatch("[0-9a-f]{32}",expected["run_id"])
              and expected["run_id"] not in seen and expected.get("class")=="daily",
              "Invalid or duplicate eligible local receipt")
         run=expected["run_id"]
-        need(sorted(os.listdir(candidate))==[run],"Unexpected eligible candidate inventory")
-        backup=candidate/run
-        backup_id=private(backup)
-        actual=verify(backup,target,expected["manifest"])
-        need(actual==expected and slot(datetime.fromisoformat(actual["captured_at"])).date().isoformat()==day,
-             "Eligible local receipt or daily slot mismatch")
-        need(private(backup)==backup_id and private(candidate)==candidate_id
-             and private(directory)==ident and sorted(os.listdir(candidate))==[run]
+        need(slot(datetime.fromisoformat(expected["captured_at"])).date().isoformat()==day,
+             "Eligible receipt daily slot mismatch")
+        entries=sorted(os.listdir(candidate))
+        need(entries in ([],[run]),"Unexpected eligible candidate inventory")
+        if entries:
+            backup=candidate/run
+            backup_id=private(backup)
+            actual=verify(backup,target,expected["manifest"])
+            need(actual==expected,"Eligible local receipt mismatch")
+            need(private(backup)==backup_id,"Eligible local set identity changed")
+            receipts.append(actual)
+        else:
+            missing.append(run)
+        need(private(candidate)==candidate_id
+             and private(directory)==ident and sorted(os.listdir(candidate))==entries
              and intent(directory/"publication-eligible.json")==expected
              and intent(directory/"local-verified.json")==expected,
              "Eligible local custody changed")
         seen.add(run)
-        receipts.append(actual)
+        expected_receipts.append(expected)
     need(private(root)==identity and
          daily_inventory(root,target,ids,epochs=epochs,include_phases=True)==history,
          "Daily history changed during local verification")
-    return {"history":history,"local":tuple(receipts),"nas_live_verified":False,
+    return {"history":history,"local":tuple(receipts),"expected":tuple(expected_receipts),
+            "missing_local":tuple(sorted(missing)),"nas_live_verified":False,
             "publication_authorized":False,"replay_authorized":False}
 
 
