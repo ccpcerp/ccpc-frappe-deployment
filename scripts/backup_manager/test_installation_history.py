@@ -175,6 +175,13 @@ class InstallationHistoryTests(unittest.TestCase):
         finally:
             os.close(fd)
 
+    def test_first_write_rejects_mixed_custody(self):
+        invoke,calls,remote=self.first_write_fixture()
+        with self.assertRaisesRegex(RuntimeError,"conflicting first-write adapter"):
+            invoke(nas_custody=True)
+        self.assertEqual(calls,[])
+        self.assertEqual(remote["seq"],4)
+
     def test_truncated_history_and_stale_anchor(self):
         old=copy.deepcopy(self.anchor)
         self.append("COPY_VERIFIED")

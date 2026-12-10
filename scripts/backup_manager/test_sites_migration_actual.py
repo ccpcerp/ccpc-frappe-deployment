@@ -68,7 +68,7 @@ sys.stdin.read()
     print("PASS: Actual separate mount namespace rejects retained original and verifies dedicated sites inode",flush=True)
 
 
-def exercise(failure, reversal_failure=False, first_write=None):
+def exercise(failure, reversal_failure=False, first_write=None, nas_root=None):
     with tempfile.TemporaryDirectory(prefix="ccpc-migration-ci-") as temp:
         root = Path(temp)
         sites = root / "sites"
@@ -129,9 +129,15 @@ def exercise(failure, reversal_failure=False, first_write=None):
                 syncdir(anchors)
                 return dict(anchor)
 
+            if nas_root is not None:
+                assert os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
+                assert first_write=="success" and not failure and not reversal_failure
+                anchors=nas_root/("install-"+scope["history_pin"])
+            def anchor_path(seq):
+                return anchors/(history.name(seq) if nas_root is not None else "%03d"%seq)
             def invoke(p=pin):
-                return execute(scope, p, plan, verify_held=held,
-                               verify_block=block_check, acknowledge=ack)
+                return execute(scope,p,plan,verify_held=held,verify_block=block_check,
+                               **({"nas_custody":True} if nas_root is not None else {"acknowledge":ack}))
 
             denied(lambda: invoke("0"*64), "Migration scope mismatch")
             assert not (work / "journal").exists()
@@ -156,7 +162,7 @@ def exercise(failure, reversal_failure=False, first_write=None):
                 assert result["status"] == "MOUNTED_VERIFIED_HELD"
                 assert not result["admission_authorized"] and not result["deployment_authorized"]
                 assert result["anchor"]["seq"] == 4
-                assert (anchors / "004").read_bytes() == history.encode(result["anchor"])
+                assert anchor_path(4).read_bytes() == history.encode(result["anchor"])
                 assert compare(work / "original", sites)["verified"]
                 assert original_evidence(work / "original") == baseline
                 denied(invoke, "Prior migration attempt")
@@ -178,7 +184,10 @@ def exercise(failure, reversal_failure=False, first_write=None):
                         assert compare(work/"original",sites)["verified"]
                         assert not written.exists()
                     def start():
-                        assert (anchors/"005").is_file() and (work/"journal"/"005.json").is_file()
+                        assert anchor_path(5).is_file() and (work/"journal"/"005.json").is_file()
+                        if nas_root is not None:
+                            assert anchor_path(5).read_bytes()==(history.encode(
+                                history.scan(work/"journal",scope["history_pin"])))
                         code="import pathlib,sys; pathlib.Path(sys.argv[1]).write_bytes(b'first synthetic application write')"
                         run(sys.executable,"-B","-c",code,str(written))
                     def started():
@@ -187,9 +196,11 @@ def exercise(failure, reversal_failure=False, first_write=None):
                         raise AssertionError("Unexpected fixture hold callback")
                     def authorize():
                         return history.first_write(hs,scope["history_pin"],auth,review_digest(auth),
-                            read_anchor=read_latest,acknowledge=ack if first_write=="success" else lambda a:a,
                             verify_pre_start=pre,start_apps=start,verify_started=started,
-                            hold_on_failure=no_failure)
+                            hold_on_failure=no_failure,
+                            **({"nas_custody":True} if nas_root is not None else
+                               {"read_anchor":read_latest,
+                                "acknowledge":ack if first_write=="success" else lambda a:a}))
                     if first_write=="success":
                         receipt=authorize()
                         assert receipt["anchor"]["seq"]==5 and not receipt["public_authorized"]
@@ -208,6 +219,9 @@ def exercise(failure, reversal_failure=False, first_write=None):
                            "anchor mismatch")
                     assert original_evidence(work/"original")==baseline
                     print("PASS: Actual ext4 first-write gate "+first_write+"; phase5 denies stale reversal and replay",flush=True)
+                    if nas_root is not None:
+                        assert sorted(p.name for p in anchors.iterdir())==[history.name(i) for i in range(1,6)]
+                        print("PASS: Actual ext4 migration and first write with encrypted private NAS custody phases1-5",flush=True)
                     return
                 attempt, placeholder = history.reversal_paths(work / "journal")
                 rs = dict(schema=1, migration=pin, latest=latest,

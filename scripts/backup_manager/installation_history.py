@@ -444,8 +444,9 @@ class NasAnchorWorker:
         return self._invoke("ack",value)
 
 
-def first_write(scope,pin,authorization,authorization_pin,*,read_anchor,
-                acknowledge,verify_pre_start,start_apps,verify_started,hold_on_failure):
+def first_write(scope,pin,authorization,authorization_pin,*,read_anchor=None,
+                acknowledge=None,verify_pre_start,start_apps,verify_started,
+                hold_on_failure,nas_custody=False):
     """One-shot first-write coordination, NOT a live startup adapter.
 
     The separately authorized scope binds exact history and latest phase4.
@@ -467,10 +468,16 @@ def first_write(scope,pin,authorization,authorization_pin,*,read_anchor,
          and type(authorization["latest"].get("seq")) is int
          and authorization["latest"]["seq"]==4,
          "First-write authorization scope mismatch")
-    need(all(callable(f) for f in (read_anchor,acknowledge,verify_pre_start,
-             start_apps,verify_started,hold_on_failure)),"Missing first-write adapter")
+    need(all(callable(f) for f in (verify_pre_start,start_apps,verify_started,
+             hold_on_failure)) and type(nas_custody) is bool
+         and ((nas_custody and read_anchor is None and acknowledge is None)
+              or (not nas_custody and callable(read_anchor) and callable(acknowledge))),
+         "Missing or conflicting first-write adapter")
     expected=json.loads(encode(authorization["latest"]))
-    with exclusive_lock(lock):
+    with exclusive_lock(lock) as lock_fd:
+        if nas_custody:
+            worker=NasAnchorWorker(scope,pin,lock_fd)
+            read_anchor,acknowledge=worker.read_latest,worker.acknowledge
         lock_id=ident(lock.lstat())
         parent_id=private(journal.parent.lstat())
         current=expected

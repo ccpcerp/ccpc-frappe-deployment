@@ -41,13 +41,16 @@ def mounts():
     return parse_mountinfo(Path("/proc/self/mountinfo").read_text())
 
 
-def execute(scope, pin, plan, *, verify_held, verify_block, acknowledge):
+def execute(scope, pin, plan, *, verify_held, verify_block, acknowledge=None,
+            nas_custody=False):
     """Copy and switch under one existing lock; leave applications held.
 
     verify_held() and verify_block(block, device, fs_uuid) must independently
     check actual evidence and raise on uncertainty (including namespace and
     writer custody). No caller-supplied boolean substitutes for those checks.
     acknowledge(anchor) must return the independently retained exact anchor.
+    Explicit nas_custody=True constructs the reviewed NAS worker inside the
+    same held lock; supplying another acknowledgment callback is forbidden.
     No recovery/replay after failure: inspect actual paths/mounts and history.
     """
     need(os.geteuid() == 0 and type(scope) is dict and set(scope) ==
@@ -76,10 +79,16 @@ def execute(scope, pin, plan, *, verify_held, verify_block, acknowledge):
          not any(p in lock.parents or p == lock for p in
                  (stage, retained, journal, reversal, placeholder)),
          "Overlapping migration paths")
-    need(callable(verify_held) and callable(verify_block) and callable(acknowledge),
-         "Missing independent evidence callbacks")
+    need(callable(verify_held) and callable(verify_block)
+         and type(nas_custody) is bool
+         and ((nas_custody and acknowledge is None)
+              or (not nas_custody and callable(acknowledge))),
+         "Missing or conflicting independent evidence callbacks")
 
-    with exclusive_lock(lock):
+    with exclusive_lock(lock) as lock_fd:
+        if nas_custody:
+            worker = history.NasAnchorWorker(hs, hp, lock_fd)
+            acknowledge = worker.acknowledge
         lock_id = history.ident(lock.lstat())
         work_id = history.private(work.lstat())
         parent_id = history.ident(sites.parent.lstat())

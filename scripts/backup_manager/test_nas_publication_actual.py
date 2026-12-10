@@ -173,6 +173,10 @@ admin users = root
                     print("PASS: Actual synchronous private namespace NAS worker; inherited lock, unchanged parent namespace, failure latch",flush=True)
                     remote_dir=share/"installation-anchors"/("install-"+pin)
                     assert (remote_dir/"005.json").read_bytes()==encode(latest)
+                    from test_sites_migration_actual import exercise as integrated_migration
+                    integrated_migration(None,first_write="success",nas_root=share/"installation-anchors")
+                    assert Path("/proc/self/ns/mnt").readlink()==parent_ns
+                    assert not any(r["source"]==remote for r in nas_mount.records())
                     assert not list((share/"daily").iterdir())
                     # Exact remote corruption/partial evidence denies readback
                     # and subsequent append; preserve all actual journal files.
