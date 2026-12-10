@@ -299,5 +299,56 @@ with tempfile.TemporaryDirectory() as tmp:
         self.assertEqual(result.returncode,0,result.stderr.decode())
 
 
+
+    def test_recorded_review_blocks_unresolved_new_controller(self):
+        from datetime import datetime,timezone
+        from unittest.mock import patch
+        from boot_identity import digest
+        from deployment_preflight import review_daily_recorded
+        from boot_evidence import private
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            lock=root/"lock"
+            lock.touch(mode=0o600)
+            journal=root/"daily-review-attempts"
+            journal.mkdir(mode=0o700)
+            config={"root":str(root),"lock":str(lock)}
+            scope={"fixture":"scope"}
+            policy={"fixture":"policy"}
+            cp,sp,pp=digest(config),digest(scope),digest(policy)
+            auth={"schema":1,"configuration":cp,"inventory":sp,"policy":pp,
+                  "advance":False,"attempt":"a"*64,"root_identity":list(private(journal)),
+                  "previous":[]}
+            def invoke(a):
+                return review_daily_recorded(config,cp,scope,sp,datetime.now(timezone.utc),
+                                             policy,pp,a,digest(a))
+            evidence={"configuration":cp,"verification_policy":pp}
+            with patch("deployment_preflight.DailyReviewWorker.run",return_value=evidence) as run:
+                first=invoke(auth)
+                self.assertFalse(first["review_history_custody_established"])
+                self.assertTrue((journal/("attempt-"+auth["attempt"])/"completed.json").is_file())
+                with self.assertRaisesRegex(RuntimeError,"Unresolved or unknown"):
+                    invoke(dict(auth,attempt="b"*64))
+                prior=[{"attempt":auth["attempt"],"completion":first["review_completion"]}]
+                with self.assertRaisesRegex(RuntimeError,"already consumed"):
+                    invoke(dict(auth,previous=prior))
+                self.assertEqual(run.call_count,1)
+            second=dict(auth,attempt="b"*64,previous=prior)
+            with patch("deployment_preflight.DailyReviewWorker.run",side_effect=TimeoutError):
+                with self.assertRaises(TimeoutError):
+                    invoke(second)
+            pending=journal/("attempt-"+second["attempt"])
+            self.assertEqual({p.name for p in pending.iterdir()},{"attempted.json"})
+            with exclusive_lock(lock):
+                pass
+            with patch("deployment_preflight.DailyReviewWorker.run") as run:
+                with self.assertRaisesRegex(RuntimeError,"Unresolved or unknown"):
+                    invoke(dict(second,attempt="c"*64))
+                with self.assertRaisesRegex(RuntimeError,"Unresolved prior"):
+                    invoke(dict(second,attempt="c"*64,previous=prior+[
+                        {"attempt":second["attempt"],"completion":"0"*64}]))
+                run.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

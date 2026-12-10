@@ -448,3 +448,103 @@ class DailyReviewWorker:
                 os.close(w)
             # No signal or unlock: an uninterruptible read-only child must
             # retain its own lock until it really exits. Caller can poll_exit.
+
+
+def review_daily_recorded(config,config_pin,scope,pin,now,policy,policy_pin,
+                          authorization,authorization_pin,*,advance=False):
+    """Durable one-shot review attempt, no live installer or scheduler.
+
+    Caller independently authenticates every pin, pre-provisions the fixed
+    private journal root, and retains returned completion pins externally.
+    The existing maintenance lock serializes attempt and completion records;
+    the worker independently obtains that lock for artifact verification.
+    A missing/partial/unknown record is HOLD, even after worker exit.
+    No automatic retry, cleanup, reconciliation or deployment authority.
+    This guards callers of this entry point, not other legacy review APIs.
+    """
+    from boot_evidence import intent
+    from capture_local import encode,syncdir
+    from recurring_capture import write_private
+    from copy import deepcopy
+    need(type(config) is dict and hex_digest(config_pin) and digest(config)==config_pin
+         and type(scope) is dict and hex_digest(pin) and digest(scope)==pin
+         and type(policy) is dict and hex_digest(policy_pin) and digest(policy)==policy_pin
+         and type(advance) is bool,"Recorded review input pin mismatch")
+    root=canonical(config["root"])/"daily-review-attempts"
+    lock=canonical(config["lock"])
+    need(root!=lock and root not in lock.parents and lock not in root.parents,
+         "Overlapping review journal and lock")
+    need(type(authorization) is dict and set(authorization)==
+         {"schema","configuration","inventory","policy","advance","attempt","root_identity","previous"}
+         and type(authorization["schema"]) is int and authorization["schema"]==1
+         and authorization["configuration"]==config_pin and authorization["inventory"]==pin
+         and authorization["policy"]==policy_pin and authorization["advance"] is advance
+         and hex_digest(authorization["attempt"]) and hex_digest(authorization_pin)
+         and digest(authorization)==authorization_pin,
+         "Recorded review authorization mismatch")
+    checked=deepcopy(authorization)
+    previous=checked["previous"]
+    identity=checked["root_identity"]
+    need(type(identity) is list and len(identity)==2
+         and all(type(x) is int and x>=0 for x in identity) and identity[1]>0
+         and type(previous) is list and len(previous)<1000,
+         "Invalid review history scope")
+    rows={}
+    for row in previous:
+        need(type(row) is dict and set(row)=={"attempt","completion"}
+             and hex_digest(row["attempt"]) and hex_digest(row["completion"])
+             and row["attempt"] not in rows,"Invalid or duplicate prior review")
+        rows[row["attempt"]]=row["completion"]
+    attempt=checked["attempt"]
+    need(attempt not in rows,"Review attempt already consumed; HOLD")
+    directory=root/("attempt-"+attempt)
+    marker={"schema":1,"attempt":attempt,"authorization":authorization_pin,
+            "configuration":config_pin,"inventory":pin,"policy":policy_pin,"advance":advance}
+    def guard(current):
+        need(list(private(root))==identity and digest(authorization)==authorization_pin
+             and digest(checked)==authorization_pin and digest(config)==config_pin
+             and digest(scope)==pin and digest(policy)==policy_pin,
+             "Review journal or scope changed")
+        names={"attempt-"+name for name in rows}
+        if current:
+            names.add(directory.name)
+        need(set(os.listdir(root))==names,"Unresolved or unknown review attempt; HOLD")
+        for name,completion in rows.items():
+            old=root/("attempt-"+name)
+            old_id=private(old)
+            need(set(os.listdir(old))=={"attempted.json","completed.json"},
+                 "Unresolved prior review; HOLD")
+            first=intent(old/"attempted.json")
+            final=intent(old/"completed.json")
+            need(type(first) is dict and first.get("attempt")==name
+                 and type(final) is dict and set(final)=={"schema","attempt","attempted","result"}
+                 and type(final["schema"]) is int and final["schema"]==1
+                 and final["attempt"]==name and final["attempted"]==digest(first)
+                 and hex_digest(final["result"]) and digest(final)==completion
+                 and private(old)==old_id and intent(old/"attempted.json")==first
+                 and intent(old/"completed.json")==final,
+                 "Prior review completion differs from independent pin; HOLD")
+    with exclusive_lock(lock):
+        guard(False)
+        directory.mkdir(mode=0o700)
+        syncdir(root)
+        directory_id=private(directory)
+        write_private(directory/"attempted.json",encode(marker))
+        syncdir(directory)
+        guard(True)
+        need(intent(directory/"attempted.json")==marker,"Attempt receipt mismatch")
+    result=DailyReviewWorker().run(config,config_pin,scope,pin,now,policy,policy_pin,advance=advance)
+    with exclusive_lock(lock):
+        guard(True)
+        need(private(directory)==directory_id
+             and set(os.listdir(directory))=={"attempted.json"}
+             and intent(directory/"attempted.json")==marker,"Attempt custody changed; HOLD")
+        final={"schema":1,"attempt":attempt,"attempted":digest(marker),"result":digest(result)}
+        write_private(directory/"completed.json",encode(final))
+        syncdir(directory)
+        need(intent(directory/"completed.json")==final and private(directory)==directory_id
+             and set(os.listdir(directory))=={"attempted.json","completed.json"},
+             "Review completion receipt mismatch; HOLD")
+        guard(True)
+    return dict(result,review_attempt=attempt,review_completion=digest(final),
+                review_history_custody_established=False)
