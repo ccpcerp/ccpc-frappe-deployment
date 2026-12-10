@@ -73,7 +73,7 @@ def exercise_combined_review(root,local,receipt,*,legacy=None,legacy_remote=None
         write_private(directory/name,encode(receipt))
     for phase in DAILY_OK+("PUBLICATION_ELIGIBLE","NAS_ATTEMPTED","NAS_VERIFIED"):
         j.mark(phase)
-    config={"schema":3}
+    config={"schema":3,"root":str(review_root),"lock":str(lock)}
     historical=()
     if legacy is not None:
         from legacy_history import verify_inventory
@@ -167,6 +167,75 @@ def exercise_combined_review(root,local,receipt,*,legacy=None,legacy_remote=None
         with exclusive_lock(lock):
             assert verify(copied,receipt["target"])==receipt
         print("PASS: Actual supervised read-only daily review with encrypted SMB, worker exit and lock release",flush=True)
+
+        # Exercise the durable entry point using the actual worker and RO
+        # SMB provider. Binding/epoch/installation remain synthetic.
+        from deployment_preflight import review_daily_recorded
+        from boot_evidence import private,intent
+        import signal
+        journal=review_root/"daily-review-attempts"
+        journal.mkdir(mode=0o700)
+        auth={"schema":1,"configuration":cp,"inventory":pin,"policy":policy_pin,
+              "advance":False,"attempt":"a"*64,"root_identity":list(private(journal)),
+              "previous":[]}
+        def recorded(a):
+            return review_daily_recorded(config,cp,scope,pin,now,policy,policy_pin,a,digest(a))
+        completed=recorded(auth)
+        assert all(completed[k]==v for k,v in actual.items())
+        assert not completed["review_history_custody_established"]
+        first=journal/("attempt-"+auth["attempt"])
+        assert set(os.listdir(first))=={"attempted.json","completed.json"}
+        final=intent(first/"completed.json")
+        assert final["result"]==digest(actual) and digest(final)==completed["review_completion"]
+        assert final["attempted"]==digest(intent(first/"attempted.json"))
+        prior=[{"attempt":auth["attempt"],"completion":completed["review_completion"]}]
+        reject(lambda:recorded(dict(auth,previous=prior)),RuntimeError,"already consumed")
+        reject(lambda:recorded(dict(auth,attempt="b"*64)),RuntimeError,"Unresolved or unknown")
+        if legacy is None:
+            second=dict(auth,attempt="b"*64,previous=prior)
+            # Crash at the exact result/receipt boundary: real worker has
+            # completed and been reaped, but the controller never records
+            # completion. No fabricated successful completion on restart.
+            original_run=DailyReviewWorker.run
+            def crash_after_worker(self,*args,**kwargs):
+                observed=original_run(self,*args,**kwargs)
+                assert observed==actual and self.pid is None and self.exit_status==0
+                os.kill(os.getpid(),signal.SIGKILL)
+                raise AssertionError("Controller survived SIGKILL")
+            controller=os.fork()
+            if controller==0:
+                try:
+                    with patch.object(DailyReviewWorker,"run",crash_after_worker):
+                        recorded(second)
+                    os._exit(2)
+                except BaseException:
+                    os._exit(3)
+            deadline=time.monotonic()+100
+            while True:
+                got,status=os.waitpid(controller,os.WNOHANG)
+                if got:
+                    break
+                if time.monotonic()>=deadline:
+                    # Only this exact unreaped disposable fixture controller.
+                    os.kill(controller,signal.SIGKILL)
+                    os.waitpid(controller,0)
+                    raise AssertionError("Recorded review crash fixture timed out")
+                time.sleep(.02)
+            assert os.WIFSIGNALED(status) and os.WTERMSIG(status)==signal.SIGKILL
+            pending=journal/("attempt-"+second["attempt"])
+            assert set(os.listdir(pending))=={"attempted.json"}
+            with exclusive_lock(lock):
+                assert verify(copied,receipt["target"])==receipt
+            with patch.object(DailyReviewWorker,"run",side_effect=AssertionError("Unexpected replay")):
+                reject(lambda:recorded(dict(second,attempt="c"*64)),RuntimeError,"Unresolved or unknown")
+                reject(lambda:recorded(dict(second,attempt="c"*64,previous=prior+[
+                    {"attempt":second["attempt"],"completion":"0"*64}])),RuntimeError,"Unresolved prior")
+            assert set(os.listdir(pending))=={"attempted.json"}
+            assert digest(intent(first/"completed.json"))==completed["review_completion"]
+            print("PASS: Actual recorded SMB worker completion followed by controller SIGKILL before durable completion; restart denied even after lock release",flush=True)
+        assert not any(r["source"]==nas_mount.SHARE for r in nas_mount.records())
+        print("PASS: Actual durable recorded daily review with encrypted SMB and exact completion pin; replay refused",flush=True)
+
 
         print("PASS: Locked shared artifact budget across repeated daily, historical and RO SMB verification; exhaustion preserves evidence and releases lock",flush=True)
         if legacy is not None:
