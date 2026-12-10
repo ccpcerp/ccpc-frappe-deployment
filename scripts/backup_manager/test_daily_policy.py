@@ -141,6 +141,46 @@ class DailyPolicyTests(unittest.TestCase):
             with self.subTest(before=before,after=after),self.assertRaises(ValueError):
                 review_checkpoint_anchor(local,TARGET,"e"*64,before,after)
 
+    def test_checkpoint_transition_classifies_both_interrupted_states(self):
+        from boot_identity import digest
+        from boot_history import DAILY_OK
+        from daily_policy import review_checkpoint_transition
+        scope={"schema":2,"configuration":"e"*64,"expected":[],"historical":[]}
+        old={"schema":1,"sequence":0,"previous":None,"target":TARGET,
+             "scope":scope,"history":[]}
+        complete=DAILY_OK+("PUBLICATION_ELIGIBLE","NAS_ATTEMPTED","NAS_VERIFIED")
+        r=receipt()
+        proposal=propose_inventory_checkpoint(NOW,TARGET,old,digest(old),
+                       [r],[r],[r],[["2026-12-05",list(complete)]])
+        new=proposal["candidate"]
+        p,q=digest(old),proposal["candidate_head"]
+        a={"schema":1,"target":TARGET,"configuration":"e"*64,"sequence":0,"head":p}
+        b=dict(a,sequence=1,head=q)
+        def review(local,before,after,candidate=new,pin=q):
+            return review_checkpoint_transition(TARGET,"e"*64,old,p,candidate,pin,
+                                                local,before,after)
+        for local,anchor,status in (
+            (old,a,"PREDECESSOR_PAIR_OBSERVED"),
+            (new,b,"CANDIDATE_PAIR_OBSERVED"),
+            (new,a,"HOLD_LOCAL_AHEAD"),
+            (old,b,"HOLD_EXTERNAL_AHEAD"),
+        ):
+            result=review(local,anchor,anchor.copy())
+            self.assertEqual(result["status"],status)
+            for key in ("custody_established","latest_head_verified","advance_authorized",
+                        "adoption_authorized","retry_authorized","rollback_authorized"):
+                self.assertFalse(result[key])
+        for local,before,after in ((old,a,b),(new,b,None),(None,b,b),
+                                   (dict(new,sequence=2),b,b),
+                                   (new,dict(b,head="0"*64),dict(b,head="0"*64))):
+            with self.subTest(local=local,before=before),self.assertRaises(ValueError):
+                review(local,before,after)
+        for invalid in (dict(new,sequence=2),dict(new,previous="0"*64)):
+            with self.assertRaises(ValueError):
+                review(old,a,a,invalid,digest(invalid))
+        with self.assertRaises(ValueError):
+            review(new,b,b,new,p)
+
     def test_current_pair(self):
         r = receipt()
         a = assess(NOW, TARGET, [r], [r.copy()])

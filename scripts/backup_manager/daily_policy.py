@@ -273,3 +273,48 @@ def review_checkpoint_anchor(checkpoint,target,configuration,before,after):
             "head":before["head"],"observations_match":True,
             "custody_established":False,"latest_head_verified":False,
             "advance_authorized":False}
+
+
+def review_checkpoint_transition(target,configuration,previous,previous_pin,
+                                 candidate,candidate_pin,local,before,after):
+    """Classify interrupted two-copy custody, without recovery authority.
+
+    Caller independently retains both exact proposal pins before attempting
+    any write, authenticates fresh external observations, and verifies local
+    bytes under the shared maintenance lock. The supplied candidate must be
+    the earlier reviewed proposal, never regenerated to fit observed state.
+    No state here authorizes retry, overwrite, rollback or adoption.
+    """
+    from boot_identity import digest
+    def envelope(value,pin):
+        check(type(value) is dict and type(value.get("sequence")) is int
+              and digest(value)==pin,"transition checkpoint pin mismatch")
+        return {"schema":1,"target":target,"configuration":configuration,
+                "sequence":value["sequence"],"head":pin}
+    old=envelope(previous,previous_pin)
+    new=envelope(candidate,candidate_pin)
+    # Self-comparison validates envelope shape only, not external custody.
+    review_checkpoint_anchor(previous,target,configuration,old,old)
+    review_checkpoint_anchor(candidate,target,configuration,new,new)
+    check(new["sequence"]==old["sequence"]+1
+          and candidate["previous"]==previous_pin and candidate_pin!=previous_pin,
+          "nonconsecutive checkpoint transition")
+    check(type(local) is dict,"missing local checkpoint")
+    local_pin=digest(local)
+    check(local_pin in (previous_pin,candidate_pin),"unknown local checkpoint")
+    check(before==after,"external anchor changed during transition review")
+    check(before in (old,new),"unknown external anchor")
+    external_checkpoint=previous if before==old else candidate
+    review_checkpoint_anchor(external_checkpoint,target,configuration,before,after)
+    if local_pin==previous_pin and before==old:
+        status="PREDECESSOR_PAIR_OBSERVED"
+    elif local_pin==candidate_pin and before==new:
+        status="CANDIDATE_PAIR_OBSERVED"
+    elif local_pin==candidate_pin:
+        status="HOLD_LOCAL_AHEAD"
+    else:
+        status="HOLD_EXTERNAL_AHEAD"
+    return {"status":status,"local_head":local_pin,"external_head":before["head"],
+            "custody_established":False,"latest_head_verified":False,
+            "advance_authorized":False,"adoption_authorized":False,
+            "retry_authorized":False,"rollback_authorized":False}
