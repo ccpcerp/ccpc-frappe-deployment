@@ -72,12 +72,13 @@ def execute(scope, pin, plan, *, verify_held, verify_block, acknowledge=None,
          "Invalid dedicated block scope")
     work = stage.parent
     reversal, placeholder = history.reversal_paths(journal)
+    public = history.public_path(journal)
     need(work == retained.parent == journal.parent and
-         len({stage, retained, journal, reversal, placeholder}) == 5 and
+         len({stage, retained, journal, reversal, placeholder, public}) == 6 and
          sites != work and work not in sites.parents and
          sites not in work.parents and lock not in (stage, retained, journal) and
          not any(p in lock.parents or p == lock for p in
-                 (stage, retained, journal, reversal, placeholder)),
+                 (stage, retained, journal, reversal, placeholder, public)),
          "Overlapping migration paths")
     need(callable(verify_held) and callable(verify_block)
          and type(nas_custody) is bool
@@ -108,6 +109,7 @@ def execute(scope, pin, plan, *, verify_held, verify_block, acknowledge=None,
                  and dev(work) == dev(sites.parent) == protected,
                  "Migration custody changed")
             history.require_no_reversal(journal)
+            history.require_no_public(journal)
             if anchor is not None:
                 history.matched(journal, hp, anchor)
             need(verify_held() is None, "Invalid held evidence callback")

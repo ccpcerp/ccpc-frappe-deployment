@@ -148,26 +148,24 @@ def exercise(root,public,stop_proxy,start_proxy):
             ack(latest)
             for phase in INSTALL_PHASES[1:5]:
                 latest=hist.advance(hs,hp,latest,phase); ack(latest)
-            auth=dict(schema=1,history=hp,latest=latest,attempt="c"*64,route=custody_pin)
-            def held():
-                assert check(False)["loaded_route_verified"]
-                try:
-                    check()
-                except RuntimeError as e:
-                    assert str(e)=="Public ping status rejected",str(e)
-                else:
-                    raise AssertionError("Proxy not held")
-            def opened():
-                assert (hist.public_path(work/"journal")/"001-attempted.json").is_file()
-                start_proxy()
-            def verified():
-                assert check()["https_observed"]
-            def failure_hold():
-                stop_proxy(); held()
-            def invoke():
+            from public_route import MigrationPublicRoute
+            combined=dict(schema=1,public=public,caddy=scope,listener=custody)
+            def runtime():
+                # Synthetic fixture-only runtime evidence; no ERPNext or
+                # actual continuous writer-exclusion proof.
+                assert child.poll() is None
+            provider=MigrationPublicRoute(combined,digest(combined),verify_runtime=runtime)
+            auth=dict(schema=2,history=hp,latest=latest,attempt="c"*64,route=provider.pinned)
+            def invoke(auth=auth):
                 return hist.restore_public(hs,hp,auth,review_digest(auth),
-                    read_anchor=read,acknowledge=ack,verify_held=held,open_ingress=opened,
-                    verify_public=verified,hold_on_failure=failure_hold)
+                    read_anchor=read,acknowledge=ack,route=provider)
+            try:
+                invoke(dict(auth,route="0"*64))
+            except RuntimeError as e:
+                assert "Public route binding mismatch" in str(e)
+            else:
+                raise AssertionError("Wrong public provider accepted")
+            assert not hist.public_path(work/"journal").exists()
             result=invoke()
             assert result["anchor"]["seq"]==6 and read()==result["anchor"]
             assert hist.verify_public_history(hs,hp,read())==read()
@@ -178,7 +176,7 @@ def exercise(root,public,stop_proxy,start_proxy):
             else:
                 raise AssertionError("Public restoration replay accepted")
             assert check()["https_observed"]
-            print("PASS: Actual Caddy TLS public restoration through durable attempted and verified phase6 gate",flush=True)
+            print("PASS: Actual Caddy TLS public restoration through bound phase6 provider and exact systemd socket start",flush=True)
             # Drift the actual loaded config while retaining functional ping.
             changed=copy.deepcopy(config)
             changed["apps"]["http"]["servers"]["ccpc"]["routes"].insert(0,

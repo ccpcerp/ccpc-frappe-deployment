@@ -47,7 +47,7 @@ def reverse(scope, pin, migration, migration_pin, plan, latest, *,
     need((attempt, placeholder) == history.reversal_paths(journal),
          "Reversal requires fixed custody paths")
     need(work == retained.parent == stage.parent == attempt.parent == placeholder.parent
-         and len({journal, retained, stage, attempt, placeholder}) == 5
+         and len({journal, retained, stage, attempt, placeholder, history.public_path(journal)}) == 6
          and work != sites and work not in sites.parents and sites not in work.parents
          and lock not in (attempt, placeholder) and attempt not in lock.parents
          and placeholder not in lock.parents and Path("/dev") in block.parents,
@@ -64,6 +64,7 @@ def reverse(scope, pin, migration, migration_pin, plan, latest, *,
         need(dev(work) == dev(sites.parent) == protected and protected != device,
              "Wrong reversal storage")
         history.require_no_reversal(journal)
+        history.require_no_public(journal)
         blockid = None
 
         def guard():

@@ -34,7 +34,8 @@ def scope_paths(scope,pin):
          and hex64(scope["plan"]) and hex64(scope["attempt"]) and hex64(pin)
          and review_digest(scope)==pin,"Installation custody scope mismatch")
     journal,lock=canonical(scope["journal"]),canonical(scope["lock"])
-    need(journal!=lock and journal not in lock.parents and lock not in journal.parents,
+    reserved=(journal,*reversal_paths(journal),public_path(journal))
+    need(not any(p==lock or p in lock.parents or lock in p.parents for p in reserved),
          "Overlapping installation custody paths")
     return journal,lock
 
@@ -65,6 +66,11 @@ def require_no_reversal(journal):
         except FileNotFoundError:
             continue
         raise RuntimeError("Prior reversal attempt or occupied placeholder; HOLD")
+
+
+def require_no_public(journal):
+    private(journal.parent.lstat())
+    need(not os.path.lexists(public_path(journal)),"Prior public attempt; HOLD no replay")
 
 
 def encode(v):
@@ -146,6 +152,7 @@ def initialize(scope,pin):
     with exclusive_lock(lock):
         private(journal.parent.lstat())
         require_no_reversal(journal)
+        require_no_public(journal)
         journal.mkdir(mode=0o700)
         syncdir(journal.parent)
         return write_marker(journal,pin,1,"0"*64,private(journal.lstat()))
@@ -158,8 +165,10 @@ def advance(scope,pin,expected,phase):
     journal,lock=scope_paths(scope,pin)
     with exclusive_lock(lock):
         require_no_reversal(journal)
+        require_no_public(journal)
         current=matched(journal,pin,expected)
         require_no_reversal(journal)
+        require_no_public(journal)
         seq=current["seq"]+1
         need(seq<=len(INSTALL_PHASES) and phase==INSTALL_PHASES[seq-1],
              "Invalid or duplicate installation transition")
@@ -511,6 +520,7 @@ def first_write(scope,pin,authorization,authorization_pin,*,read_anchor=None,
                  and journal.parent.resolve()==journal.parent,
                  "First-write custody changed")
             require_no_reversal(journal)
+            require_no_public(journal)
             matched(journal,pin,current)
             observed=read_anchor()
             need(type(observed) is dict and encode(observed)==encode(current),
@@ -603,8 +613,8 @@ def _chain_head(pin,count):
 
 
 def restore_public(scope,pin,authorization,authorization_pin,*,read_anchor=None,
-                   acknowledge=None,verify_held,open_ingress,verify_public,
-                   hold_on_failure,nas_custody=False):
+                   acknowledge=None,verify_held=None,open_ingress=None,verify_public=None,
+                   hold_on_failure=None,nas_custody=False,route=None):
     """One-shot public restoration after phase5, review-only callbacks.
 
     Record a fixed durable attempt BEFORE opening ingress. Phase6 PUBLIC
@@ -619,13 +629,23 @@ def restore_public(scope,pin,authorization,authorization_pin,*,read_anchor=None,
          "Overlapping public custody path")
     need(type(authorization) is dict and set(authorization)==
          {"schema","history","latest","attempt","route"}
-         and type(authorization["schema"]) is int and authorization["schema"]==1
+         and type(authorization["schema"]) is int and authorization["schema"] in (1,2)
          and authorization["history"]==pin and hex64(authorization["attempt"])
          and hex64(authorization["route"]) and hex64(authorization_pin)
          and review_digest(authorization)==authorization_pin
          and type(authorization["latest"]) is dict
          and type(authorization["latest"].get("seq")) is int
          and authorization["latest"]["seq"]==5,"Public authorization scope mismatch")
+    if authorization["schema"]==2:
+        from public_route import MigrationPublicRoute
+        need(type(route) is MigrationPublicRoute and route.pinned==authorization["route"]
+             and review_digest(route.scope)==route.pinned
+             and all(f is None for f in (verify_held,open_ingress,verify_public,hold_on_failure)),
+             "Public route binding mismatch")
+        verify_held,open_ingress,verify_public,hold_on_failure=(
+            route.verify_held,route.open_ingress,route.verify_public,route.hold_on_failure)
+    else:
+        need(route is None,"Unexpected unbound public route provider")
     need(all(callable(f) for f in (verify_held,open_ingress,verify_public,hold_on_failure))
          and type(nas_custody) is bool
          and ((nas_custody and read_anchor is None and acknowledge is None)
@@ -642,15 +662,22 @@ def restore_public(scope,pin,authorization,authorization_pin,*,read_anchor=None,
         attempt=dict(schema=1,history=pin,latest=current,authorization=authorization_pin)
         def guard():
             need(review_digest(scope)==pin and review_digest(authorization)==authorization_pin
+                 and (route is None or (route.pinned==authorization["route"]
+                       and review_digest(route.scope)==route.pinned))
                  and private(journal.parent.lstat())==parent
                  and ident(lock.lstat())==lock_id,"Public custody changed")
             require_no_reversal(journal)
             matched(journal,pin,current)
             if attempt_id is not None:
-                need(directory.resolve()==directory and private(directory.lstat())==attempt_id
-                     and sorted(p.name for p in directory.iterdir())==["001-attempted.json"]
-                     and (directory/"001-attempted.json").read_bytes()==encode(attempt),
-                     "Public attempt changed")
+                afd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+                try:
+                    need(directory.resolve()==directory and private(directory.lstat())==attempt_id
+                         and private(os.fstat(afd))==attempt_id
+                         and sorted(os.listdir(afd))==["001-attempted.json"]
+                         and read_at(afd,"001-attempted.json")==encode(attempt),
+                         "Public attempt changed")
+                finally:
+                    os.close(afd)
             remote=read_anchor()
             need(type(remote) is dict and encode(remote)==encode(current),
                  "Independent latest anchor mismatch; HOLD")

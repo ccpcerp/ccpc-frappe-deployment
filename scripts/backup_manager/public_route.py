@@ -228,3 +228,103 @@ class PublicRoute:
         dns()
         need(self.configuration()==ca,"Public configuration changed")
         return True
+
+
+class MigrationPublicRoute:
+    """Concrete phase6 route provider, review library, no live entrypoint.
+
+    Independently pinned exact public unit policy, loaded Caddy route and
+    live Caddy listener/TLS custody. verify_runtime must independently check
+    admitted app/data identities, storage, readiness and the continuous
+    supervisor/writer policy. Point-in-time observations are not a proof of
+    every external route or a substitute for external failure supervision.
+    """
+    def __init__(self,scope,pinned,*,verify_runtime):
+        from caddy_listener import validate as validate_listener
+        need(type(scope) is dict and set(scope)=={"schema","public","caddy","listener"}
+             and type(scope["schema"]) is int and scope["schema"]==1
+             and sha(pinned) and digest(scope)==pinned and callable(verify_runtime),
+             "Migration route scope mismatch")
+        public,caddy,listener=(scope[k] for k in ("public","caddy","listener"))
+        validate_listener(listener,digest(listener),caddy,digest(caddy),
+                          public,digest(public))
+        need(public["service"]==public["socket"].removesuffix(".socket")+".service",
+             "Wrong migration proxy unit pair")
+        self.scope,self.pinned,self.verify_runtime=scope,pinned,verify_runtime
+        self.route=PublicRoute(public,digest(public))
+        self.attempted=False
+
+    def configuration(self,*,https):
+        from caddy_listener import verify
+        s=self.scope
+        need(digest(s)==self.pinned and self.route.pinned==digest(s["public"])
+             and self.route.scope==s["public"],"Migration route scope changed")
+        ca=self.route.configuration()
+        result=verify(s["listener"],digest(s["listener"]),s["caddy"],digest(s["caddy"]),
+                      s["public"],self.route.pinned,ca,https=https)
+        need(result["loaded_route_verified"] is True
+             and result["enrolled_process_listeners_observed"] is True
+             and result["tls_file_pins_observed"] is True
+             and result["https_observed"] is https
+             and result["authorized"] is False,"Migration route evidence denied")
+        return ca
+
+    def verify_held(self):
+        from admission_review import observe_inactive_units
+        s=self.scope["public"]
+        need(self.verify_runtime() is None,"Migration runtime evidence denied")
+        ca=self.configuration(https=False)
+        observe_inactive_units(s["socket"],s["service"],timeout=10)
+        ip,port=s["listen"].rsplit(":",1)
+        try:
+            with socket.create_connection((ip,int(port)),timeout=2):
+                raise RuntimeError("Proxy listener still accepts connections")
+        except ConnectionRefusedError:
+            pass
+        try:
+            tls_ping(s["host"],s["address"],s["port"],ca)
+        except RuntimeError as exc:
+            need(str(exc)=="Public ping status rejected","Unexpected held HTTPS response")
+        else:
+            raise RuntimeError("Held route still admits public ping")
+        observe_inactive_units(s["socket"],s["service"],timeout=10)
+        need(self.configuration(https=False)==ca and self.verify_runtime() is None,
+             "Held migration route evidence changed")
+
+    def open_ingress(self):
+        import subprocess
+        need(not self.attempted,"Migration route opening already attempted")
+        self.verify_held()
+        self.attempted=True
+        s=self.scope["public"]
+        need(unit_properties(s["gate"],("ActiveState",))["ActiveState"]=="active",
+             "Independent admission supervisor not active")
+        self.configuration(https=False)
+        # Exact existing socket only; no reload/restart or replacement.
+        p=subprocess.run(("/usr/bin/systemctl","start",s["socket"]),
+                         stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL,timeout=15,
+                         env={"PATH":"/usr/bin:/bin","LC_ALL":"C"})
+        need(p.returncode==0,"Migration proxy opening failed")
+        self.verify_public()
+
+    def verify_public(self):
+        s=self.scope["public"]
+        need(self.verify_runtime() is None,"Migration runtime evidence denied")
+        need(unit_properties(s["gate"],("ActiveState",))["ActiveState"]=="active"
+             and unit_properties(s["socket"],("ActiveState",))["ActiveState"]=="active",
+             "Migration public gate/socket not active")
+        self.configuration(https=True)
+        need(unit_properties(s["gate"],("ActiveState",))["ActiveState"]=="active"
+             and unit_properties(s["socket"],("ActiveState",))["ActiveState"]=="active"
+             and self.verify_runtime() is None,"Migration public evidence changed")
+
+    def hold_on_failure(self):
+        from admission_review import stop_and_observe
+        s=self.scope["public"]
+        # Independent external supervisor must still close on config drift,
+        # controller death, or a failed/uncertain stop. Do not claim success
+        # if exact enrolled unit identity can no longer be established.
+        self.route.configuration()
+        stop_and_observe(s["socket"],s["service"],timeout=15)
+        self.verify_held()

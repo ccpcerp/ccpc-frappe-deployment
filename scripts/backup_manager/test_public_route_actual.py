@@ -36,7 +36,7 @@ def exercise_proxy(ids,network,prefix):
             listener="127.0.0.1:"+str(port)
             upstream=health["address"]+":"+str(health["port"])
             contents={
-                g:"[Service]\nType=notify\nNotifyAccess=main\nRestart=no\nWatchdogSec=30s\nTimeoutStartSec=8\nExecStart=/usr/bin/python3 -B "+str(script)+" gate "+tmp+" stop\n",
+                g:"[Service]\nType=notify\nNotifyAccess=main\nRestart=no\nWatchdogSec=30s\nTimeoutStartSec=8\nExecStart=/usr/bin/python3 -B "+str(script)+" gate "+tmp+" heartbeat\n",
                 s:dep["socket"]+"[Socket]\nListenStream="+listener+"\nAccept=no\nService="+a+"\n",
                 a:dep["service"]+"[Service]\nExecStart="+proxy+" "+upstream+"\nRestart=no\n",
             }

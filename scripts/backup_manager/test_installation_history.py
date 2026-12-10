@@ -258,6 +258,24 @@ class InstallationHistoryTests(unittest.TestCase):
         self.assertEqual(calls,[])
         self.assertEqual(remote["seq"],5)
 
+    def test_public_attempt_blocks_earlier_phase_and_first_write(self):
+        from installation_history import public_path
+        invoke,calls,remote=self.first_write_fixture()
+        public_path(self.journal).symlink_to(self.root/"missing")
+        with self.assertRaisesRegex(RuntimeError,"Prior public attempt"):
+            invoke()
+        with self.assertRaisesRegex(RuntimeError,"Prior public attempt"):
+            self.append("ADMISSION_ATTEMPTED")
+        self.assertEqual(calls,[])
+        self.assertEqual(remote["seq"],4)
+
+    def test_public_route_binding_rejects_callback_override(self):
+        invoke,calls,remote=self.public_fixture()
+        with self.assertRaisesRegex(RuntimeError,"Unexpected unbound public route"):
+            invoke(route=object())
+        self.assertEqual(calls,[])
+        self.assertEqual(remote["seq"],5)
+
     def test_truncated_history_and_stale_anchor(self):
         old=copy.deepcopy(self.anchor)
         self.append("COPY_VERIFIED")
