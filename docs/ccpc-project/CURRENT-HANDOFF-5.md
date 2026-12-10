@@ -16,6 +16,10 @@
 
 
 
+## 2026-12-10 — NAS SHR topology confirmed; spare pool and M.2 inventory pending
+
+Owner screenshot confirms Pool 1 SHR one-drive fault tolerance, total usable 1.9 TB, two 1.9 TB SSDs both Healthy and allocated to Pool 1, both main bays occupied. Exact unallocated pool capacity and overall pool health not shown; rounded volume figures suggest most capacity allocated but not proof. DS723+ supports compatible M.2 SSD storage pools and DX517 expansion per official documentation. Runbook updated f0fd48af95d747286ec7461c735aab5cd5a49de3. Next read-only allocation graphic/free pool capacity and Storage Manager HDD/SSD M.2 inventory/cache status. Prefer existing eligible capacity; preserve ext4 and both SHR drives; no conversion, purchases, package install or NAS/production/DEVELOPMENT changes. Separate Btrfs pool on same NAS does not solve privileged rollback or authenticated fresh latest-head custody alone. No new code or CI; earlier 414 tests and concrete integration blocker unchanged.
+
 ## 2026-12-10 — NAS ext4 confirmed; protected Btrfs capacity investigation
 
 Owner reports ext4, 336.6 GB used and 1.5 TB free; screenshot confirms Snapshot Replication available but not installed. Confirm backup share location if multiple volumes. Shared-folder immutable snapshots and WriteOnce blocked on existing ext4. Synology confirms no in-place conversion or shrink; free filesystem space does not establish unallocated storage-pool capacity. Existing runbook updated d94820098c802823134610c8ba4738a106952061 with vendor references. Next read-only Storage Manager pool allocation/free capacity, RAID/SHR, health and occupied bays; evaluate separate Btrfs volume only if eligible unallocated capacity exists, otherwise independently administered alternative or separately reviewed expansion/migration. Preserve existing backups; no installation, format, deletion, drive changes, new pool, production/DEVELOPMENT access or paid service approved. Immutable storage alone does not prove authenticated fresh monotonic checkpoint custody. Prior 414 regression evidence and concrete admission/locked checkpoint edit blocker unchanged; no new code/CI.
