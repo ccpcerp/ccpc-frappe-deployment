@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from boot_evidence import daily_inventory,kernel_boot_id,verify_boot_mount
+from boot_evidence import daily_inventory,local_daily_receipts,kernel_boot_id,verify_boot_mount
 from boot_history import DAILY_BAD
 from hold_resume import Journal,APPS,DATA
 from capture_local import encode
@@ -33,6 +33,59 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(daily_inventory(root,TARGET,IDS),(("2026-12-06","CLEAR_HISTORY_ALERT"),))
             self.assertEqual(daily_inventory(root,TARGET,IDS,include_phases=True),
                              (("2026-12-06",DAILY_BAD+("CAPTURE_FAILED_PUBLIC_RESUMED",)),))
+    def eligible_fixture(self,root,end="NAS_VERIFIED"):
+        from datetime import datetime,timezone
+        from unittest.mock import patch
+        from capture_local import produce
+        from backup_set import verify
+        from boot_history import DAILY_OK
+        j,_=self.fixture(root)
+        # Synthetic native bytes, actual producer and full artifact verifier.
+        with tempfile.TemporaryDirectory() as tmp:
+            site=Path(tmp)/"ccpcerp.local"
+            for n in ("public","private"):
+                (site/n/"files").mkdir(parents=True)
+            (site/"site_config.json").write_text('{"encryption_key":"fixture"}')
+            (site.parent/"common_site_config.json").write_text("{}")
+            with patch("capture_local.datetime") as clock:
+                clock.now.return_value=datetime(2026,12,6,0,0,tzinfo=timezone.utc)
+                path,receipt=produce(j.directory/"candidate-quarantine",site,TARGET,"daily",
+                    {"target":TARGET},lambda:None,lambda p:p.write_bytes(b"fixture SQL"),verify)
+        for name in ("local-verified.json","publication-eligible.json"):
+            write_private(j.directory/name,encode(receipt))
+        for phase in DAILY_OK+("PUBLICATION_ELIGIBLE","NAS_ATTEMPTED",end):
+            j.mark(phase)
+        return path,receipt
+
+    def test_actual_local_receipt_verification_and_corruption(self):
+        for end in ("NAS_VERIFIED","NAS_FAILED_LOCAL_PRESERVED"):
+            with self.subTest(end=end),tempfile.TemporaryDirectory() as d:
+                root=Path(d)
+                path,receipt=self.eligible_fixture(root,end)
+                result=local_daily_receipts(root,TARGET,IDS)
+                self.assertEqual(result["local"],(receipt,))
+                self.assertFalse(result["nas_live_verified"])
+                self.assertFalse(result["publication_authorized"])
+                self.assertFalse(result["replay_authorized"])
+                (path/"recovery.json").write_bytes(b"changed fixture")
+                with self.assertRaisesRegex(ValueError,"artifact mismatch"):
+                    local_daily_receipts(root,TARGET,IDS)
+
+    def test_local_receipts_ignore_incomplete_and_deny_extra_candidate(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            j,_=self.fixture(root)
+            j.mark(DAILY_BAD[0])
+            result=local_daily_receipts(root,TARGET,IDS)
+            self.assertEqual(result["local"],())
+            self.assertEqual(result["history"],(("2026-12-06",(DAILY_BAD[0],)),))
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            path,_=self.eligible_fixture(root)
+            (path.parent/"extra").mkdir(mode=0o700)
+            with self.assertRaisesRegex(RuntimeError,"candidate inventory"):
+                local_daily_receipts(root,TARGET,IDS)
+
     def test_wrong_target(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d)

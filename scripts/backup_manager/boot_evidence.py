@@ -94,6 +94,59 @@ def daily_inventory(root, target, ids, *, epochs=None, include_phases=False):
          "Daily inventory changed")
     return tuple(result)
 
+def local_daily_receipts(root,target,ids,*,epochs=None):
+    """Rehash exact eligible local recurring sets under caller's maintenance lock.
+
+    Return journal history plus locally verified receipt inventory. Rejected
+    or incomplete attempts remain in history, never count as usable backups.
+    This is read-only; no claim of fresh NAS evidence, recoverability,
+    publication authority, complete writer exclusion or permission to replay.
+    """
+    from datetime import datetime
+    from boot_history import DAILY_OK
+    from backup_set import verify
+    from daily_policy import slot
+    root=Path(root)
+    identity=private(root)
+    history=daily_inventory(root,target,ids,epochs=epochs,include_phases=True)
+    eligible={DAILY_OK+("PUBLICATION_ELIGIBLE","NAS_ATTEMPTED",end)
+              for end in ("NAS_VERIFIED","NAS_FAILED_LOCAL_PRESERVED")}
+    receipts=[]
+    seen=set()
+    for day,phases in history:
+        if phases not in eligible:
+            continue
+        directory=root/("daily-"+day)
+        ident=private(directory)
+        candidate=directory/"candidate-quarantine"
+        candidate_id=private(candidate)
+        expected=intent(directory/"publication-eligible.json")
+        need(type(expected) is dict and expected==intent(directory/"local-verified.json")
+             and isinstance(expected.get("run_id"),str)
+             and re.fullmatch("[0-9a-f]{32}",expected["run_id"])
+             and expected["run_id"] not in seen and expected.get("class")=="daily",
+             "Invalid or duplicate eligible local receipt")
+        run=expected["run_id"]
+        need(sorted(os.listdir(candidate))==[run],"Unexpected eligible candidate inventory")
+        backup=candidate/run
+        backup_id=private(backup)
+        actual=verify(backup,target,expected["manifest"])
+        need(actual==expected and slot(datetime.fromisoformat(actual["captured_at"])).date().isoformat()==day,
+             "Eligible local receipt or daily slot mismatch")
+        need(private(backup)==backup_id and private(candidate)==candidate_id
+             and private(directory)==ident and sorted(os.listdir(candidate))==[run]
+             and intent(directory/"publication-eligible.json")==expected
+             and intent(directory/"local-verified.json")==expected,
+             "Eligible local custody changed")
+        seen.add(run)
+        receipts.append(actual)
+    need(private(root)==identity and
+         daily_inventory(root,target,ids,epochs=epochs,include_phases=True)==history,
+         "Daily history changed during local verification")
+    return {"history":history,"local":tuple(receipts),"nas_live_verified":False,
+            "publication_authorized":False,"replay_authorized":False}
+
+
 def verify_boot_mount(root, block, protected_paths, expected_fs_uuid):
     """Actual ext4 mount and uncached filesystem signature check.
     Caller must separately authenticate block's LVM UUID, VG/PV topology,
