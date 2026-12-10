@@ -3,6 +3,28 @@
 **Adopted 2026-10-12 by the project owner.** This is the current default working rule for the **CCPC custom ERPNext application** and supersedes older proposals to develop primarily inside the Docker DEVELOPMENT container or to restart automatic Codex-reporting work.
 
 
+## Single-conversation phase switching — owner-approved 2026-12-10
+
+The owner wants to use one ChatGPT conversation and switch between four independently tracked delivery phases by short commands. Phase 2 (actual business usability) is the default priority; optional infrastructure enhancements must not unnecessarily postpone controlled business use. The phase numbers in this section are current workstream labels, not the historical numbered release, CI or maintenance steps.
+
+| Phase | Scope |
+| --- | --- |
+| 1 — Initial deployment | Previously admitted Phase 1 candidate, installed application, named-user access, restricted UAT, release baseline and cutover evidence. Preserve completed work; revisit only for material changes or actual incidents. |
+| 2 — Business operations | Approved masters, opening inventory, authorized Withdrawal Slip / Material Issue, purchasing, stock and accounting, intercompany billing, agreed management reports and permanent application corrections; validate business workflows before use. |
+| 3 — Operational readiness | Background workers, scheduler, queued/reposting jobs, email/integration side effects, operational acceptance and monitoring of enabled services; worker acceptance before scheduler. |
+| 4 — Infrastructure and automation | Consistent managed backups, recurring capture/review/retention, independent custody, NAS protection, fail-closed boot/admission, disaster recovery and release automation. Maintain essential current recoverability as a cross-phase dependency. |
+
+Command handling:
+- "Continue Phase N" or "Let's continue Phase N" selects that phase (1–4) and resumes its most recent verified checkpoint; no new thread required.
+- "Continue" or "Continue as much as possible" advances the currently selected phase within existing authorization. When no active phase can be established, default to Phase 2. A new conversation checks the master handoff first and uses its recorded active phase unless the owner explicitly selects another. Explicit phase selection overrides the default.
+- "Check all phases" reviews all four checkpoints and dependencies without silently changing the active phase or approving mutations. "What should I prioritize?" identifies the highest-value safe next action.
+- At every phase switch, read the latest workflow and the phase dashboard at the TOP of CURRENT-HANDOFF-5.md, verify relevant branch/commit/test state, preserve prior verified checkpoints, and record the selected phase and concrete next action. Update the applicable phase row and runbook after meaningful work. Preserve other rows and historical evidence; do not let the newest unrelated chronological entry override the selected phase.
+- Keep a single authoritative dashboard in the existing rolling handoff, not separate competing status documents. The relevant runbooks and app PRs remain authoritative for detailed implementation and acceptance evidence. Use exact current blob/branch checks before writes; reconcile concurrent changes rather than overwriting.
+- Prioritize a minimum viable, auditable operational release. Essential current backup/recovery coverage, authorization, master-data/accounting integrity and safe runtime prerequisites apply to every phase. If a real dependency blocks the selected work, explain the specific gate, do only authorized prerequisite work, then return to the selected phase. Do not silently bypass it or switch to optional infrastructure work.
+- Phase selection is NOT permission for a merge, live migration, service restart, production/NAS changes, new credentials, paid services, new CI cost/trigger scope, scheduling or business data writes. Existing scoped authorizations and all safety rules remain. No new background agent or automatic reporting is established.
+
+This convention supersedes older workflow text that assumes a single chronological next milestone irrespective of owner-selected workstream. The active compact dashboard controls navigation, not the older dated historical entries.
+
 ## Hosted-first automation and operator effort — owner direction 2026-12-06
 
 Owner cannot access servers at present and explicitly wants development to rely more on automation, not increasing manual tasks. Use existing authorized bounded GitHub Actions for actual disposable integration, failure injection and exact-source package verification wherever feasible. Consolidate verified implementation, automatic checks and sanitized receipts into a single staged procedure for the next operator session; reuse prior evidence and request only live facts or approvals that hosted CI cannot establish. Keep credentials, business data and production access out of hosted CI; no self-hosted production runner, autonomous reporting, paid automation, deployment or bypass of explicit production authorization implied. Separate actual runtime evidence from simulated adapters and never claim a hosted fixture proves physical power recovery. Record failures and corrections in the current runbook/handoff, not separate competing procedures.
