@@ -67,7 +67,7 @@ class RuntimeScope:
     StorageGuard requires RW, so is used only for cold boot, not RO capture.
     Callers authenticate the inspector, daemon roles and legacy/route gates.
     """
-    def __init__(self, scope, pinned, storage_guard, inspect_topology, *, legacy_scope=None, frontend_health=None, public_route=None):
+    def __init__(self, scope, pinned, storage_guard, inspect_topology, *, legacy_scope=None, frontend_health=None, public_route=None, installation=None):
         validate_runtime_scope(scope,pinned,scope["ids"])
         need(isinstance(storage_guard,StorageGuard) and storage_guard.pinned==scope["storage"],
              "Storage scope not bound to runtime")
@@ -78,13 +78,26 @@ class RuntimeScope:
         self.legacy_scope=legacy_scope
         self.frontend_health=frontend_health
         self.public_route=public_route
+        self.installation=installation
+        self.check_installation_pin()
         self.check_legacy_pin()
         self.check_daemon_pin()
         self.check_health_pin()
         self.check_public_pin()
 
+    def check_installation_pin(self):
+        from installation_history import BootInstallation
+        if self.scope["schema"]==6:
+            i=self.installation
+            need(type(i) is BootInstallation and i.pin==self.scope["installation"]
+                 and digest(i.scope)==i.pin and i.storage_pin==self.scope["storage"]
+                 and digest(i.storage)==i.storage_pin,
+                 "Enrolled installation history provider required")
+        else:
+            need(self.installation is None,"Installation history must be pinned")
+
     def check_public_pin(self):
-        if self.scope["schema"]==5:
+        if self.scope["schema"]>=5:
             p=self.public_route
             need(type(p) is PublicRoute and p.pinned==self.scope["public_route"],
                  "Enrolled public route verifier required")
@@ -98,12 +111,12 @@ class RuntimeScope:
 
     def check_public_config(self):
         self.check_public_pin()
-        if self.scope["schema"]==5:
+        if self.scope["schema"]>=5:
             self.public_route.configuration()
 
     def check_public_https(self):
         self.check_public_pin()
-        if self.scope["schema"]==5:
+        if self.scope["schema"]>=5:
             need(self.public_route.public_verified() is True,"Public HTTPS denied")
 
     def check_health_pin(self):
@@ -155,6 +168,7 @@ class RuntimeScope:
         validate_runtime_scope(self.scope,self.pinned,record["ids"])
         need(record["scope"]==self.pinned and self.storage_guard.pinned==self.scope["storage"],
              "Runtime scope not bound to permanent enrollment")
+        self.check_installation_pin()
         self.check_legacy_pin()
         self.check_daemon_pin()
         self.check_health_pin()
@@ -294,6 +308,10 @@ class Binding:
         self.inspect=inspect
         need(runtime_scope is None or isinstance(runtime_scope,RuntimeScope),"Invalid runtime scope provider")
         self.runtime_scope=runtime_scope
+        self.installation=None if runtime_scope is None else runtime_scope.installation
+        if self.installation is not None:
+            need(self.installation.lock==self.lock,"Installation maintenance lock mismatch")
+        self.installation_checked=None
         self.active=None
         self.start_epochs={}
         self.start_daemons=None
@@ -308,7 +326,12 @@ class Binding:
         return record
 
     def boot_intent(self,record,boot):
-        return {"schema":1,"enrollment":self.pinned,"boot_id":boot,"ids":record["ids"]}
+        result={"schema":1,"enrollment":self.pinned,"boot_id":boot,"ids":record["ids"]}
+        if self.installation is not None:
+            self.runtime_scope.check_installation_pin()
+            result.update(schema=2,installation=self.installation.pin,
+                          completion=self.installation.scope["completion"])
+        return result
 
     def epoch_shape(self,epoch,record,boot):
         need(type(epoch) is dict and set(epoch)=={"schema","boot_id","permanent","data"}
@@ -374,7 +397,7 @@ class Binding:
             self.runtime_scope.check_topology(record,objects,running)
         return objects,running
 
-    def preflight_boot(self,ids,boot,lock,root):
+    def preflight_boot(self,ids,boot,lock,root,*,lock_fd=None):
         need(Path(lock)==self.lock and Path(root)==self.root/"boots","Wrong boot binding namespace")
         record=self.record()
         need(ids==record["ids"] and boot==kernel_boot_id(),"Wrong boot target")
@@ -387,6 +410,10 @@ class Binding:
         need(all(status!="HOLD_RECONCILE" for _,status in daily),"Unresolved backup history")
         _,running=self.snapshot(record)
         need(not any(running.values()),"Cold start requires all services stopped")
+        self.installation_checked=None
+        if self.installation is not None:
+            self.installation.remote(lock_fd)
+            self.installation_checked=boot
         self.start_epochs={}
         self.start_daemons=None
         if self.runtime_scope is not None and self.runtime_scope.scope["schema"]>=3:
@@ -396,6 +423,9 @@ class Binding:
         record=self.record()
         need(ids==record["ids"] and boot==kernel_boot_id()
              and directory==self.root/"boots"/("boot-"+boot),"Wrong boot intent")
+        if self.installation is not None:
+            need(self.installation_checked==boot,"No current independent installation check")
+            self.installation.local()
         with journal_guard(directory.parent,write=True):
             write_private(directory/"intent.json",encode(self.boot_intent(record,boot)))
             syncdir(directory)
@@ -403,6 +433,9 @@ class Binding:
     def check_start(self,ids,started):
         record=self.record()
         need(ids==record["ids"],"Wrong startup identities")
+        if self.installation is not None:
+            need(self.installation_checked==kernel_boot_id(),"No current independent installation check")
+            self.installation.local()
         if self.runtime_scope is not None and self.runtime_scope.scope["schema"]>=3:
             need(self.runtime_scope.daemon_epoch()==self.start_daemons,"Daemon changed during startup")
         objects,running=self.snapshot(record)
@@ -419,12 +452,15 @@ class Binding:
                 else:
                     self.start_epochs[n]=value
 
-    def seal_epoch(self,directory,ids,boot):
+    def seal_epoch(self,directory,ids,boot,*,lock_fd=None):
         record=self.record()
         need(ids==record["ids"] and intent(directory/"intent.json")==self.boot_intent(record,boot),
              "Boot intent changed")
         objects,running=self.snapshot(record)
         need(all(running.values()),"Services not all ready")
+        if self.installation is not None:
+            need(self.installation_checked==boot,"No current independent installation check")
+            self.installation.remote(lock_fd)
         epoch=data_epoch(ids,record["profiles"],objects,running,boot)
         need(all(self.start_epochs.get(n)==(item["pid"],item["started_at"])
                  for n,item in epoch["data"].items()),"Startup epoch changed before admission")
@@ -445,6 +481,8 @@ class Binding:
 
     def check_boot_epoch(self,directory,ids,boot,*,require_all=False):
         record=self.record()
+        if self.installation is not None:
+            self.installation.local()
         need(ids==record["ids"] and intent(directory/"intent.json")==self.boot_intent(record,boot),
              "Boot intent changed")
         epoch=intent(directory/"runtime-epoch.json")

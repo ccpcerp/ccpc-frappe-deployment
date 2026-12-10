@@ -194,6 +194,38 @@ admin users = root
                     final=result["anchor"]
                     assert final["seq"]==6
                     assert verify_public_history(scope,pin,final,nas_custody=True)==final
+                    # This isolated fixture has an arbitrary historical plan pin;
+                    # bind a separate exact plan/history for the real boot gate below.
+                    from installation_history import BootInstallation,local_public_receipts
+                    boot_plan=dict(sites=str(site.parent))
+                    boot_scope=dict(scope,journal=str(journal.with_name("boot-installation")),
+                                    plan=review_digest(boot_plan))
+                    bp=review_digest(boot_scope)
+                    ba=initialize(boot_scope,bp)
+                    with exclusive_lock(lock) as fd:
+                        NasAnchorWorker(boot_scope,bp,fd).acknowledge(ba)
+                    for phase in INSTALL_PHASES[1:5]:
+                        ba=advance(boot_scope,bp,ba,phase)
+                        with exclusive_lock(lock) as fd:
+                            NasAnchorWorker(boot_scope,bp,fd).acknowledge(ba)
+                    boot_auth=dict(schema=1,history=bp,latest=ba,attempt="e"*64,route="f"*64)
+                    boot_final=restore_public(boot_scope,bp,boot_auth,review_digest(boot_auth),
+                        nas_custody=True,verify_held=lambda:None,open_ingress=lambda:None,
+                        verify_public=lambda:None,hold_on_failure=lambda:None)["anchor"]
+                    boot_j=Path(boot_scope["journal"])
+                    storage=dict(sites=str(site.parent))
+                    installed=dict(schema=1,history=boot_scope,history_pin=bp,plan=boot_plan,
+                        storage=review_digest(storage),anchor=boot_final,
+                        completion=review_digest(local_public_receipts(boot_j,bp,"complete")))
+                    boot_gate=BootInstallation(installed,review_digest(installed),storage,review_digest(storage))
+                    with exclusive_lock(lock) as fd:
+                        assert boot_gate.remote(fd)==boot_gate.local()
+                    boot_remote=share/"installation-anchors"/("install-"+bp+".public")
+                    (boot_remote/"002-verified.json").write_bytes(b"{}")
+                    with exclusive_lock(lock) as fd:
+                        reject(lambda:boot_gate.remote(fd),RuntimeError,"NAS worker failed")
+                    assert boot_gate.local()["scope"]==bp
+                    print("PASS: Actual encrypted NAS completed installation boot prerequisite, remote corruption denies next boot",flush=True)
                     assert (remote_public/"002-verified.json").read_bytes()==(
                         public_path(journal)/"002-verified.json").read_bytes()
                     assert (remote_dir/"006.json").read_bytes()==encode(final)

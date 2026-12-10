@@ -32,24 +32,33 @@ def canonical(path):
 
 def build_binding(config,pinned):
     need(type(config) is dict and type(config.get("schema")) is int and
-         config["schema"] in (1,2) and hex_digest(pinned) and digest(config)==pinned,
+         config["schema"] in (1,2,3) and hex_digest(pinned) and digest(config)==pinned,
          "Review configuration pin mismatch")
     fields={"schema","root","lock","enrollment","runtime","storage","daemons","legacy","health","public"}
-    if config["schema"]==2:
+    if config["schema"]>=2:
         fields.update(("caddy","caddy_listener"))
+    if config["schema"]==3:
+        fields.add("installation")
     need(set(config)==fields,"Incomplete review configuration")
     root,lock=canonical(config["root"]),canonical(config["lock"])
     need(root!=lock and hex_digest(config["enrollment"]),"Invalid review namespace")
     rs=config["runtime"]
-    need(type(rs) is dict and rs.get("schema")==5,"Latest scoped review enrollment required")
+    need(type(rs) is dict and rs.get("schema")== (6 if config["schema"]==3 else 5),
+         "Latest scoped review enrollment required")
     # No caller-supplied inspectors or success flags in the factory.
     inspector=DaemonInspector(config["daemons"],rs["daemons"],config["storage"]["daemon_roles"])
     storage=StorageGuard(config["storage"],rs["storage"],inspector)
     health=FrontendHealth(config["health"],rs["health"])
     public=PublicRoute(config["public"],rs["public_route"])
+    installation=None
+    if config["schema"]==3:
+        from installation_history import BootInstallation
+        installation=BootInstallation(config["installation"],rs["installation"],
+                                      config["storage"],rs["storage"])
     scope=RuntimeScope(rs,digest(rs),storage,inspect_topology,
-                       legacy_scope=config["legacy"],frontend_health=health,public_route=public)
-    if config["schema"]==2:
+                       legacy_scope=config["legacy"],frontend_health=health,public_route=public,
+                       installation=installation)
+    if config["schema"]>=2:
         check_caddy_binding(config)
     return Binding(root,lock,config["enrollment"],inspect_containers,runtime_scope=scope)
 
@@ -82,8 +91,10 @@ def preflight(config,pinned):
     """
     b=build_binding(config,pinned)
     s=b.runtime_scope
-    with exclusive_lock(b.lock):
+    with exclusive_lock(b.lock) as fd:
         root_id=private(b.root)
+        if b.installation is not None:
+            b.installation.remote(fd)
         boot=kernel_boot_id()
         record=b.record()
         legacy=s.check_history(record)
@@ -123,12 +134,12 @@ def preflight(config,pinned):
             need(b.check_boot_epoch(b.root/"boots"/("boot-"+boot),record["ids"],boot,
                                     require_all=True)==digest(first[0][boot]),"Runtime epoch changed")
             s.check_frontend_health(record["ids"])
-            if config["schema"]==2:
+            if config["schema"]>=2:
                 caddy=observe_caddy(config,s,https=True)
             s.check_public_https()
         else:
             need(boot not in first[0],"Consumed current boot; no replay")
-            if config["schema"]==2:
+            if config["schema"]>=2:
                 caddy=observe_caddy(config,s,https=False)
         need(s.check_boot_storage()==storage and s.daemon_epoch()==daemons,
              "Storage or daemon identity changed")

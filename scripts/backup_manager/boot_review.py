@@ -46,11 +46,11 @@ def execute(ids, boot_id, lock_path, root, adapter, *, binding=None, storage_gua
          "Invalid boot identity")
     root = Path(root)
     need(root.is_absolute() and root.resolve() == root, "Unsafe journal root")
-    with exclusive_lock(lock_path):
+    with exclusive_lock(lock_path) as lock_fd:
         directory = root / ("boot-" + boot_id)
         need(not os.path.lexists(directory), "Existing boot attempt: inspect, no replay")
         if binding is not None:
-            binding.preflight_boot(ids, boot_id, lock_path, root)
+            binding.preflight_boot(ids, boot_id, lock_path, root, lock_fd=lock_fd)
             if binding.runtime_scope is not None:
                 need(storage_guard is None, "Cannot replace enrolled storage guard")
                 storage_guard = binding.runtime_scope.check_boot_storage
@@ -85,7 +85,7 @@ def execute(ids, boot_id, lock_path, root, adapter, *, binding=None, storage_gua
             adapter.assert_state(ids, started)
             adapter.assert_ready(ids)
             if binding is not None:
-                binding.seal_epoch(directory, ids, boot_id)
+                binding.seal_epoch(directory, ids, boot_id, lock_fd=lock_fd)
             j.mark("CANDIDATE_READY")
             adapter.assert_state(ids, started)
             if binding is not None:

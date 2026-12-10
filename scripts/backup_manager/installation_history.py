@@ -897,3 +897,51 @@ def review(scope,pin,expected,plan,*,all_apps_held,new_writes_excluded):
              "Installation history changed")
         result["journal_matches_anchor"]=True
         return result
+
+
+class BootInstallation:
+    """Independently pinned completed installation prerequisite for later boots.
+
+    A fresh remote check requires the existing controller lock descriptor.
+    Supervisor polls use only exact pinned local evidence and the boot intent;
+    no competing flock or network operation in the watchdog path. This is
+    NOT continuous remote integrity monitoring or a live startup authority.
+    """
+    def __init__(self,scope,pin,storage,storage_pin):
+        need(type(scope) is dict and set(scope)==
+             {"schema","history","history_pin","plan","storage","anchor","completion"}
+             and type(scope["schema"]) is int and scope["schema"]==1
+             and hex64(pin) and review_digest(scope)==pin
+             and hex64(storage_pin) and review_digest(storage)==storage_pin
+             and scope["storage"]==storage_pin and hex64(scope["completion"]),
+             "Boot installation scope mismatch")
+        self.journal,self.lock=scope_paths(scope["history"],scope["history_pin"])
+        need(review_digest(scope["plan"])==scope["history"]["plan"]
+             and scope["plan"]["sites"]==storage["sites"]
+             and type(scope["anchor"]) is dict and scope["anchor"].get("seq")==6
+             and scope["anchor"].get("scope")==scope["history_pin"],
+             "Boot installation plan or anchor mismatch")
+        self.scope,self.pin,self.storage,self.storage_pin=scope,pin,storage,storage_pin
+
+    def local(self):
+        s=self.scope
+        need(review_digest(s)==self.pin and review_digest(self.storage)==self.storage_pin
+             and scope_paths(s["history"],s["history_pin"])==(self.journal,self.lock),
+             "Boot installation custody changed")
+        require_no_reversal(self.journal)
+        current=matched(self.journal,s["history_pin"],s["anchor"])
+        result=local_public_receipts(self.journal,s["history_pin"],"complete")
+        need(review_digest(result)==s["completion"],"Pinned installation completion mismatch")
+        require_no_reversal(self.journal)
+        matched(self.journal,s["history_pin"],current)
+        return result
+
+    def remote(self,fd):
+        expected=self.local()
+        assert_inherited_lock(self.lock,fd)
+        s=self.scope
+        worker=NasAnchorWorker(s["history"],s["history_pin"],fd)
+        need(worker.read_public_complete()==expected and self.local()==expected,
+             "Boot independent installation custody mismatch")
+        assert_inherited_lock(self.lock,fd)
+        return expected

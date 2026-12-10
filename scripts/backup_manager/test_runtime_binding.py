@@ -124,6 +124,36 @@ class BindingTests(unittest.TestCase):
                      quiet,lambda p:p.write_bytes(b"synthetic SQL"),verify),
               lambda p,r:verify(p,self.pin),binding=self.binding)
 
+    def test_installation_gate_requires_remote_before_start_and_seal(self):
+        from installation_history import BootInstallation
+        from unittest.mock import patch
+        # Exercise actual coordinator/lock plus synthetic remote adapter.
+        # Runtime scope schema6 factory is exercised separately in the SMB fixture.
+        i=object.__new__(BootInstallation)
+        i.pin="c"*64
+        i.scope={"completion":"d"*64}
+        self.binding.installation=i
+        class Scope:
+            def check_installation_pin(self): pass
+        with patch.object(BootInstallation,"remote",side_effect=RuntimeError("NAS denied")):
+            with self.assertRaisesRegex(RuntimeError,"NAS denied"):
+                self.boot_run()
+        self.assertFalse(any(o["State"]["Running"] for o in self.objects.values()))
+        self.assertFalse(list((self.root/"boots").iterdir()))
+        # For unscoped legacy test binding, install a local boot intent shim
+        # solely to exercise the gate's real preflight/start/seal hooks.
+        original=self.binding.boot_intent
+        def boot_intent(record,boot):
+            return dict(schema=2,enrollment=self.pin,boot_id=boot,ids=record["ids"],
+                        installation=i.pin,completion=i.scope["completion"])
+        with patch.object(self.binding,"boot_intent",side_effect=boot_intent),patch.object(
+             BootInstallation,"remote",side_effect=[{},RuntimeError("NAS seal denied")]),patch.object(
+             BootInstallation,"local",return_value={}):
+            with self.assertRaisesRegex(RuntimeError,"NAS seal denied"):
+                self.boot_run()
+        self.assertTrue(all(o["State"]["Running"] for o in self.objects.values()))
+        self.assertFalse((self.root/"boots"/("boot-"+self.boot)/"runtime-epoch.json").exists())
+
     def test_boot_and_two_daily_slots(self):
         self.assertEqual(self.boot_run(),"PUBLIC_VERIFIED")
         self.assertEqual(self.daily_run()["status"],"COMPLETE")
