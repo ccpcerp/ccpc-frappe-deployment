@@ -5,6 +5,8 @@ import tempfile
 from pathlib import Path
 import installation_history as history
 from sites_migration import execute
+from sites_reversal import reverse
+from capture_local import syncdir
 from sites_storage_review import dev, original_evidence, compare, review_digest
 
 
@@ -79,6 +81,7 @@ def exercise(failure):
                     f.write(history.encode(anchor))
                     f.flush()
                     os.fsync(f.fileno())
+                syncdir(anchors)
                 return dict(anchor)
 
             def invoke(p=pin):
@@ -113,6 +116,55 @@ def exercise(failure):
                 assert original_evidence(work / "original") == baseline
                 denied(invoke, "Prior migration attempt")
                 print("PASS: Actual ext4 guarded copy, durable phase anchors and retained-original path switch", flush=True)
+                latest = result["anchor"]
+                rs = dict(schema=1, migration=pin, latest=latest,
+                          attempt=str(work / "reversal"),
+                          placeholder=str(work / "placeholder"))
+                rp = review_digest(rs)
+
+                def reverse_ack(receipt):
+                    q = anchors / "reversal.json"
+                    with q.open("xb") as out:
+                        out.write(history.encode(receipt))
+                        out.flush()
+                        os.fsync(out.fileno())
+                    syncdir(anchors)
+                    return dict(receipt)
+
+                def reverse_now(ack=reverse_ack, anchor=latest):
+                    return reverse(rs, rp, scope, pin, plan, anchor,
+                                   verify_held=held, verify_block=block_check,
+                                   acknowledge=ack)
+
+                denied(lambda: reverse_now(anchor=dict(latest, seq=5)),
+                       "Reversal requires exact pre-admission")
+                # Deliberate synthetic data drift denies reversal before any
+                # attempt journal or path change. Restore exact bytes/mtime
+                # solely to continue this isolated test.
+                copied = sites / "attachment"
+                original = copied.read_bytes()
+                st = copied.stat()
+                copied.write_bytes(b"new writes")
+                denied(reverse_now, "Sites copy differs")
+                assert not (work / "reversal").exists()
+                copied.write_bytes(original)
+                os.utime(copied, ns=(st.st_atime_ns, st.st_mtime_ns))
+                assert compare(work / "original", sites)["verified"]
+                reversed_result = reverse_now()
+                assert reversed_result["status"] == "ORIGINAL_RESTORED_HELD"
+                assert reversed_result["dedicated_filesystem_retained"]
+                assert not reversed_result["admission_authorized"]
+                assert original_evidence(sites) == baseline
+                assert not (work / "original").exists()
+                assert (work / "placeholder").is_dir()
+                denied(reverse_now, "Prior reversal attempt")
+                # Read-only remount of disposable copied data verifies it
+                # was preserved independently of the restored original.
+                run("mount", "-t", "ext4", "-o", "ro,nosuid,nodev",
+                    str(loop), str(work / "stage"))
+                assert compare(sites, work / "stage")["verified"]
+                run("umount", str(work / "stage"))
+                print("PASS: Actual explicit pre-admission reversal; changed data, advanced anchor and replay denied; migrated data preserved", flush=True)
         finally:
             # Only the disposable fixture's own exact loop mount and image.
             from sites_migration import mounts
