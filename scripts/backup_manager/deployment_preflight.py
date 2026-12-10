@@ -289,3 +289,37 @@ def review_daily_backups(config,config_pin,scope,pin,now,*,advance=False,budget=
                     historical_missing=remote.get("historical_missing",()),
                     nas_live_verified=True,publication_authorized=False,
                     deployment_authorized=False,restore_authorized=False)
+
+
+def review_daily_with_policy(config,config_pin,scope,pin,now,policy,policy_pin,*,advance=False):
+    """Budget-required review entry point; historical unbudgeted API is not live authority.
+
+    The caller independently authenticates the policy pin, configuration and
+    inventory scope. The policy is operation-specific, not a user-provided
+    mutable budget object. This is still a cooperative artifact budget,
+    not a hard operation timeout or a scheduler/admission decision.
+    """
+    from backup_set import VerificationBudget
+    from copy import deepcopy
+    need(type(policy) is dict and set(policy)==
+         {"schema","configuration","inventory","operation","max_bytes","max_seconds"}
+         and type(policy["schema"]) is int and policy["schema"]==1
+         and hex_digest(config_pin) and hex_digest(pin) and hex_digest(policy_pin)
+         and type(advance) is bool
+         and policy["configuration"]==config_pin and policy["inventory"]==pin
+         and policy["operation"]==("advance-review" if advance else "daily-review")
+         and digest(policy)==policy_pin,
+         "Daily verification policy mismatch")
+    checked=deepcopy(policy)
+    need(digest(checked)==policy_pin,"Daily verification policy changed")
+    budget=VerificationBudget(checked["max_bytes"],checked["max_seconds"])
+    result=review_daily_backups(config,config_pin,scope,pin,now,advance=advance,budget=budget)
+    budget.check()
+    need(digest(policy)==policy_pin and digest(checked)==policy_pin
+         and digest(config)==config_pin and digest(scope)==pin,
+         "Daily verification policy or scope changed")
+    return dict(result,verification_policy=policy_pin,
+                artifact_bytes_reserved=budget.reserved,
+                artifact_byte_limit=checked["max_bytes"],
+                cooperative_seconds_limit=checked["max_seconds"],
+                hard_timeout_verified=False,policy_custody_established=False)

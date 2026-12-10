@@ -118,6 +118,30 @@ def exercise_combined_review(root,local,receipt,*,legacy=None,legacy_remote=None
         with exclusive_lock(lock):
             assert verify(copied,receipt["target"])==receipt
         assert invoke()==result
+        from deployment_preflight import review_daily_with_policy
+        policy={"schema":1,"configuration":cp,"inventory":pin,"operation":"daily-review",
+                "max_bytes":total,"max_seconds":90}
+        policy_pin=digest(policy)
+        def reviewed(p=policy,pp=policy_pin,**kw):
+            return review_daily_with_policy(config,cp,scope,pin,now,p,pp,**kw)
+        bounded_result=reviewed()
+        assert all(bounded_result[k]==v for k,v in result.items())
+        assert bounded_result["verification_policy"]==policy_pin
+        assert bounded_result["artifact_bytes_reserved"]==total
+        assert not bounded_result["hard_timeout_verified"] and not bounded_result["policy_custody_established"]
+        reject(lambda:reviewed(pp="0"*64),RuntimeError,"policy mismatch")
+        reject(lambda:reviewed(advance=True),RuntimeError,"policy mismatch")
+        for field,value in (("configuration","0"*64),("inventory","0"*64),
+                            ("operation","advance-review"),("schema",True)):
+            changed=dict(policy,**{field:value})
+            reject(lambda:reviewed(changed,digest(changed)),RuntimeError,"policy mismatch")
+        changed=dict(policy,max_bytes=total-1)
+        reject(lambda:reviewed(changed,policy_pin),RuntimeError,"policy mismatch")
+        reject(lambda:reviewed(changed,digest(changed)),ValueError,"byte budget")
+        with exclusive_lock(lock):
+            assert verify(copied,receipt["target"])==receipt
+        assert not any(r["source"]==nas_mount.SHARE for r in nas_mount.records())
+        print("PASS: Independently pinned daily review budget policy; wrong pin/scope/mode and exhaustion denied",flush=True)
         print("PASS: Locked shared artifact budget across repeated daily, historical and RO SMB verification; exhaustion preserves evidence and releases lock",flush=True)
         if legacy is not None:
             baseline=dict(scope,expected=[])
