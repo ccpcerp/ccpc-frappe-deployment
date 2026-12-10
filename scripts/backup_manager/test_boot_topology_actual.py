@@ -43,6 +43,132 @@ def unused_fixture_subnet():
     subnet=next(n for n in candidates if not any(n.overlaps(o) for o in occupied))
     return subnet
 
+def exercise_sites_restart(image):
+    """Actual same-ID Docker restart on a switched disposable named volume.
+
+    Use only the disposable GitHub-hosted runner's own labeled volume and
+    exact new loop device. This is intentionally in the daemon's mount
+    namespace, not the separate private storage-switch fixture. No ERPNext,
+    production storage, anchor custody, or continuous writer fence.
+    """
+    import tempfile
+    from pathlib import Path
+    from sites_storage_review import dev, verify_mount
+    from storage_identity import process_identity, verify_container_sites
+    from attachment_write_barrier import parse_mountinfo
+
+    assert os.environ.get("GITHUB_ACTIONS") == "true"
+    assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    assert os.geteuid() == 0
+
+    def cmd(*args):
+        return subprocess.run(args, check=True, capture_output=True,
+                              timeout=30).stdout.decode().strip()
+
+    ns = Path("/proc/self/ns/mnt").readlink()
+    for unit in ("docker.service", "containerd.service"):
+        pid = int(cmd("systemctl","show",unit,"-p","MainPID","--value"))
+        assert pid > 1 and Path(f"/proc/{pid}/ns/mnt").readlink() == ns
+
+    prefix = "ccpc-sites-restart-ci-" + uuid.uuid4().hex
+    tag = "ccpc.fixture=" + prefix
+    dest = "/home/frappe/frappe-bench/sites"
+    with tempfile.TemporaryDirectory(prefix=prefix+"-") as temp:
+        img = Path(temp) / "sites.img"
+        with img.open("xb") as out:
+            out.truncate(64*1024**2)
+        cid = None
+        volume = False
+        loop = None
+        mounted = False
+        point = None
+        device = None
+        try:
+            assert call("volume","create","--label",tag,prefix) == prefix
+            volume = True
+            def enrolled_volume():
+                v = one("volume","inspect",prefix)
+                assert v["Name"] == prefix and v["Driver"] == "local"
+                assert v["Scope"] == "local" and not v.get("Options")
+                assert v["Labels"]["ccpc.fixture"] == prefix
+                path = Path(v["Mountpoint"])
+                assert path.is_absolute() and path.resolve() == path
+                assert path.name == "_data" and path.parent.name == prefix
+                return path
+            point = enrolled_volume()
+            assert point.is_dir() and not any(point.iterdir())
+            protected = dev(point)
+            old = point / "original-marker"
+            old.write_bytes(b"original fixture")
+            cid = call("create","--name",prefix,"--label",tag,
+                       "--network","none","--restart","no",
+                       "--tmpfs","/var/lib/mysql","--entrypoint","/bin/sh",
+                       "--mount","type=volume,source="+prefix+",target="+dest+",volume-nocopy",
+                       image,"-c","exec sleep 300")
+            def enrolled(running):
+                o = one("inspect",cid)
+                assert o["Id"] == cid and o["Config"]["Labels"]["ccpc.fixture"] == prefix
+                assert o["HostConfig"]["NetworkMode"] == "none"
+                assert o["HostConfig"]["RestartPolicy"]["Name"] == "no"
+                assert o["State"]["Running"] is running
+                m = [x for x in o["Mounts"] if x["Destination"] == dest]
+                assert len(m) == 1 and m[0]["Type"] == "volume" and m[0]["Name"] == prefix
+                assert m[0]["Source"] == str(point) and m[0]["RW"] is True
+                assert enrolled_volume() == point
+                return o["State"]["Pid"]
+            call("start",cid)
+            first = process_identity(enrolled(True))
+            assert call("exec",cid,"cat",dest+"/original-marker") == "original fixture"
+            # Fixture sleep has no business data or graceful-shutdown requirement.
+            call("kill","--signal=KILL",cid)
+            enrolled(False)
+            cmd("mkfs.ext4","-q","-F",str(img))
+            loop = cmd("losetup","--find","--show",str(img))
+            assert cmd("losetup","--noheadings","--output","BACK-FILE",loop) == str(img)
+            st = Path(loop).stat()
+            device = "%d:%d" % (os.major(st.st_rdev),os.minor(st.st_rdev))
+            assert device != protected
+            rows = parse_mountinfo(Path("/proc/self/mountinfo").read_text())
+            assert not any(m.device == device or m.point == point or point in m.point.parents for m in rows)
+            assert enrolled_volume() == point and old.read_bytes() == b"original fixture"
+            cmd("mount","--no-mtab","-t","ext4","-o","rw,nosuid,nodev",loop,str(point))
+            mounted = True
+            verify_mount(point,device,protected,"rw")
+            (point/"new-marker").write_bytes(b"dedicated fixture")
+            assert not old.exists()
+            call("start",cid)
+            second = process_identity(enrolled(True))
+            assert first != second
+            assert verify_container_sites(point,device,protected,dest,(second,))[0][0] == second
+            stale = (second[0],second[1]+1,second[2],second[3])
+            reject(lambda: verify_container_sites(point,device,protected,dest,(stale,)))
+            assert call("exec",cid,"cat",dest+"/new-marker") == "dedicated fixture"
+            call("exec",cid,"test","!","-e",dest+"/original-marker")
+            call("kill","--signal=KILL",cid)
+            enrolled(False)
+            call("start",cid)
+            third = process_identity(enrolled(True))
+            assert third != second
+            assert verify_container_sites(point,device,protected,dest,(third,))[0][0] == third
+            print("PASS: Actual same-ID Docker named-volume restart sees dedicated ext4; stale process and original path denied",flush=True)
+        finally:
+            if cid:
+                o = one("inspect",cid)
+                assert o["Id"] == cid and o["Config"]["Labels"]["ccpc.fixture"] == prefix
+                call("rm","-f","-v",cid)
+            if mounted:
+                verify_mount(point,device,protected,"rw")
+                cmd("umount","--no-mtab",str(point))
+                assert old.read_bytes() == b"original fixture"
+            if loop:
+                assert cmd("losetup","--noheadings","--output","BACK-FILE",loop) == str(img)
+                cmd("losetup","-d",loop)
+            if volume:
+                assert one("volume","inspect",prefix)["Labels"]["ccpc.fixture"] == prefix
+                call("volume","rm",prefix)
+        print("PASS: Disposable Docker volume original bytes preserved after dedicated unmount",flush=True)
+
+
 def main():
     assert os.environ.get("GITHUB_ACTIONS")=="true"
     prefix="ccpc-topology-ci-"+uuid.uuid4().hex
@@ -53,6 +179,7 @@ def main():
     network=None
     outsider=None
     image=one("image","inspect","mariadb:11.8")["Id"]
+    exercise_sites_restart(image)
     spec={n:{} for n in DATA+APPS}
     for n in APPS:
         spec[n]={"/home/frappe/frappe-bench/sites":names["sites"],
