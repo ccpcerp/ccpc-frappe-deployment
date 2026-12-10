@@ -64,8 +64,49 @@ class ReleaseTests(unittest.TestCase):
         for k in ("all_barriers_clear","complete_writer_exclusion","restart_authorized",
                   "admission_authorized","publication_authorized","replay_authorized"):
             self.assertFalse(result[k])
+        self.assertFalse(result["installation_local_verified"])
+        self.assertFalse(result["installation_nas_live_verified"])
         self.assertEqual(self.db.call_count,2)
         self.assertTrue(self.db.call_args.kwargs["quiet"])
+    def installation_fixture(self):
+        from installation_history import BootInstallation
+        provider=object.__new__(BootInstallation)
+        provider.pin="c"*64
+        self.config.update(schema=3,runtime={"installation":provider.pin})
+        self.config_pin=digest(self.config)
+        self.scope["configuration"]=self.config_pin
+        self.b.installation=provider
+        return provider
+
+    def test_schema3_local_installation_review_only(self):
+        self.installation_fixture()
+        with patch("installation_history.BootInstallation.local",
+                   return_value={"completion":"fixture"}) as local, \
+             patch("installation_history.BootInstallation.remote") as remote:
+            result=self.check()
+            self.assertEqual(local.call_count,2)
+            self.assertTrue(result["installation_local_verified"])
+            self.assertFalse(result["installation_nas_live_verified"])
+            self.assertFalse(result["admission_authorized"])
+            self.assertFalse(result["restart_authorized"])
+            remote.assert_not_called()
+
+    def test_schema3_missing_or_changed_installation_custody(self):
+        provider=self.installation_fixture()
+        self.b.installation=None
+        with self.assertRaisesRegex(RuntimeError,"custody provider mismatch"):
+            self.check()
+        self.b.installation=provider
+        with patch("installation_history.BootInstallation.local",
+                   side_effect=RuntimeError("local custody denied")):
+            with self.assertRaisesRegex(RuntimeError,"local custody denied"):
+                self.check()
+        self.db.assert_not_called()
+        with patch("installation_history.BootInstallation.local",
+                   side_effect=[{"completion":"first"},{"completion":"changed"}]):
+            with self.assertRaisesRegex(RuntimeError,"Installation custody changed"):
+                self.check()
+
     def test_phase_and_pin_rejection(self):
         self.assertFalse(release_prefix(tuple(self.scope["phases"])+("START_BACKEND_ATTEMPTED",)))
         self.assertFalse(release_prefix(tuple(self.scope["phases"][:-1])))

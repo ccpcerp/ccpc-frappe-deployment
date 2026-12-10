@@ -4,6 +4,8 @@ Only a known pre-restart prefix with both acquired barriers and recorded
 release attempts/results is accepted. No journal repair, start, release,
 admission, publication or replay. Independent scope/phase pins are required.
 A clean observation cannot prove continuous or complete writer exclusion.
+Schema 3 additionally verifies independently pinned local installation custody;
+no fresh remote NAS observation is claimed.
 """
 from pathlib import Path
 from datetime import date
@@ -33,7 +35,8 @@ def review(config,config_pin,scope,pin):
     need(type(scope) is dict and set(scope)=={"schema","configuration","slot","journal",
          "phases","database","filesystem","writers"} and type(scope["schema"]) is int
          and scope["schema"]==1 and hex_digest(pin) and digest(scope)==pin
-         and scope["configuration"]==config_pin and config.get("schema")==2,
+         and scope["configuration"]==config_pin and type(config.get("schema")) is int
+         and config["schema"] in (2,3),
          "Held release review scope mismatch")
     need(isinstance(scope["slot"],str) and date.fromisoformat(scope["slot"]).isoformat()==scope["slot"]
          and type(scope["journal"]) is list and len(scope["journal"])==2
@@ -45,6 +48,13 @@ def review(config,config_pin,scope,pin):
     with exclusive_lock(b.lock):
         boot=kernel_boot_id()
         root_id=private(b.root)
+        installation=None
+        if config["schema"]==3:
+            from installation_history import BootInstallation
+            need(type(b.installation) is BootInstallation
+                 and b.installation.pin==config["runtime"]["installation"],
+                 "Installation custody provider mismatch")
+            installation=b.installation.local()
         record=b.record()
         directory=b.root/"daily"/("daily-"+scope["slot"])
         epochs=b.history(record)
@@ -98,7 +108,11 @@ def review(config,config_pin,scope,pin):
              kernel_boot_id()==boot and b.record()==record and b.history(record)==epochs
              and private(b.root)==root_id and digest(config)==config_pin and digest(scope)==pin,
              "Held release evidence changed")
+        if config["schema"]==3:
+            need(b.installation.local()==installation,"Installation custody changed")
         return {"schema":1,"status":"HELD_RELEASE_REVIEW_ONLY","configuration":config_pin,
+                "installation_local_verified":config["schema"]==3,
+                "installation_nas_live_verified":False,
                 "scope":pin,"epoch":epoch,"journal_matches_pin":True,
                 "specific_db_session_absent":True,"strict_db_quiet_observed":True,
                 "filesystem_rw_observed":True,"enrolled_writer_observation_clear":True,
