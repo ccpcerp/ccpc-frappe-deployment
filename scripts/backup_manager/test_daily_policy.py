@@ -237,5 +237,94 @@ class DailyPolicyTests(unittest.TestCase):
                          "CURRENT_PAIR_VERIFIED")
 
 
+
+
+class DisposableCheckpointLedgerTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from boot_identity import digest
+        from boot_history import DAILY_OK
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path=Path(self.temp.name)/"fixture.sqlite"
+        self.configuration="e"*64
+        self.old={"schema":1,"sequence":0,"previous":None,"target":TARGET,
+                  "scope":{"schema":2,"configuration":self.configuration,
+                           "expected":[],"historical":[]},"history":[]}
+        self.p=digest(self.old)
+        r=receipt()
+        phases=DAILY_OK+("PUBLICATION_ELIGIBLE","NAS_ATTEMPTED","NAS_VERIFIED")
+        self.proposal=propose_inventory_checkpoint(NOW,TARGET,self.old,self.p,
+                        [r],[r],[r],[["2026-12-05",list(phases)]])
+        self.new=self.proposal["candidate"]
+        self.q=self.proposal["candidate_head"]
+        self.db=self.connect()
+        self.addCleanup(self.db.close)
+        self.db.execute("CREATE TABLE checkpoint_anchor(sequence INTEGER PRIMARY KEY,"
+                        "target TEXT NOT NULL,configuration TEXT NOT NULL,"
+                        "head TEXT NOT NULL UNIQUE,previous TEXT)")
+        self.db.execute("INSERT INTO checkpoint_anchor VALUES(?,?,?,?,?)",
+                        (0,TARGET,self.configuration,self.p,None))
+
+    def connect(self):
+        import sqlite3
+        db=sqlite3.connect(self.path,timeout=0,isolation_level=None)
+        db.execute("PRAGMA synchronous=FULL")
+        return db
+
+    def append(self,db):
+        from checkpoint_ledger import append_anchor
+        return append_anchor(db,TARGET,self.configuration,self.old,self.p,self.new,self.q)
+
+    def read(self,db):
+        from checkpoint_ledger import read_anchor
+        return read_anchor(db,TARGET,self.configuration)
+
+    def test_real_ledger_commit_contention_and_stale_predecessor(self):
+        import sqlite3
+        other=self.connect()
+        self.addCleanup(other.close)
+        self.db.execute("BEGIN IMMEDIATE")
+        with self.assertRaises(sqlite3.OperationalError):
+            self.append(other)
+        self.db.execute("ROLLBACK")
+        self.assertEqual(self.read(other)["head"],self.p)
+        self.assertEqual(self.append(other)["head"],self.q)
+        self.assertEqual(self.read(self.db)["head"],self.q)
+        with self.assertRaises(ValueError):
+            self.append(self.db)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM checkpoint_anchor").fetchone(),(2,))
+
+    def test_real_process_exit_before_commit_and_after_commit(self):
+        import json
+        import subprocess
+        import sys
+        # Pass only disposable synthetic data and a temporary database path.
+        payload=json.dumps([str(self.path),TARGET,self.configuration,self.old,
+                            self.p,self.new,self.q])
+        source=("import json,os,sqlite3,sys\n"
+                "from checkpoint_ledger import append_anchor\n"
+                "path,*args=json.loads(sys.argv[1])\n"
+                "db=sqlite3.connect(path,timeout=0,isolation_level=None)\n"
+                "db.execute('PRAGMA synchronous=FULL')\n"
+                "if sys.argv[2]=='before':\n"
+                "    db.set_trace_callback(lambda sql: os._exit(73) if sql=='COMMIT' else None)\n"
+                "append_anchor(db,*args)\n"
+                "os._exit(74)\n")
+        for stage,code,head in (("before",73,self.p),("after",74,self.q)):
+            result=subprocess.run([sys.executable,"-B","-c",source,payload,stage],
+                                  capture_output=True,timeout=15)
+            self.assertEqual(result.returncode,code,result.stderr.decode())
+            fresh=self.connect()
+            try:
+                self.assertEqual(self.read(fresh)["head"],head)
+            finally:
+                fresh.close()
+        with self.assertRaises(ValueError):
+            self.append(self.db)
+        self.assertEqual(self.read(self.db)["head"],self.q)
+
+
 if __name__ == "__main__":
     unittest.main()
