@@ -407,6 +407,20 @@ admin users = root
                            RuntimeError,"duplicate expected NAS receipt")
                     assert verify(share/"daily"/local.name,target)==receipt
                     print("PASS: Actual fresh encrypted RO NAS inventory, missing/unknown/duplicate receipt handling",flush=True)
+                    from backup_set import VerificationBudget,FILES
+                    cost=sum((local/n).stat().st_size for n in FILES)+2*sum(
+                        (local/n).stat().st_size for n in ("manifest.json","COMPLETE"))
+                    budget=VerificationBudget(2*cost,90)
+                    assert verify(local,target,budget=budget)==receipt
+                    assert review_nas_inventory(target,[receipt],local.parent,mount,adapter.assert_mount,
+                                                budget=budget)["nas"]==(receipt,)
+                    assert budget.reserved==2*cost
+                    reject(lambda:review_nas_inventory(target,[receipt],local.parent,mount,adapter.assert_mount,
+                                budget=VerificationBudget(cost-1,90)),ValueError,"byte budget")
+                    assert not any(r["source"]==remote for r in nas_mount.records())
+                    assert verify(local,target)==verify(share/"daily"/local.name,target)==receipt
+                    print("PASS: Actual local and encrypted RO NAS shared verification byte budget; exhaustion unmounts and preserves copies",flush=True)
+
                     # Explicitly pinned preserved entries are inspected separately;
                     # ordinary backup inventory still denies them.
                     import hashlib

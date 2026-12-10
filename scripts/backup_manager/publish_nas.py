@@ -108,7 +108,7 @@ def publish(local, receipt, mount, assert_mount):
     return first
 
 
-def review_nas_inventory(target,expected,local_root,mount,assert_mount,*,historical=()):
+def review_nas_inventory(target,expected,local_root,mount,assert_mount,*,historical=(),budget=None):
     """Read-only comparison against independently reviewed expected receipts.
 
     Caller holds the maintenance lock and authenticates the complete expected
@@ -119,6 +119,10 @@ def review_nas_inventory(target,expected,local_root,mount,assert_mount,*,histori
     A successful result requires a separate RO mount and verified unmount.
     """
     from datetime import datetime
+    from backup_set import VerificationBudget
+    if budget is not None:
+        need(type(budget) is VerificationBudget,'Invalid NAS verification budget')
+        budget.check()
     need(isinstance(target,str) and re.fullmatch("[0-9a-f]{64}",target),
          "Invalid NAS review target")
     local_root=Path(local_root)
@@ -172,16 +176,21 @@ def review_nas_inventory(target,expected,local_root,mount,assert_mount,*,histori
             s=directory.lstat()
             need(stat.S_ISDIR(s.st_mode) and s.st_dev==root_id[0]
                  and directory.resolve()==directory,"Unsafe NAS set directory")
-            actual=verify(directory,rows[run]["target"],rows[run]["manifest"])
+            args=(directory,rows[run]["target"],rows[run]["manifest"])
+            actual=verify(*args) if budget is None else verify(*args,budget=budget)
             need(actual==rows[run],"NAS inventory receipt mismatch")
             after=directory.lstat()
             need((after.st_dev,after.st_ino)==(s.st_dev,s.st_ino)
                  and stat.S_ISDIR(after.st_mode),"NAS set identity changed")
             (verified_historical if run in historical_ids else verified).append(actual)
         need(inventory()==entries,"NAS inventory changed during review")
+        if budget is not None:
+            budget.check()
     private_dir(local_root)
     need((local_root.stat().st_dev,local_root.stat().st_ino)==local_id,
          "Local review root changed")
+    if budget is not None:
+        budget.check()
     missing=set(rows)-set(entries)
     return {"nas":tuple(verified),"missing":tuple(sorted(missing-historical_ids)),
             "historical_nas":tuple(verified_historical),

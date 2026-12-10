@@ -30,6 +30,40 @@ class BackupTests(unittest.TestCase):
         (self.local / 'manifest.json').write_bytes(raw)
         (self.local / 'COMPLETE').write_text(hashlib.sha256(raw).hexdigest()+'\n')
 
+    def test_shared_budget_counts_all_reads_and_latches_exhaustion(self):
+        from backup_set import VerificationBudget
+        cost=sum((self.local/n).stat().st_size for n in FILES)+2*sum(
+             (self.local/n).stat().st_size for n in ('manifest.json','COMPLETE'))
+        budget=VerificationBudget(2*cost,30)
+        expected=verify(self.local,TARGET)
+        self.assertEqual(verify(self.local,TARGET,budget=budget),expected)
+        self.assertEqual(verify(self.nas,TARGET,budget=budget),expected)
+        self.assertEqual(budget.reserved,2*cost)
+        with self.assertRaisesRegex(ValueError,'byte budget'):
+            verify(self.local,TARGET,budget=budget)
+        with self.assertRaisesRegex(ValueError,'exhausted'):
+            verify(self.local,TARGET,budget=budget)
+        short=VerificationBudget(cost-1,30)
+        with self.assertRaisesRegex(ValueError,'byte budget'):
+            verify(self.local,TARGET,budget=short)
+        self.assertLessEqual(short.reserved,cost-1)
+
+    def test_cooperative_deadline_and_corruption(self):
+        from backup_set import VerificationBudget
+        from unittest.mock import patch
+        with patch('backup_set.monotonic',return_value=10) as clock:
+            budget=VerificationBudget(1024*1024,1)
+            clock.return_value=11
+            with self.assertRaisesRegex(ValueError,'exhausted'):
+                verify(self.local,TARGET,budget=budget)
+            self.assertEqual(budget.reserved,0)
+            clock.return_value=10
+            with self.assertRaisesRegex(ValueError,'exhausted'):
+                verify(self.local,TARGET,budget=budget)
+        (self.local/'database.sql.gz').write_bytes(b'x'*len('database.sql.gz'))
+        with self.assertRaisesRegex(ValueError,'artifact mismatch'):
+            verify(self.local,TARGET,budget=VerificationBudget(1024*1024,30))
+
     def test_pair(self):
         self.assertEqual(verify_pair(self.local, self.nas, TARGET)['run_id'], 'b'*32)
 

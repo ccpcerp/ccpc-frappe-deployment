@@ -5,6 +5,7 @@ import json
 import os
 import re
 import stat
+from time import monotonic
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -28,7 +29,40 @@ def unique(pairs):
     return out
 
 
-def read_file(path, limit=None):
+class VerificationBudget:
+    """Shared cooperative read budget for one reviewed operation.
+
+    Counts reserved bytes (including repeated metadata reads). No refund
+    after failure; exhaustion is latched. A blocked kernel/CIFS call may
+    outlast the deadline, so a separate bounded worker is still required
+    before claiming an operation-wide maintenance-lock timeout.
+    """
+    def __init__(self, max_bytes, max_seconds):
+        require(type(max_bytes) is int and 0<max_bytes<=2**50
+                and type(max_seconds) is int and 0<max_seconds<=86400,
+                'invalid verification budget')
+        self.max_bytes=max_bytes
+        self.deadline=monotonic()+max_seconds
+        self.reserved=0
+        self.exhausted=False
+
+    def check(self):
+        if self.exhausted or monotonic()>=self.deadline:
+            self.exhausted=True
+            raise ValueError('verification budget exhausted')
+
+    def reserve(self, size):
+        self.check()
+        if type(size) is not int or size<0 or size>self.max_bytes-self.reserved:
+            self.exhausted=True
+            raise ValueError('verification byte budget exceeded')
+        self.reserved+=size
+
+
+def read_file(path, limit=None, *, budget=None):
+    if budget is not None:
+        require(type(budget) is VerificationBudget, 'invalid verification budget')
+        budget.check()
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as stream:
         before = os.fstat(stream.fileno())
@@ -37,7 +71,22 @@ def read_file(path, limit=None):
         h = hashlib.sha256()
         total = 0
         data = bytearray()
-        for block in iter(lambda: stream.read(1024 * 1024), b''):
+        if budget is not None:
+            require(limit is None or before.st_size<=limit, 'metadata too large')
+            budget.reserve(before.st_size)
+        def blocks():
+            if budget is None:
+                yield from iter(lambda: stream.read(1024 * 1024), b'')
+            else:
+                remaining=before.st_size
+                while remaining:
+                    budget.check()
+                    block=stream.read(min(1024 * 1024,remaining))
+                    budget.check()
+                    require(bool(block), 'file shortened during verification')
+                    remaining-=len(block)
+                    yield block
+        for block in blocks():
             total += len(block)
             require(limit is None or total <= limit, 'metadata too large')
             h.update(block)
@@ -47,19 +96,26 @@ def read_file(path, limit=None):
         fingerprint = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
         require(fingerprint(before) == fingerprint(after) == fingerprint(path.lstat())
                 and total == before.st_size, 'file changed while reading')
+        if budget is not None:
+            budget.check()
         return total, h.hexdigest(), bytes(data)
 
 
-def verify(directory, target, expected_manifest=None):
+def verify(directory, target, expected_manifest=None, *, budget=None):
     """Trusted, stable private parent paths only; no claim of recoverability."""
+    if budget is not None:
+        require(type(budget) is VerificationBudget, 'invalid verification budget')
+        budget.check()
+    def read(path, limit=None):
+        return read_file(path,limit) if budget is None else read_file(path,limit,budget=budget)
     directory = Path(directory)
     require(stat.S_ISDIR(directory.lstat().st_mode), 'invalid set directory')
     require({p.name for p in directory.iterdir()} == FILES | {'manifest.json', 'COMPLETE'},
             'unexpected or missing set members')
-    _, digest, raw = read_file(directory / 'manifest.json', 65536)
+    _, digest, raw = read(directory / 'manifest.json', 65536)
     if expected_manifest is not None:
         require(digest == expected_manifest, 'manifest mismatch')
-    _, _, marker = read_file(directory / 'COMPLETE', 128)
+    _, _, marker = read(directory / 'COMPLETE', 128)
     require(marker == (digest + '\n').encode('ascii'), 'incomplete set')
     m = json.loads(raw, object_pairs_hook=unique)
     require(isinstance(m, dict) and set(m) == {'schema', 'site', 'target', 'run_id',
@@ -80,11 +136,13 @@ def verify(directory, target, expected_manifest=None):
                 and type(item['bytes']) is int and item['bytes'] > 0
                 and isinstance(item['sha256'], str) and HEX.fullmatch(item['sha256']),
                 'invalid artifact metadata')
-        size, sha, _ = read_file(directory / name)
+        size, sha, _ = read(directory / name)
         require((size, sha) == (item['bytes'], item['sha256']), 'artifact mismatch: ' + name)
-    require(read_file(directory / 'manifest.json', 65536)[1] == digest,
+    require(read(directory / 'manifest.json', 65536)[1] == digest,
             'manifest changed during verification')
-    require(read_file(directory / 'COMPLETE', 128)[2] == marker, 'marker changed')
+    require(read(directory / 'COMPLETE', 128)[2] == marker, 'marker changed')
+    if budget is not None:
+        budget.check()
     return {'manifest': digest, 'target': target, 'run_id': m['run_id'],
             'class': m['class'], 'captured_at': when.isoformat()}
 
