@@ -49,12 +49,15 @@ def intent(path):
         return out
     return json.loads(data,object_pairs_hook=unique)
 
-def daily_inventory(root, target, ids, *, epochs=None):
+def daily_inventory(root, target, ids, *, epochs=None, include_phases=False):
     """Enumerate the exact enrolled root, bind every daily intent to target
     and slot, reject extras or changes. Historical target transitions require
     explicit review; no implicit acceptance of a different enrollment.
     Terminal phase classification is not artifact integrity or release proof.
+    Optional phase output retains the exact observed sequence for alert review.
+    Caller must hold the maintenance lock for a stable operation-wide snapshot.
     """
+    need(type(include_phases) is bool,"Invalid inventory output mode")
     validate_ids(ids)
     need(isinstance(target,str) and re.fullmatch("[0-9a-f]{64}",target),
          "Invalid enrollment digest")
@@ -86,7 +89,7 @@ def daily_inventory(root, target, ids, *, epochs=None):
                  "Publication receipt mismatch")
         need(private(p)==ident and intent(p/"intent.json")==record
              and read_markers(p,"daily")==phases,"Daily journal changed")
-        result.append((slot,classify("daily",phases)["action"]))
+        result.append((slot,phases if include_phases else classify("daily",phases)["action"]))
     need(private(root)==identity and sorted(os.listdir(root))==names,
          "Daily inventory changed")
     return tuple(result)

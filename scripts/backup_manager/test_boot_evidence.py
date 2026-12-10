@@ -31,6 +31,8 @@ class EvidenceTests(unittest.TestCase):
             for x in DAILY_BAD[1:]+("CAPTURE_FAILED_PUBLIC_RESUMED",):
                 j.mark(x)
             self.assertEqual(daily_inventory(root,TARGET,IDS),(("2026-12-06","CLEAR_HISTORY_ALERT"),))
+            self.assertEqual(daily_inventory(root,TARGET,IDS,include_phases=True),
+                             (("2026-12-06",DAILY_BAD+("CAPTURE_FAILED_PUBLIC_RESUMED",)),))
     def test_wrong_target(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d)

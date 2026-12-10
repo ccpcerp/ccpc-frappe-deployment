@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from zoneinfo import ZoneInfo
-from backup_alerts import event,event_from_daily_history,dispatch,enqueue,EVENTS
+from backup_alerts import event,event_from_daily_history,plan_daily_alerts,dispatch,enqueue,EVENTS
 
 DUE=datetime(2026,12,5,2,tzinfo=ZoneInfo("Asia/Manila"))
 TARGET="a"*64
@@ -51,6 +51,36 @@ class AlertTests(unittest.TestCase):
                 self.assertEqual(item["severity"],"critical")
         self.assertEqual(event_from_daily_history(TARGET,DUE,
             ("PUBLIC_RESUME_RECHECK_FAILED",)),event(TARGET,DUE,"UNRESOLVED_ATTEMPT"))
+
+    def test_daily_plan_keeps_unresolved_history_despite_current_pair(self):
+        from boot_history import DAILY_BAD,TERMINAL
+        now=DUE.replace(hour=3)
+        receipt=dict(target=TARGET,manifest="b"*64,run_id="c"*32,
+                     captured_at=now.isoformat(),**{"class":"daily"})
+        complete=next(p for p,s in TERMINAL["daily"].items() if s=="CLEAR_HISTORY")
+        history=(("2026-12-04",DAILY_BAD[:3]),("2026-12-05",complete))
+        result=plan_daily_alerts(now,TARGET,[receipt],[receipt],history)
+        self.assertEqual(result["policy"]["decision"],"CURRENT_PAIR_VERIFIED")
+        self.assertEqual([e["code"] for e in result["events"]],["UNRESOLVED_ATTEMPT"])
+        self.assertTrue(result["review_required"])
+        for k in ("capture_authorized","delivery_authorized","replay_authorized","deletion_authorized"):
+            self.assertFalse(result[k])
+
+    def test_daily_plan_attempt_and_inventory_validation(self):
+        now=DUE.replace(hour=3)
+        history=(("2026-12-05",("PREFLIGHT_PASS",)),)
+        result=plan_daily_alerts(now,TARGET,[],[],history)
+        self.assertEqual(result["policy"]["decision"],"REVIEW_PREVIOUS_ATTEMPT")
+        self.assertEqual([e["code"] for e in result["events"]],["UNRESOLVED_ATTEMPT"])
+        with self.assertRaises(ValueError):
+            plan_daily_alerts(now,TARGET,[],[],history+history)
+        with self.assertRaises(ValueError):
+            plan_daily_alerts(now,TARGET,[],[],(("2026-12-06",()),))
+        result=plan_daily_alerts(now,TARGET,[],[],())
+        self.assertFalse(result["review_required"])
+        self.assertEqual(result["policy"]["decision"],"REVIEW_CAPTURE_ELIGIBILITY")
+        result=plan_daily_alerts(now.replace(hour=4),TARGET,[],[],())
+        self.assertEqual([e["code"] for e in result["events"]],["MISSED_WINDOW_REVIEW"])
 
     def test_ack_once_and_deduplicate(self):
         sent=[]

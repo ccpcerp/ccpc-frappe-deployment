@@ -5,7 +5,7 @@ A separately approved adapter delivers a fixed structured event and returns
 the exact event ID on acknowledged acceptance. Acceptance is not proof of
 human receipt. Ambiguous delivery is held for review, never blindly resent.
 """
-from datetime import datetime
+from datetime import datetime,date,time
 import hashlib
 import json
 import os
@@ -78,6 +78,44 @@ def event_from_daily_history(target,due,phases):
     else:
         code="UNRESOLVED_ATTEMPT"
     return event(target,due,code)
+
+
+def plan_daily_alerts(now,target,local,nas,history):
+    """Read-only alert planning from independently verified snapshots.
+
+    history is the exact slot/phase inventory, not arbitrary success labels.
+    Receipts must be freshly verified; this function does not read artifacts,
+    deliver, schedule, authorize capture or decide runtime admission.
+    A current receipt pair never suppresses an unresolved journal alert.
+    """
+    from daily_policy import assess,MANILA
+    now=aware(now)
+    due=slot(now)
+    need(type(history) in (tuple,list) and len(history)<=10000,
+         "Invalid daily history inventory")
+    alerts=[]
+    seen=set()
+    current_event=False
+    for entry in history:
+        need(type(entry) in (list,tuple) and len(entry)==2 and type(entry[0]) is str,
+             "Invalid daily history entry")
+        day=date.fromisoformat(entry[0])
+        stamp=datetime.combine(day,time(2),MANILA)
+        need(day.isoformat()==entry[0] and stamp<=due and stamp not in seen,
+             "Duplicate, future or invalid daily history slot")
+        seen.add(stamp)
+        item=event_from_daily_history(target,stamp,entry[1])
+        if item is not None:
+            alerts.append(item)
+            current_event=current_event or stamp==due
+    policy=assess(now,target,local,nas,attempted_slot=max(seen) if seen else None)
+    if not (current_event and policy["decision"]=="REVIEW_PREVIOUS_ATTEMPT"):
+        item=event(target,due,policy["decision"])
+        if item is not None:
+            alerts.append(item)
+    return {"policy":policy,"events":tuple(sorted(alerts,key=lambda x:(x["slot"],x["code"]))),
+            "review_required":bool(alerts),"capture_authorized":False,
+            "delivery_authorized":False,"replay_authorized":False,"deletion_authorized":False}
 
 
 def validated(item):
