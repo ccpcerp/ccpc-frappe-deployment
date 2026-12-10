@@ -325,6 +325,25 @@ def review_daily_with_policy(config,config_pin,scope,pin,now,policy,policy_pin,*
                 hard_timeout_verified=False,policy_custody_established=False)
 
 
+def _daily_worker_namespace(parent_namespace):
+    """Worker-only private mount namespace; no parent namespace changes."""
+    import ctypes
+    from nas_mount import records
+    need(os.geteuid()==0,"Daily NAS worker requires root")
+    libc=ctypes.CDLL(None,use_errno=True)
+    need(libc.unshare(0x00020000)==0,"Daily worker mount namespace creation failed")
+    libc.mount.argtypes=[ctypes.c_char_p,ctypes.c_char_p,ctypes.c_char_p,
+                         ctypes.c_ulong,ctypes.c_void_p]
+    need(libc.mount(None,b"/",None,16384|262144,None)==0,
+         "Daily worker mount propagation failed")
+    observed=os.readlink("/proc/self/ns/mnt")
+    need(observed!=parent_namespace and observed!=os.readlink("/proc/1/ns/mnt")
+         and not any(any(x.startswith(("shared:","master:","propagate_from:"))
+                         for x in row["propagation"]) for row in records()),
+         "Daily worker namespace not private")
+    return observed
+
+
 class DailyReviewWorker:
     """One-shot supervised READ-ONLY review, not a live installed controller.
 
@@ -332,8 +351,9 @@ class DailyReviewWorker:
     review_daily_with_policy. A timeout revokes the parent's result, not the
     worker's lock. Do not kill, unlock, remount or start another operation
     on timeout. A blocked worker can remain alive with the lock held.
-    Caller must own a private NAS mount namespace and single-threaded
-    controller; external process/cgroup custody and operator reconciliation
+    Worker creates a separate private mount namespace and checks controller
+    identity before review and result emission. Caller must be single-threaded;
+    external process/cgroup custody and operator reconciliation
     remain mandatory before live use. No automatic retry or scheduler.
     """
     def __init__(self):
@@ -360,6 +380,8 @@ class DailyReviewWorker:
              and digest(policy)==policy_pin
              and type(policy.get("max_seconds")) is int
              and 1<=policy["max_seconds"]<=86400,"Daily worker policy mismatch")
+        parent=os.getpid()
+        parent_namespace=os.readlink("/proc/self/ns/mnt")
         deadline=time.monotonic()+policy["max_seconds"]
         limit=8*1024*1024
         r,w=os.pipe2(os.O_CLOEXEC)
@@ -368,9 +390,15 @@ class DailyReviewWorker:
             if self.pid==0:
                 os.close(r)
                 try:
-                    need(time.monotonic()<deadline,"Daily worker deadline elapsed")
+                    need(os.getppid()==parent,"Daily worker controller disappeared")
+                    worker_namespace=_daily_worker_namespace(parent_namespace)
+                    need(os.getppid()==parent and time.monotonic()<deadline,
+                         "Daily worker controller lost or deadline elapsed")
                     result=review_daily_with_policy(config,config_pin,scope,pin,now,
                                                     policy,policy_pin,advance=advance)
+                    need(os.getppid()==parent and
+                         os.readlink("/proc/self/ns/mnt")==worker_namespace,
+                         "Daily worker controller or namespace lost")
                     raw=json.dumps(result,sort_keys=True,separators=(",",":"),
                                    allow_nan=False).encode()
                     need(0<len(raw)<=limit,"Daily worker result exceeds limit")
@@ -410,6 +438,7 @@ class DailyReviewWorker:
                  and result.get("configuration")==config_pin
                  and result.get("hard_timeout_verified") is False
                  and result.get("policy_custody_established") is False
+                 and os.readlink("/proc/self/ns/mnt")==parent_namespace
                  and digest(policy)==policy_pin and digest(config)==config_pin and digest(scope)==pin,
                  "Daily review worker result or scope mismatch; HOLD")
             return result

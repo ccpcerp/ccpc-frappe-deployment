@@ -212,7 +212,9 @@ class DailyWorkerTests(unittest.TestCase):
                     return {"verification_policy":pin,"configuration":cp,
                             "hard_timeout_verified":False,"policy_custody_established":False}
             try:
-                with patch("deployment_preflight.review_daily_with_policy",side_effect=blocked):
+                # Namespace creation is exercised by the actual root SMB fixture.
+                with patch("deployment_preflight._daily_worker_namespace",side_effect=lambda ns:ns), \
+                     patch("deployment_preflight.review_daily_with_policy",side_effect=blocked):
                     with self.assertRaises(TimeoutError):
                         worker.run(config,cp,scope,sp,datetime.now(timezone.utc),policy,pin)
                 self.assertTrue((root/"entered").is_file())
@@ -233,6 +235,68 @@ class DailyWorkerTests(unittest.TestCase):
             self.assertIsNone(worker.pid)
             with exclusive_lock(lock):
                 pass
+
+
+
+    def test_controller_death_retains_worker_lock_and_denies_result(self):
+        import subprocess
+        import sys
+        # Subreaper is confined to this disposable process, so orphan exit
+        # status can be collected without changing the unittest runner.
+        source = r"""
+import ctypes, os, select, signal, tempfile
+from datetime import datetime,timezone
+from pathlib import Path
+from unittest.mock import patch
+from boot_identity import digest
+from deployment_preflight import DailyReviewWorker
+from hold_resume import exclusive_lock
+assert ctypes.CDLL(None,use_errno=True).prctl(36,1,0,0,0)==0
+with tempfile.TemporaryDirectory() as tmp:
+    lock=Path(tmp)/"lock"
+    lock.touch(mode=0o600)
+    entered_r,entered_w=os.pipe()
+    release_r,release_w=os.pipe()
+    config={"fixture":"config"}
+    scope={"fixture":"scope"}
+    policy={"max_seconds":10}
+    cp,sp,pp=digest(config),digest(scope),digest(policy)
+    def blocked(*args,**kwargs):
+        with exclusive_lock(lock):
+            os.write(entered_w,b"x")
+            ready,_,_=select.select([release_r],[],[],5)
+            assert ready and os.read(release_r,1)==b"x"
+            return {"verification_policy":pp,"configuration":cp,
+                    "hard_timeout_verified":False,"policy_custody_established":False}
+    controller=os.fork()
+    if controller==0:
+        try:
+            with patch("deployment_preflight._daily_worker_namespace",side_effect=lambda ns:ns), patch("deployment_preflight.review_daily_with_policy",side_effect=blocked):
+                DailyReviewWorker().run(config,cp,scope,sp,datetime.now(timezone.utc),policy,pp)
+            os._exit(2)
+        except BaseException:
+            os._exit(3)
+    try:
+        ready,_,_=select.select([entered_r],[],[],4)
+        assert ready and os.read(entered_r,1)==b"x"
+        os.kill(controller,signal.SIGKILL)
+        got,status=os.waitpid(controller,0)
+        assert got==controller and os.WIFSIGNALED(status) and os.WTERMSIG(status)==signal.SIGKILL
+        try:
+            with exclusive_lock(lock):
+                raise AssertionError("Orphan worker lost lock")
+        except BlockingIOError:
+            pass
+    finally:
+        os.write(release_w,b"x")
+    orphan,status=os.waitpid(-1,0)
+    assert orphan>0 and os.WIFEXITED(status) and os.WEXITSTATUS(status)==1
+    with exclusive_lock(lock):
+        pass
+"""
+        result=subprocess.run([sys.executable,"-B","-c",source],
+                              capture_output=True,timeout=15)
+        self.assertEqual(result.returncode,0,result.stderr.decode())
 
 
 if __name__ == "__main__":

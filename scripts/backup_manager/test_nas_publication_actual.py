@@ -145,7 +145,20 @@ def exercise_combined_review(root,local,receipt,*,legacy=None,legacy_remote=None
         from deployment_preflight import DailyReviewWorker
         import json
         worker=DailyReviewWorker()
-        actual=worker.run(config,cp,scope,pin,now,policy,policy_pin)
+        parent_ns=os.readlink("/proc/self/ns/mnt")
+        # Wrap only the real review to record its actual namespace. The
+        # worker's real namespace creation, NAS and lock providers remain.
+        from deployment_preflight import review_daily_with_policy as original_review
+        evidence=review_root/"worker-namespace"
+        def observed_review(*args,**kwargs):
+            ns=os.readlink("/proc/self/ns/mnt")
+            assert ns!=parent_ns and ns!=os.readlink("/proc/1/ns/mnt")
+            evidence.write_text(ns) # synthetic fixture evidence only
+            return original_review(*args,**kwargs)
+        with patch("deployment_preflight.review_daily_with_policy",side_effect=observed_review):
+            actual=worker.run(config,cp,scope,pin,now,policy,policy_pin)
+        assert evidence.read_text()!=parent_ns
+        assert os.readlink("/proc/self/ns/mnt")==parent_ns
         assert actual==json.loads(json.dumps(bounded_result))
         assert worker.pid is None and worker.exit_status==0
         reject(lambda:worker.run(config,cp,scope,pin,now,policy,policy_pin),
