@@ -61,11 +61,15 @@ def validate_scope(scope,pinned):
     need(len(set(sets))==len(sets),"Duplicate legacy set")
     return roots
 
-def verify_inventory(scope,pinned,*,include_receipts=False):
+def verify_inventory(scope,pinned,*,include_receipts=False,budget=None):
     """Rehash every local artifact. Receipts record historical NAS success,
     not present NAS reachability or restore proof. No live barrier clearance.
     Caller must hold the exact maintenance lock and preserve root custody.
     """
+    from backup_set import VerificationBudget
+    if budget is not None:
+        need(type(budget) is VerificationBudget,"Invalid legacy verification budget")
+        budget.check()
     need(type(include_receipts) is bool,"Invalid legacy receipt output mode")
     roots=validate_scope(scope,pinned)
     runs,sets=roots
@@ -80,6 +84,8 @@ def verify_inventory(scope,pinned,*,include_receipts=False):
     result=[]
     receipts=[]
     for run,r in sorted(expected.items()):
+        if budget is not None:
+            budget.check()
         directory=runs/run
         backup=sets/r["set"]
         run_identity=private(directory)
@@ -124,7 +130,9 @@ def verify_inventory(scope,pinned,*,include_receipts=False):
             s=(backup/name).lstat()
             need(stat.S_ISREG(s.st_mode) and s.st_uid==os.geteuid()
                  and not s.st_mode&0o077 and s.st_nlink==1,"Unsafe legacy backup member")
-        need(verify(backup,scope["target"],r["manifest"])==receipt,"Legacy local bytes differ")
+        args=(backup,scope["target"],r["manifest"])
+        actual=verify(*args) if budget is None else verify(*args,budget=budget)
+        need(actual==receipt,"Legacy local bytes differ")
         need(private(directory)==run_identity and private(backup)==set_identity
              and set(os.listdir(directory))==names
              and read_markers(directory/"journal","legacy")==LEGACY
@@ -135,6 +143,8 @@ def verify_inventory(scope,pinned,*,include_receipts=False):
         result.append((run,r["set"],r["manifest"]))
         receipts.append(receipt)
     need(inventory()==first,"Legacy root identity changed")
+    if budget is not None:
+        budget.check()
     result={"scope":pinned,"completed":tuple(result),"local_bytes_verified":True,
             "nas_live_verified":False,"replay_authorized":False}
     if include_receipts:

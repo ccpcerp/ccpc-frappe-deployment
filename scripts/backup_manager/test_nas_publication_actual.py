@@ -102,6 +102,23 @@ def exercise_combined_review(root,local,receipt,*,legacy=None,legacy_remote=None
         assert result["nas_live_verified"] and not result["review_required"]
         assert result["historical_nas_verified"]==len(historical)
         assert not result["historical_missing"]
+        from backup_set import VerificationBudget,FILES
+        def cost(path):
+            return sum((path/n).stat().st_size for n in FILES)+2*sum(
+                (path/n).stat().st_size for n in ("manifest.json","COMPLETE"))
+        total=3*(cost(copied)+(cost(legacy.backup) if legacy is not None else 0))
+        def bounded(budget):
+            return review_daily_backups(config,cp,scope,pin,now,budget=budget)
+        full=VerificationBudget(total,90)
+        assert bounded(full)==result and full.reserved==total
+        short=VerificationBudget(total-1,90)
+        reject(lambda:bounded(short),ValueError,"byte budget")
+        assert short.exhausted and short.reserved<=total-1
+        assert not any(r["source"]==nas_mount.SHARE for r in nas_mount.records())
+        with exclusive_lock(lock):
+            assert verify(copied,receipt["target"])==receipt
+        assert invoke()==result
+        print("PASS: Locked shared artifact budget across repeated daily, historical and RO SMB verification; exhaustion preserves evidence and releases lock",flush=True)
         if legacy is not None:
             baseline=dict(scope,expected=[])
             baseline_pin=digest(baseline)

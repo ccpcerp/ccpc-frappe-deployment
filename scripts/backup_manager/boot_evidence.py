@@ -94,7 +94,7 @@ def daily_inventory(root, target, ids, *, epochs=None, include_phases=False):
          "Daily inventory changed")
     return tuple(result)
 
-def local_daily_receipts(root,target,ids,*,epochs=None):
+def local_daily_receipts(root,target,ids,*,epochs=None,budget=None):
     """Rehash exact eligible local recurring sets under caller's maintenance lock.
 
     Return journal history, expected receipts and verified local inventory.
@@ -105,7 +105,10 @@ def local_daily_receipts(root,target,ids,*,epochs=None):
     """
     from datetime import datetime
     from boot_history import DAILY_OK
-    from backup_set import verify
+    from backup_set import verify,VerificationBudget
+    if budget is not None:
+        need(type(budget) is VerificationBudget,"Invalid local verification budget")
+        budget.check()
     from daily_policy import slot
     root=Path(root)
     identity=private(root)
@@ -117,6 +120,8 @@ def local_daily_receipts(root,target,ids,*,epochs=None):
     missing=[]
     seen=set()
     for day,phases in history:
+        if budget is not None:
+            budget.check()
         if phases not in eligible:
             continue
         directory=root/("daily-"+day)
@@ -142,7 +147,8 @@ def local_daily_receipts(root,target,ids,*,epochs=None):
         if entries:
             backup=candidate/run
             backup_id=private(backup)
-            actual=verify(backup,target,expected["manifest"])
+            args=(backup,target,expected["manifest"])
+            actual=verify(*args) if budget is None else verify(*args,budget=budget)
             need(actual==expected,"Eligible local receipt mismatch")
             need(private(backup)==backup_id,"Eligible local set identity changed")
             receipts.append(actual)
@@ -158,6 +164,8 @@ def local_daily_receipts(root,target,ids,*,epochs=None):
     need(private(root)==identity and
          daily_inventory(root,target,ids,epochs=epochs,include_phases=True)==history,
          "Daily history changed during local verification")
+    if budget is not None:
+        budget.check()
     return {"history":history,"local":tuple(receipts),"expected":tuple(expected_receipts),
             "missing_local":tuple(sorted(missing)),"nas_live_verified":False,
             "publication_authorized":False,"replay_authorized":False}

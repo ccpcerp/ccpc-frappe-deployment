@@ -163,7 +163,7 @@ def preflight(config,pinned):
                 "deployment_authorized":False,"replay_authorized":False}
 
 
-def review_daily_backups(config,config_pin,scope,pin,now,*,advance=False):
+def review_daily_backups(config,config_pin,scope,pin,now,*,advance=False,budget=None):
     """Read-only, independently pinned recurring backup evidence review.
 
     Schema 2 additionally binds earlier-generation receipts to the existing
@@ -175,6 +175,14 @@ def review_daily_backups(config,config_pin,scope,pin,now,*,advance=False):
     Advance mode proposes exactly one new current daily receipt relative to
     the independently pinned schema2 baseline; it never persists a new pin.
     """
+    # Optional caller-reviewed budget is shared by all explicit artifact
+    # verification passes, including repeat local/historical checks. It
+    # does not count journal bytes or interrupt blocked kernel calls.
+    from backup_set import VerificationBudget
+    if budget is not None:
+        need(type(budget) is VerificationBudget,"Invalid daily verification budget")
+        budget.check()
+    options={} if budget is None else {"budget":budget}
     from backup_alerts import event,plan_daily_alerts
     from boot_evidence import local_daily_receipts
     from daily_policy import aware,latest,slot,propose_inventory_advance
@@ -196,6 +204,8 @@ def review_daily_backups(config,config_pin,scope,pin,now,*,advance=False):
     expected=scope["expected"]
     expected_rows=latest(expected,b.pinned,now)
     with exclusive_lock(b.lock):
+        if budget is not None:
+            budget.check()
         root_id=private(b.root)
         record=b.record()
         completion=b.installation.local()
@@ -203,7 +213,7 @@ def review_daily_backups(config,config_pin,scope,pin,now,*,advance=False):
         root=b.root/"daily"
         def local():
             return local_daily_receipts(root,b.pinned,record["ids"],
-                                        epochs={digest(e) for e in epochs.values()})
+                                        epochs={digest(e) for e in epochs.values()},**options)
         first=local()
         if advance:
             observed=list(first["expected"])
@@ -217,7 +227,7 @@ def review_daily_backups(config,config_pin,scope,pin,now,*,advance=False):
         historical=()
         def legacy():
             from legacy_history import verify_inventory
-            return verify_inventory(config["legacy"],config["runtime"]["legacy"],include_receipts=True)
+            return verify_inventory(config["legacy"],config["runtime"]["legacy"],include_receipts=True,**options)
         if scope["schema"]==2:
             observed_legacy=legacy()
             need(type(scope["historical"]) is list
@@ -226,7 +236,7 @@ def review_daily_backups(config,config_pin,scope,pin,now,*,advance=False):
             historical=tuple(scope["historical"])
         adapter=NasMount()
         remote=review_nas_inventory(b.pinned,expected,root,adapter.mount,adapter.assert_mount,
-                                    historical=historical)
+                                    historical=historical,**options)
         if scope["schema"]==2:
             need(legacy()==observed_legacy,"Historical backup evidence changed")
         need(remote["nas_live_verified"] is True and remote["publication_authorized"] is False
@@ -236,6 +246,8 @@ def review_daily_backups(config,config_pin,scope,pin,now,*,advance=False):
              and b.installation.local()==completion and private(b.root)==root_id
              and digest(config)==config_pin and digest(scope)==pin,
              "Daily review evidence changed")
+        if budget is not None:
+            budget.check()
         if advance:
             need(not first["missing_local"] and not remote["missing"]
                  and not remote["historical_missing"]
@@ -244,6 +256,8 @@ def review_daily_backups(config,config_pin,scope,pin,now,*,advance=False):
                  "Inventory advancement requires complete historical and daily evidence")
             proposal=propose_inventory_advance(now,b.pinned,scope,pin,expected,
                           first["local"],remote["nas"],first["history"])
+            if budget is not None:
+                budget.check()
             return dict(proposal,configuration=config_pin,nas_live_verified=True,
                         historical_nas_verified=len(historical),
                         delivery_authorized=False,deployment_authorized=False,
@@ -265,6 +279,8 @@ def review_daily_backups(config,config_pin,scope,pin,now,*,advance=False):
             events[item["event_id"]]=item
         result["events"]=tuple(sorted(events.values(),key=lambda e:(e["slot"],e["code"])))
         result["review_required"]=bool(events)
+        if budget is not None:
+            budget.check()
         return dict(result,status="DAILY_BACKUP_EVIDENCE_ONLY",
                     configuration=config_pin,scope=pin,
                     local_verified=len(first["local"]),nas_verified=len(remote["nas"]),
