@@ -484,7 +484,32 @@ def exercise_bound_review(review_root,lock,daily,boots,boot,ids,objects,running,
     from frontend_health import FrontendHealth
     from test_boot_topology_actual import call
     public,caddy_scope,custody,route,_=caddy
-    rs=dict(schema=5,ids=ids,storage=digest(storage),topology=topology,
+    # Real private installation journal and completion receipts. This is
+    # seeded historical fixture evidence, not an actual migration or NAS run.
+    from installation_history import initialize,advance,restore_public,local_public_receipts,public_path
+    from sites_storage_review import INSTALL_PHASES
+    installation_journal=review_root/"installation"
+    plan={"sites":storage["sites"]}
+    history=dict(schema=1,journal=str(installation_journal),lock=str(lock),
+                 plan=digest(plan),attempt="a"*64)
+    hp=digest(history)
+    anchor=initialize(history,hp)
+    for phase in INSTALL_PHASES[1:5]:
+        anchor=advance(history,hp,anchor,phase)
+    fixture_remote=dict(anchor)
+    def acknowledge(value):
+        fixture_remote.clear()
+        fixture_remote.update(value)
+        return dict(fixture_remote)
+    authorization=dict(schema=1,history=hp,latest=anchor,attempt="b"*64,route="c"*64)
+    completed=restore_public(history,hp,authorization,digest(authorization),
+        read_anchor=lambda:dict(fixture_remote),acknowledge=acknowledge,
+        verify_held=lambda:None,open_ingress=lambda:None,
+        verify_public=lambda:None,hold_on_failure=lambda:None)["anchor"]
+    installation=dict(schema=1,history=history,history_pin=hp,plan=plan,
+                      storage=digest(storage),anchor=completed,
+                      completion=digest(local_public_receipts(installation_journal,hp,"complete")))
+    rs=dict(schema=6,installation=digest(installation),ids=ids,storage=digest(storage),topology=topology,
             network_name=health["network"],volume_mounts=mounts,legacy=legacy.pin,
             daemons=digest(daemons),health=digest(health),public_route=digest(public))
     record=make_enrollment(ids,objects,running,digest(rs))
@@ -495,7 +520,8 @@ def exercise_bound_review(review_root,lock,daily,boots,boot,ids,objects,running,
     enroll(review_root,lock,record,enrolled,"ENROLL-REVIEWED-PERMANENT-IDENTITY")
     bd=boots/("boot-"+boot)
     bj=Journal(bd)
-    write_private(bd/"intent.json",encode(dict(schema=1,enrollment=enrolled,boot_id=boot,ids=ids)))
+    write_private(bd/"intent.json",encode(dict(schema=2,enrollment=enrolled,boot_id=boot,ids=ids,
+                  installation=digest(installation),completion=installation["completion"])))
     write_private(bd/"runtime-epoch.json",encode(epoch_record))
     write_private(bd/"admission-worker.json",encode(worker_receipt(epoch)))
     write_private(bd/"daemon-epoch.json",encode({"fixture":identity}))
@@ -522,7 +548,7 @@ def exercise_bound_review(review_root,lock,daily,boots,boot,ids,objects,running,
     import http.client
     socket_unit,service_unit,port=ingress
     public,caddy_scope,custody,route,_=caddy
-    config=dict(schema=2,root=str(review_root),lock=str(lock),enrollment=enrolled,
+    config=dict(schema=3,installation=installation,root=str(review_root),lock=str(lock),enrollment=enrolled,
                 storage=storage,public=public,caddy=caddy_scope,caddy_listener=custody,
                 runtime=rs,health=health,daemons=daemons,legacy=legacy.scope)
     ca=route.configuration()
@@ -571,6 +597,8 @@ def exercise_bound_review(review_root,lock,daily,boots,boot,ids,objects,running,
     # Historical phases are seeded fixture evidence, not a live capture.
     result=invoke()
     assert result["status"]=="HELD_RELEASE_REVIEW_ONLY"
+    assert result["installation_local_verified"] is True
+    assert result["installation_nas_live_verified"] is False
     for key in ("specific_db_session_absent","strict_db_quiet_observed",
                 "filesystem_rw_observed","enrolled_writer_observation_clear","journal_matches_pin"):
         assert result[key] is True
@@ -628,7 +656,15 @@ def exercise_bound_review(review_root,lock,daily,boots,boot,ids,objects,running,
     denied(invoke,"Held journal changed")
     assert read_markers(directory,"daily")==phases+("BOTH_BARRIERS_RELEASED",)
     assert intent(directory/"intent.json")==record_intent
-    print("PASS: Actual held-release review factory and all providers; six-container epoch/topology, DB/LV/ext4/cgroup/journal/flock/systemd/Caddy; active app/ingress, extra DB session, lock contention, Caddy drift and journal change denied; synthetic application/daemon roles and seeded history",flush=True)
+    # Add an unexpected receipt ONLY to the disposable fixture directory.
+    # No repair or retry: the reviewer must deny and preserve the evidence.
+    unexpected=public_path(installation_journal)/"unexpected-fixture.json"
+    write_private(unexpected,b"{}")
+    after=snapshot()
+    denied(invoke,"Incomplete public attempt; HOLD")
+    assert unexpected.read_bytes()==b"{}" and snapshot()==after
+    assert closed(port)
+    print("PASS: Actual schema3 held-release review and local installation custody; six-container epoch/topology, DB/LV/ext4/cgroup/journal/flock/systemd/Caddy; ingress/app/DB/lock/route/journal and damaged installation receipt denial; synthetic application/daemon roles, seeded history, no live NAS proof",flush=True)
 
 
 def exercise_release_writers(root,mount,storage):
