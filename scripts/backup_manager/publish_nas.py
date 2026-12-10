@@ -106,3 +106,73 @@ def publish(local, receipt, mount, assert_mount):
              "Independent NAS readback mismatch")
         need(assert_mount(root, "ro") == identity, "RO mount identity changed")
     return first
+
+
+def review_nas_inventory(target,expected,local_root,mount,assert_mount):
+    """Read-only comparison against independently reviewed expected receipts.
+
+    Caller holds the maintenance lock and authenticates the complete expected
+    inventory, local root and exact private CIFS adapter. Missing expected
+    sets are reported; unexpected entries or damaged bytes deny the review.
+    No remote discovery is accepted as authorization, no writes, no replay.
+    A successful result requires a separate RO mount and verified unmount.
+    """
+    from datetime import datetime
+    need(isinstance(target,str) and re.fullmatch("[0-9a-f]{64}",target),
+         "Invalid NAS review target")
+    local_root=Path(local_root)
+    private_dir(local_root)
+    need(local_root.is_absolute() and local_root.resolve()==local_root,
+         "Invalid local review root")
+    local_id=(local_root.stat().st_dev,local_root.stat().st_ino)
+    need(type(expected) in (list,tuple) and len(expected)<=10000,
+         "Invalid expected NAS inventory")
+    rows={}
+    for receipt in expected:
+        need(type(receipt) is dict and set(receipt)==
+             {"target","run_id","manifest","class","captured_at"}
+             and receipt["target"]==target and receipt["class"]=="daily"
+             and isinstance(receipt["run_id"],str) and re.fullmatch("[0-9a-f]{32}",receipt["run_id"])
+             and isinstance(receipt["manifest"],str) and re.fullmatch("[0-9a-f]{64}",receipt["manifest"])
+             and receipt["run_id"] not in rows,"Invalid or duplicate expected NAS receipt")
+        need(datetime.fromisoformat(receipt["captured_at"]).utcoffset() is not None,
+             "Invalid expected capture time")
+        rows[receipt["run_id"]]=dict(receipt)
+    verified=[]
+    with mount("ro") as root:
+        root=Path(root)
+        identity=assert_mount(root,"ro")
+        s=root.lstat()
+        root_id=(s.st_dev,s.st_ino)
+        need(identity is not None and root.is_absolute() and root.resolve()==root
+             and stat.S_ISDIR(s.st_mode) and s.st_dev!=local_id[0],
+             "Independent NAS review mount not established")
+        def inventory():
+            need(assert_mount(root,"ro")==identity,"NAS review mount changed")
+            s=root.lstat()
+            need((s.st_dev,s.st_ino)==root_id and stat.S_ISDIR(s.st_mode),
+                 "NAS review root changed")
+            entries=sorted(os.listdir(root))
+            need(len(entries)<=10000 and set(entries)<=set(rows),
+                 "Unexpected NAS inventory; preserve and reconcile")
+            return entries
+        entries=inventory()
+        for run in entries:
+            need(assert_mount(root,"ro")==identity,"NAS review mount changed")
+            directory=root/run
+            s=directory.lstat()
+            need(stat.S_ISDIR(s.st_mode) and s.st_dev==root_id[0]
+                 and directory.resolve()==directory,"Unsafe NAS set directory")
+            actual=verify(directory,target,rows[run]["manifest"])
+            need(actual==rows[run],"NAS inventory receipt mismatch")
+            after=directory.lstat()
+            need((after.st_dev,after.st_ino)==(s.st_dev,s.st_ino)
+                 and stat.S_ISDIR(after.st_mode),"NAS set identity changed")
+            verified.append(actual)
+        need(inventory()==entries,"NAS inventory changed during review")
+    private_dir(local_root)
+    need((local_root.stat().st_dev,local_root.stat().st_ino)==local_id,
+         "Local review root changed")
+    return {"nas":tuple(verified),"missing":tuple(sorted(set(rows)-set(entries))),
+            "nas_live_verified":True,"publication_authorized":False,
+            "deletion_authorized":False,"replay_authorized":False}

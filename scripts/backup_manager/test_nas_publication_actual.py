@@ -16,7 +16,7 @@ from unittest.mock import patch
 from backup_set import verify
 from capture_local import produce
 import nas_mount
-from publish_nas import publish
+from publish_nas import publish,review_nas_inventory
 from test_smb_native_restore_actual import capture as native_capture,retrieve,restore
 
 def run(*args,stdin=None,timeout=30):
@@ -257,8 +257,33 @@ admin users = root
                     assert [m for m,_ in modes]==["rw","ro"]
                     assert verify(share/"daily"/local.name,target)==receipt
                     assert modes[0][1][3]=="rw" and modes[1][1][3]=="ro"
+                    # Fresh inventory is read-only, matched to expected receipts.
+                    missing=dict(receipt,run_id="e"*32)
+                    assert missing["run_id"]!=receipt["run_id"]
+                    result=review_nas_inventory(target,[receipt,missing],local.parent,mount,adapter.assert_mount)
+                    assert result["nas"]==(receipt,) and result["missing"]==(missing["run_id"],)
+                    assert result["nas_live_verified"] and not result["publication_authorized"]
+                    assert not result["deletion_authorized"] and not result["replay_authorized"]
+                    assert modes[-1][0]=="ro" and not any(r["source"]==remote for r in nas_mount.records())
+                    reject(lambda:review_nas_inventory(target,[],local.parent,mount,adapter.assert_mount),
+                           RuntimeError,"Unexpected NAS inventory")
+                    reject(lambda:review_nas_inventory(target,[receipt,receipt],local.parent,mount,adapter.assert_mount),
+                           RuntimeError,"duplicate expected NAS receipt")
+                    assert verify(share/"daily"/local.name,target)==receipt
+                    print("PASS: Actual fresh encrypted RO NAS inventory, missing/unknown/duplicate receipt handling",flush=True)
                     reject(lambda:publish(local,receipt,mount,adapter.assert_mount),RuntimeError,"already present")
                     assert verify(share/"daily"/local.name,target)==receipt
+                    # Corrupt only the isolated remote fixture and restore exact bytes
+                    # before the independent native restore exercise below.
+                    remote_artifact=share/"daily"/local.name/"recovery.json"
+                    saved=remote_artifact.read_bytes()
+                    remote_artifact.write_bytes(b"fixture-corrupt")
+                    reject(lambda:review_nas_inventory(target,[receipt],local.parent,mount,adapter.assert_mount),
+                           ValueError,"artifact mismatch")
+                    assert verify(local,target)==receipt
+                    remote_artifact.write_bytes(saved)
+                    assert verify(share/"daily"/local.name,target)==receipt
+                    print("PASS: Fresh NAS inventory rejects corrupt remote artifact",flush=True)
                     # Atomic no-replace semantics, independently from the
                     # normal publication precheck. A destination collision
                     # must never replace an existing directory.
