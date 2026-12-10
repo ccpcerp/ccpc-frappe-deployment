@@ -163,7 +163,7 @@ def preflight(config,pinned):
                 "deployment_authorized":False,"replay_authorized":False}
 
 
-def review_daily_backups(config,config_pin,scope,pin,now):
+def review_daily_backups(config,config_pin,scope,pin,now,*,advance=False):
     """Read-only, independently pinned recurring backup evidence review.
 
     Schema 2 additionally binds earlier-generation receipts to the existing
@@ -172,10 +172,12 @@ def review_daily_backups(config,config_pin,scope,pin,now):
     provide independent snapshot authorization and a reviewed private NAS
     namespace. No service mutation, capture, publication, delivery or pruning.
     This is a point-in-time review, not a scheduled worker or admission gate.
+    Advance mode proposes exactly one new current daily receipt relative to
+    the independently pinned schema2 baseline; it never persists a new pin.
     """
     from backup_alerts import event,plan_daily_alerts
     from boot_evidence import local_daily_receipts
-    from daily_policy import aware,latest,slot
+    from daily_policy import aware,latest,slot,propose_inventory_advance
     from nas_mount import NasMount
     from publish_nas import review_nas_inventory
     now=aware(now)
@@ -188,6 +190,8 @@ def review_daily_backups(config,config_pin,scope,pin,now):
          and len(scope["expected"])<=10000,"Daily review scope mismatch")
     need(type(config) is dict and config.get("schema")==3,
          "Installation-bound configuration required")
+    need(type(advance) is bool and (not advance or scope["schema"]==2),
+         "Inventory advancement requires schema2 baseline")
     b=build_binding(config,config_pin)
     expected=scope["expected"]
     expected_rows=latest(expected,b.pinned,now)
@@ -201,8 +205,15 @@ def review_daily_backups(config,config_pin,scope,pin,now):
             return local_daily_receipts(root,b.pinned,record["ids"],
                                         epochs={digest(e) for e in epochs.values()})
         first=local()
-        need(list(first["expected"])==expected,
-             "Expected daily receipt inventory differs from independent pin")
+        if advance:
+            observed=list(first["expected"])
+            need(len(observed)==len(expected)+1 and observed[:-1]==expected,
+                 "Inventory advancement requires exactly one append to independent pin")
+            expected=observed
+            expected_rows=latest(expected,b.pinned,now)
+        else:
+            need(list(first["expected"])==expected,
+                 "Expected daily receipt inventory differs from independent pin")
         historical=()
         def legacy():
             from legacy_history import verify_inventory
@@ -225,6 +236,18 @@ def review_daily_backups(config,config_pin,scope,pin,now):
              and b.installation.local()==completion and private(b.root)==root_id
              and digest(config)==config_pin and digest(scope)==pin,
              "Daily review evidence changed")
+        if advance:
+            need(not first["missing_local"] and not remote["missing"]
+                 and not remote["historical_missing"]
+                 and sorted(remote["historical_nas"],key=lambda r:r["run_id"])==
+                     sorted(historical,key=lambda r:r["run_id"]),
+                 "Inventory advancement requires complete historical and daily evidence")
+            proposal=propose_inventory_advance(now,b.pinned,scope,pin,expected,
+                          first["local"],remote["nas"],first["history"])
+            return dict(proposal,configuration=config_pin,nas_live_verified=True,
+                        historical_nas_verified=len(historical),
+                        delivery_authorized=False,deployment_authorized=False,
+                        restore_authorized=False)
         result=plan_daily_alerts(now,b.pinned,first["local"],remote["nas"],first["history"])
         missing_local=set(first["missing_local"])
         missing_nas=set(remote["missing"])

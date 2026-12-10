@@ -103,6 +103,22 @@ def exercise_combined_review(root,local,receipt,*,legacy=None,legacy_remote=None
         assert result["historical_nas_verified"]==len(historical)
         assert not result["historical_missing"]
         if legacy is not None:
+            baseline=dict(scope,expected=[])
+            baseline_pin=digest(baseline)
+            def advance():
+                return review_daily_backups(config,cp,baseline,baseline_pin,now,advance=True)
+            proposal=advance()
+            assert proposal["candidate"]==scope and proposal["candidate_pin"]==pin
+            assert proposal["previous_pin"]==baseline_pin and digest(baseline)==baseline_pin
+            assert not proposal["custody_established"] and not proposal["advance_authorized"]
+            assert proposal["nas_live_verified"] and proposal["historical_nas_verified"]==1
+            for flag in ("capture_authorized","publication_authorized","deletion_authorized",
+                         "replay_authorized","delivery_authorized","deployment_authorized","restore_authorized"):
+                assert proposal[flag] is False
+            reject(lambda:review_daily_backups(config,cp,scope,pin,now,advance=True),
+                   RuntimeError,"exactly one append")
+            with exclusive_lock(lock):
+                reject(advance,BlockingIOError)
             # A different but self-consistent review pin cannot override the
             # exact independently pinned earlier-generation inventory.
             bad=dict(scope,historical=[])
@@ -118,6 +134,7 @@ def exercise_combined_review(root,local,receipt,*,legacy=None,legacy_remote=None
                 assert missing["historical_missing"]==(historical[0]["run_id"],)
                 assert missing["review_required"]
                 assert {e["code"] for e in missing["events"]}=={"HISTORICAL_NAS_COPY_MISSING"}
+                reject(advance,RuntimeError,"complete historical and daily evidence")
                 assert verify(preserved_old,historical[0]["target"])==historical[0]
             finally:
                 preserved_old.rename(legacy_remote)
@@ -146,6 +163,9 @@ def exercise_combined_review(root,local,receipt,*,legacy=None,legacy_remote=None
         assert result["missing_local"]==(receipt["run_id"],)
         assert result["review_required"]
         assert "EXPECTED_LOCAL_COPY_MISSING" in {e["code"] for e in result["events"]}
+        if legacy is not None:
+            reject(advance,RuntimeError,"complete historical and daily evidence")
+            print("PASS: Locked inventory advancement candidate with actual local and historical SMB verification; duplicate/no-append, lock and missing-copy denial",flush=True)
         assert verify(preserved,receipt["target"])==receipt
         assert verify(local,receipt["target"])==receipt
         assert not any(r["source"]==nas_mount.SHARE for r in nas_mount.records())
