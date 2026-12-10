@@ -154,6 +154,74 @@ class BindingTests(unittest.TestCase):
         self.assertTrue(all(o["State"]["Running"] for o in self.objects.values()))
         self.assertFalse((self.root/"boots"/("boot-"+self.boot)/"runtime-epoch.json").exists())
 
+    def adoption_fixture(self):
+        # Real private journals, synthetic service/runtime/NAS observations.
+        from installation_history import BootInstallation
+        from unittest.mock import patch
+        from boot_identity import data_epoch
+        from hold_resume import APPS
+        i=object.__new__(BootInstallation)
+        i.pin="c"*64
+        i.scope={"completion":"d"*64}
+        i.lock=self.lock
+        class Scope(RuntimeScope):
+            def __init__(self):
+                self.scope={"schema":6}
+                self.installation=i
+                self.storage_guard=type("Storage",(),{"scope":{"daemon_roles":["dockerd"]}})()
+            def check_record(self,record): pass
+            def check_installation_pin(self): pass
+            def check_history(self,record): pass
+            def check_topology(self,*args): pass
+            def daemon_epoch(self): return {"dockerd":[10,20,30,40]}
+            def check_boot_storage(self): pass
+            def check_frontend_health(self,ids): pass
+            def check_public_config(self): pass
+            def check_public_https(self): pass
+        self.binding=Binding(self.root,self.lock,self.pin,self.binding.inspect,runtime_scope=Scope())
+        for n in ORDER: self.start(n)
+        record=self.binding.record()
+        epoch=data_epoch(IDS,record["profiles"],self.objects,{n:True for n in IDS},self.boot)
+        auth=dict(schema=1,enrollment=self.pin,installation=i.pin,boot=self.boot,
+                  epoch=epoch,daemons={"dockerd":[10,20,30,40]},attempt="e"*64,
+                  apps={n:dict(id=IDS[n],pid=self.objects[n]["State"]["Pid"],
+                               started_at=self.objects[n]["State"]["StartedAt"]) for n in APPS})
+        calls=[]
+        gate=RuntimeAdmission(self.binding,lambda ids: True)
+        def handoff():
+            self.assertTrue(gate.allowed())
+            calls.append("handoff")
+        args=dict(verify_migration_supervisor=lambda:None,handoff_supervisor=handoff,
+                  verify_runtime_supervisor=lambda:None,hold_on_failure=lambda:calls.append("hold"))
+        for method in ("local","remote"):
+            p=patch.object(BootInstallation,method,return_value={})
+            p.start(); self.addCleanup(p.stop)
+        return auth,args,calls,gate
+
+    def test_adoption_current_boot_no_fake_cold_start_and_daily(self):
+        from boot_history import ADOPT,read_markers
+        auth,args,calls,gate=self.adoption_fixture()
+        self.assertFalse(gate.allowed())
+        self.assertEqual(self.binding.adopt_current(auth,digest(auth),**args),"ADOPTED_CURRENT_BOOT")
+        self.assertTrue(gate.allowed())
+        self.assertEqual(read_markers(self.root/"boots"/("boot-"+self.boot),"boot"),ADOPT)
+        self.assertEqual(calls,["handoff"])
+        with self.assertRaisesRegex(RuntimeError,"Existing runtime history"):
+            self.binding.adopt_current(auth,digest(auth),**args)
+        self.assertEqual(self.daily_run()["status"],"COMPLETE")
+        self.assertTrue(gate.allowed())
+
+    def test_adoption_failed_handoff_denies_supervisor(self):
+        auth,args,calls,gate=self.adoption_fixture()
+        def fail(): raise RuntimeError("handoff failed")
+        args["handoff_supervisor"]=fail
+        with self.assertRaisesRegex(RuntimeError,"handoff failed"):
+            self.binding.adopt_current(auth,digest(auth),**args)
+        self.assertEqual(calls,["hold"])
+        self.assertFalse(gate.allowed())
+        with self.assertRaisesRegex(RuntimeError,"Existing runtime history"):
+            self.binding.adopt_current(auth,digest(auth),**args)
+
     def test_boot_and_two_daily_slots(self):
         self.assertEqual(self.boot_run(),"PUBLIC_VERIFIED")
         self.assertEqual(self.daily_run()["status"],"COMPLETE")

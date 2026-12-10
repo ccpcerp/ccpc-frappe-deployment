@@ -9,7 +9,7 @@ import os
 import re
 from pathlib import Path
 from boot_evidence import BOOT_ID, kernel_boot_id, private, intent, daily_inventory
-from boot_history import read_markers, classify, BOOT
+from boot_history import read_markers, classify, BOOT, ADOPT
 from boot_identity import digest, profiles, verify_permanent, data_epoch, verify_epoch
 from capture_local import encode, syncdir
 from recurring_capture import write_private
@@ -359,6 +359,7 @@ class Binding:
         names=sorted(os.listdir(root))
         need(len(names)<=10000,"Boot history bound exceeded")
         epochs={}
+        adopted=0
         for name in names:
             need(name.startswith("boot-") and re.fullmatch(BOOT_ID,name[5:]),"Unknown boot entry")
             boot=name[5:]
@@ -367,27 +368,141 @@ class Binding:
             expected=self.boot_intent(record,boot)
             need(intent(p/"intent.json")==expected,"Boot intent mismatch")
             phases=read_markers(p,"boot")
-            need(phases==BOOT or (boot==pending_boot and phases==BOOT[:-1]),
+            adopted_path=os.path.lexists(p/"adoption.json")
+            terminal=ADOPT if adopted_path else BOOT
+            need(phases==terminal or (boot==pending_boot and phases==terminal[:-1]),
                  "Unresolved boot attempt; no replay")
+            if adopted_path:
+                adopted+=1
+                need(adopted==1 and self.installation is not None,
+                     "Unexpected migration adoption receipt")
             epoch=intent(p/"runtime-epoch.json")
             self.epoch_shape(epoch,record,boot)
             if self.runtime_scope is not None and self.runtime_scope.scope["schema"]>=2:
                 worker=intent(p/"admission-worker.json")
                 check_worker(worker,digest(epoch))
                 need(worker["boot_id"]==boot,"Boot worker identity mismatch")
-                need(phases==BOOT or worker_alive(worker),"Pending boot worker exited")
+                need(phases==terminal or worker_alive(worker),"Pending boot worker exited")
                 need(intent(p/"admission-worker.json")==worker,"Boot worker receipt changed")
             if self.runtime_scope is not None and self.runtime_scope.scope["schema"]>=3:
                 receipt=intent(p/"daemon-epoch.json")
                 need(type(receipt) is dict and set(receipt)==set(self.runtime_scope.storage_guard.scope["daemon_roles"])
                      and all(type(v) is list and len(v)==4 and all(type(x) is int and x>0 for x in v)
                              for v in receipt.values()),"Invalid historical daemon epoch")
+            if adopted_path:
+                adoption=intent(p/"adoption.json")
+                need(type(adoption) is dict and set(adoption)=={"authorization","pin"},
+                     "Invalid adoption receipt")
+                self.validate_adoption(adoption["authorization"],adoption["pin"],record,boot)
+                need(adoption["authorization"]["epoch"]==epoch
+                     and adoption["authorization"]["daemons"]==receipt
+                     and intent(p/"adoption.json")==adoption,"Adoption epoch mismatch")
             need(private(p)==ident and read_markers(p,"boot")==phases
                  and intent(p/"intent.json")==expected and intent(p/"runtime-epoch.json")==epoch,
                  "Boot history changed")
             epochs[boot]=epoch
         need(private(root)==identity and sorted(os.listdir(root))==names,"Boot inventory changed")
         return epochs
+
+    def validate_adoption(self,auth,pin,record,boot):
+        from hold_resume import APPS
+        need(self.installation is not None and self.runtime_scope.scope["schema"]==6
+             and type(auth) is dict and set(auth)=={"schema","enrollment","installation",
+                  "boot","epoch","daemons","apps","attempt"}
+             and type(auth["schema"]) is int and auth["schema"]==1
+             and hex_digest(pin) and digest(auth)==pin and hex_digest(auth["attempt"])
+             and auth["enrollment"]==self.pinned and auth["installation"]==self.installation.pin
+             and auth["boot"]==boot,"Adoption authorization mismatch")
+        self.epoch_shape(auth["epoch"],record,boot)
+        need(type(auth["daemons"]) is dict and set(auth["daemons"])==
+             set(self.runtime_scope.storage_guard.scope["daemon_roles"])
+             and all(type(v) is list and len(v)==4 and all(type(x) is int and x>0 for x in v)
+                     for v in auth["daemons"].values()),"Invalid adoption daemon epoch")
+        need(type(auth["apps"]) is dict and set(auth["apps"])==set(APPS)
+             and all(type(v) is dict and set(v)=={"id","pid","started_at"}
+                     and v["id"]==record["ids"][n] and type(v["pid"]) is int and v["pid"]>1
+                     and isinstance(v["started_at"],str)
+                     and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z",v["started_at"])
+                     and not v["started_at"].startswith("0001-")
+                     for n,v in auth["apps"].items()),"Invalid adoption app epoch")
+
+    def adopt_current(self,authorization,pin,*,verify_migration_supervisor,
+                      handoff_supervisor,verify_runtime_supervisor,hold_on_failure):
+        """One-time current-boot adoption AFTER completed initial migration.
+
+        Existing independently enforced migration supervision MUST remain
+        active until the runtime supervisor has accepted the pending receipt.
+        No app start, proxy open, restart or simulated cold-start markers.
+        Callbacks establish real supervision/route and barrier evidence;
+        no live supervisor handoff adapter or production permission here.
+        """
+        from hold_resume import APPS,Journal,transition_guard
+        from installation_history import assert_inherited_lock
+        need(all(callable(f) for f in (verify_migration_supervisor,handoff_supervisor,
+             verify_runtime_supervisor,hold_on_failure)),"Missing adoption supervision")
+        with exclusive_lock(self.lock) as fd:
+            record=self.record()
+            boot=kernel_boot_id()
+            self.validate_adoption(authorization,pin,record,boot)
+            need(not list((self.root/"boots").iterdir())
+                 and not list((self.root/"daily").iterdir()),
+                 "Existing runtime history; adoption denied")
+            self.runtime_scope.check_history(record)
+            def guard(supervisor):
+                assert_inherited_lock(self.lock,fd)
+                self.validate_adoption(authorization,pin,record,boot)
+                need(kernel_boot_id()==boot and self.record()==record,
+                     "Adoption target changed")
+                self.installation.local()
+                objects,running=self.snapshot(record)
+                need(all(running.values()),"Adoption requires existing running services")
+                verify_epoch(authorization["epoch"],record["ids"],record["profiles"],
+                             objects,running,boot)
+                apps={n:dict(id=record["ids"][n],pid=objects[n]["State"]["Pid"],
+                             started_at=objects[n]["State"]["StartedAt"]) for n in APPS}
+                need(apps==authorization["apps"]
+                     and self.runtime_scope.daemon_epoch()==authorization["daemons"],
+                     "Adoption process identity changed")
+                self.runtime_scope.check_boot_storage()
+                self.runtime_scope.check_frontend_health(record["ids"])
+                self.check_public_config()
+                self.check_public_https()
+                need(supervisor() is None,"Adoption supervision denied")
+            self.installation.remote(fd)
+            guard(verify_migration_supervisor)
+            directory=self.root/"boots"/("boot-"+boot)
+            j=Journal(directory)
+            try:
+                j.mark("ADOPTION_ATTEMPTED")
+                guard(verify_migration_supervisor)
+                self.installation.remote(fd)
+                guard(verify_migration_supervisor)
+                with journal_guard(directory.parent,write=True):
+                    for name,value in (("intent.json",self.boot_intent(record,boot)),
+                        ("adoption.json",dict(authorization=authorization,pin=pin)),
+                        ("runtime-epoch.json",authorization["epoch"]),
+                        ("daemon-epoch.json",authorization["daemons"]),
+                        ("admission-worker.json",worker_receipt(digest(authorization["epoch"])))):
+                        write_private(directory/name,encode(value))
+                    syncdir(directory)
+                j.mark("ADOPTION_RUNTIME_VERIFIED")
+                guard(verify_migration_supervisor)
+                with transition_guard(self.root):
+                    j.mark("ADMISSION_ATTEMPTED")
+                need(handoff_supervisor() is None,"Adoption supervisor handoff denied")
+                guard(verify_runtime_supervisor)
+                j.mark("PUBLIC_VERIFIED")
+                guard(verify_runtime_supervisor)
+                need(self.history(record).get(boot)==authorization["epoch"],
+                     "Adoption history not verified")
+            except BaseException:
+                try:
+                    need(hold_on_failure() is None,"Adoption failure hold unverified")
+                    j.mark("FAILURE_INGRESS_HELD")
+                except BaseException:
+                    j.mark("FAILURE_INGRESS_UNVERIFIED")
+                raise
+            return "ADOPTED_CURRENT_BOOT"
 
     def snapshot(self,record):
         objects=self.inspect(record["ids"])
@@ -519,7 +634,9 @@ class Binding:
         need(self.active==(kernel_boot_id(),epoch),"No bound daily authorization")
         boot=self.active[0]
         directory=self.root/"boots"/("boot-"+boot)
-        need(read_markers(directory,"boot")==BOOT
+        phases=read_markers(directory,"boot")
+        need((phases==BOOT or (self.installation is not None and phases==ADOPT))
+             and self.history(self.record()).get(boot) is not None
              and self.check_boot_epoch(directory,ids,boot)==epoch,"Daily epoch invalidated")
 
 

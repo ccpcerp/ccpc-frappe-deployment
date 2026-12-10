@@ -18,6 +18,8 @@ def pair(prefix, names):
 
 BOOT = ("PREFLIGHT_PASS",)+pair("START",ORDER)+(
     "CANDIDATE_READY","ADMISSION_ATTEMPTED","PUBLIC_VERIFIED")
+ADOPT = ("ADOPTION_ATTEMPTED","ADOPTION_RUNTIME_VERIFIED",
+         "ADMISSION_ATTEMPTED","PUBLIC_VERIFIED")
 DAILY_HEAD = ("PREFLIGHT_PASS","HOLD_ATTEMPTED","INGRESS_HELD")+pair(
     "STOP",reversed(APPS))+pair("ACQUIRE",("db","files"))+("CAPTURE_ATTEMPTED",)
 DAILY_TAIL = pair("RELEASE",("files","db"))+("BOTH_BARRIERS_RELEASED",)+pair(
@@ -29,7 +31,7 @@ LEGACY = ("PREFLIGHT_PASS","HOLD_ATTEMPTED","INGRESS_HELD")+pair(
     "CANDIDATE_READY","REOPEN_ATTEMPTED","PUBLIC_RESUMED","NAS_ATTEMPTED","NAS_VERIFIED")
 TERMINAL = {
     "legacy": {LEGACY:"CLEAR_HISTORY"},
-    "boot": {BOOT:"CLEAR_HISTORY"},
+    "boot": {BOOT:"CLEAR_HISTORY",ADOPT:"CLEAR_HISTORY"},
     "daily": {
         DAILY_OK+("PUBLICATION_ELIGIBLE","NAS_ATTEMPTED","NAS_VERIFIED"):"CLEAR_HISTORY",
         DAILY_OK+("PUBLICATION_ELIGIBLE","NAS_ATTEMPTED","NAS_FAILED_LOCAL_PRESERVED"):"CLEAR_HISTORY_ALERT",
@@ -60,7 +62,7 @@ def read_markers(path, kind):
         for name in names:
             if (kind=="daily" and name in ("intent.json","candidate-quarantine",
                     "local-verified.json","publication-eligible.json","admission-worker.json")
-                    or kind=="boot" and name in ("intent.json","runtime-epoch.json","admission-worker.json","daemon-epoch.json")):
+                    or kind=="boot" and name in ("intent.json","runtime-epoch.json","admission-worker.json","daemon-epoch.json","adoption.json")):
                 side=os.stat(name,dir_fd=fd,follow_symlinks=False)
                 need(side.st_uid==os.geteuid() and not side.st_mode&0o077
                      and (stat.S_ISDIR(side.st_mode) if name=="candidate-quarantine"
