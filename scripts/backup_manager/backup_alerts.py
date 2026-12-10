@@ -32,6 +32,7 @@ EVENTS={
     "UNRESOLVED_ATTEMPT":("critical","Interrupted attempt requires inspection; no automatic replay."),
     "INVENTORY_UNVERIFIED":("critical","Backup inventory or storage provenance could not be verified."),
     "RETENTION_HOLD":("warning","Retention preview held; preserve all backups."),
+    "HISTORICAL_NAS_COPY_MISSING":("critical","An independently enrolled historical NAS backup is absent; reconciliation required."),
     "EXPECTED_LOCAL_COPY_MISSING":("warning","An expected local backup copy is absent."),
     "EXPECTED_NAS_COPY_MISSING":("warning","An expected NAS backup copy is absent."),
     "EXPECTED_BACKUP_BOTH_MISSING":("critical","Both expected backup copies are absent; reconciliation required."),

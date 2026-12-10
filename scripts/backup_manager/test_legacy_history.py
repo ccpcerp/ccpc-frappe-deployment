@@ -55,6 +55,9 @@ class LegacyTests(unittest.TestCase):
         self.assertTrue(result["local_bytes_verified"])
         self.assertFalse(result["nas_live_verified"])
         self.assertFalse(result["replay_authorized"])
+        self.assertNotIn("receipts",result)
+        expanded=verify_inventory(self.scope,self.pin,include_receipts=True)
+        self.assertEqual(expanded["receipts"],(verify(self.backup,self.scope["target"]),))
     def test_unknown_run_or_set(self):
         for root in (self.run.parent,self.backup.parent):
             p=root/"unknown"

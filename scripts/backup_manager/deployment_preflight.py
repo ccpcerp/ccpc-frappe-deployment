@@ -166,8 +166,9 @@ def preflight(config,pinned):
 def review_daily_backups(config,config_pin,scope,pin,now):
     """Read-only, independently pinned recurring backup evidence review.
 
-    Only current-target expected receipts; unknown/legacy/test remote entries
-    require separate reconciliation, never implicit exclusions. Caller must
+    Schema 2 additionally binds earlier-generation receipts to the existing
+    independently pinned legacy inventory. Unknown/test/partial entries
+    remain denied, never implicitly excluded. Caller must
     provide independent snapshot authorization and a reviewed private NAS
     namespace. No service mutation, capture, publication, delivery or pruning.
     This is a point-in-time review, not a scheduled worker or admission gate.
@@ -178,8 +179,10 @@ def review_daily_backups(config,config_pin,scope,pin,now):
     from nas_mount import NasMount
     from publish_nas import review_nas_inventory
     now=aware(now)
-    need(type(scope) is dict and set(scope)=={"schema","configuration","expected"}
-         and type(scope["schema"]) is int and scope["schema"]==1
+    need(type(scope) is dict and type(scope.get("schema")) is int
+         and scope["schema"] in (1,2)
+         and set(scope)==({"schema","configuration","expected"} if scope["schema"]==1
+                          else {"schema","configuration","expected","historical"})
          and scope["configuration"]==config_pin and hex_digest(pin)
          and digest(scope)==pin and type(scope["expected"]) is list
          and len(scope["expected"])<=10000,"Daily review scope mismatch")
@@ -200,8 +203,21 @@ def review_daily_backups(config,config_pin,scope,pin,now):
         first=local()
         need(list(first["expected"])==expected,
              "Expected daily receipt inventory differs from independent pin")
+        historical=()
+        def legacy():
+            from legacy_history import verify_inventory
+            return verify_inventory(config["legacy"],config["runtime"]["legacy"],include_receipts=True)
+        if scope["schema"]==2:
+            observed_legacy=legacy()
+            need(type(scope["historical"]) is list
+                 and list(observed_legacy["receipts"])==scope["historical"],
+                 "Historical NAS receipt inventory differs from independent pin")
+            historical=tuple(scope["historical"])
         adapter=NasMount()
-        remote=review_nas_inventory(b.pinned,expected,root,adapter.mount,adapter.assert_mount)
+        remote=review_nas_inventory(b.pinned,expected,root,adapter.mount,adapter.assert_mount,
+                                    historical=historical)
+        if scope["schema"]==2:
+            need(legacy()==observed_legacy,"Historical backup evidence changed")
         need(remote["nas_live_verified"] is True and remote["publication_authorized"] is False
              and remote["replay_authorized"] is False and remote["deletion_authorized"] is False,
              "Incomplete NAS review evidence")
@@ -221,11 +237,16 @@ def review_daily_backups(config,config_pin,scope,pin,now):
                   else "EXPECTED_NAS_COPY_MISSING")
             item=event(b.pinned,due,code)
             events[item["event_id"]]=item
+        if remote.get("historical_missing",()):
+            item=event(b.pinned,slot(now),"HISTORICAL_NAS_COPY_MISSING")
+            events[item["event_id"]]=item
         result["events"]=tuple(sorted(events.values(),key=lambda e:(e["slot"],e["code"])))
         result["review_required"]=bool(events)
         return dict(result,status="DAILY_BACKUP_EVIDENCE_ONLY",
                     configuration=config_pin,scope=pin,
                     local_verified=len(first["local"]),nas_verified=len(remote["nas"]),
                     missing_local=tuple(sorted(missing_local)),missing_nas=tuple(sorted(missing_nas)),
+                    historical_nas_verified=len(remote.get("historical_nas",())),
+                    historical_missing=remote.get("historical_missing",()),
                     nas_live_verified=True,publication_authorized=False,
                     deployment_authorized=False,restore_authorized=False)

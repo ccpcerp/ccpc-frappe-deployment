@@ -347,6 +347,37 @@ admin users = root
                     assert verify(share/"daily"/local.name,target)==receipt
                     print("PASS: Actual fresh encrypted RO NAS inventory, missing/unknown/duplicate receipt handling",flush=True)
                     exercise_combined_review(root,local,receipt)
+                    # An independently pinned earlier-generation backup is
+                    # verified separately and never counted as today's pair.
+                    from test_legacy_history import LegacyTests
+                    from legacy_history import verify_inventory
+                    import shutil
+                    old=LegacyTests("test_complete_history")
+                    old.setUp()
+                    try:
+                        historical=verify_inventory(old.scope,old.pin,include_receipts=True)["receipts"]
+                        old_receipt=historical[0]
+                        old_remote=share/"daily"/old_receipt["run_id"]
+                        assert not old_remote.exists()
+                        shutil.copytree(old.backup,old_remote)
+                        mixed=review_nas_inventory(target,[receipt],local.parent,mount,adapter.assert_mount,
+                                                   historical=historical)
+                        assert mixed["nas"]==(receipt,) and mixed["historical_nas"]==historical
+                        assert not mixed["missing"] and not mixed["historical_missing"]
+                        reject(lambda:review_nas_inventory(target,[receipt],local.parent,mount,adapter.assert_mount),
+                               RuntimeError,"Unexpected NAS inventory")
+                        reject(lambda:review_nas_inventory(target,[receipt],local.parent,mount,adapter.assert_mount,
+                                    historical=(receipt,)),RuntimeError,"duplicate expected NAS receipt")
+                        preserved=root/"preserved-historical"
+                        old_remote.rename(preserved)
+                        missing_old=review_nas_inventory(target,[receipt],local.parent,mount,adapter.assert_mount,
+                                                         historical=historical)
+                        assert missing_old["nas"]==(receipt,) and not missing_old["historical_nas"]
+                        assert missing_old["historical_missing"]==(old_receipt["run_id"],)
+                        assert verify(preserved,old.scope["target"])==old_receipt
+                    finally:
+                        old.doCleanups()
+                    print("PASS: Actual encrypted mixed-generation NAS inventory; historical separation, duplicate/unknown denial and missing historical evidence",flush=True)
                     reject(lambda:publish(local,receipt,mount,adapter.assert_mount),RuntimeError,"already present")
                     assert verify(share/"daily"/local.name,target)==receipt
                     # Corrupt only the isolated remote fixture and restore exact bytes

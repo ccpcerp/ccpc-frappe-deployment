@@ -61,11 +61,12 @@ def validate_scope(scope,pinned):
     need(len(set(sets))==len(sets),"Duplicate legacy set")
     return roots
 
-def verify_inventory(scope,pinned):
+def verify_inventory(scope,pinned,*,include_receipts=False):
     """Rehash every local artifact. Receipts record historical NAS success,
     not present NAS reachability or restore proof. No live barrier clearance.
     Caller must hold the exact maintenance lock and preserve root custody.
     """
+    need(type(include_receipts) is bool,"Invalid legacy receipt output mode")
     roots=validate_scope(scope,pinned)
     runs,sets=roots
     expected=scope["runs"]
@@ -77,6 +78,7 @@ def verify_inventory(scope,pinned):
         return identities
     first=inventory()
     result=[]
+    receipts=[]
     for run,r in sorted(expected.items()):
         directory=runs/run
         backup=sets/r["set"]
@@ -131,6 +133,10 @@ def verify_inventory(scope,pinned):
              and hashlib.sha256(read_private(used)).hexdigest()==r["consumed"],
              "Legacy evidence changed")
         result.append((run,r["set"],r["manifest"]))
+        receipts.append(receipt)
     need(inventory()==first,"Legacy root identity changed")
-    return {"scope":pinned,"completed":tuple(result),"local_bytes_verified":True,
+    result={"scope":pinned,"completed":tuple(result),"local_bytes_verified":True,
             "nas_live_verified":False,"replay_authorized":False}
+    if include_receipts:
+        result["receipts"]=tuple(receipts)
+    return result
