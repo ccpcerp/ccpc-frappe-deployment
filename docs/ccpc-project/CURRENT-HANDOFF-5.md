@@ -16,6 +16,10 @@
 
 
 
+## 2026-12-10 — NAS UI discovery stopped; preserve ext4 and evaluate independent witness
+
+Owner reports the supplied storage screenshot is the only display offered. Do not repeat pool/UI checks. Unallocated pool capacity and M.2 inventory remain unverified, not assumed available. Runbook updated 01e16d1a55f1122ce1e60cb25a06e00c3e712430. Retain existing ext4/SHR backup storage; evaluate independently administered checkpoint witness using existing separate infrastructure as design alternative, with authenticated fresh head, durable serialized append, stale/rollback detection and explicit trust boundaries. No provider chosen or approved; ACL-only storage not immutable. Do not delay unrelated authorized ERPNext application work on NAS discovery. Concrete admission/locked checkpoint integration remains blocked; existing 414 regression evidence unchanged. No new code/CI, NAS/production/DEVELOPMENT changes, hardware purchases or service installation.
+
 ## 2026-12-10 — NAS SHR topology confirmed; spare pool and M.2 inventory pending
 
 Owner screenshot confirms Pool 1 SHR one-drive fault tolerance, total usable 1.9 TB, two 1.9 TB SSDs both Healthy and allocated to Pool 1, both main bays occupied. Exact unallocated pool capacity and overall pool health not shown; rounded volume figures suggest most capacity allocated but not proof. DS723+ supports compatible M.2 SSD storage pools and DX517 expansion per official documentation. Runbook updated f0fd48af95d747286ec7461c735aab5cd5a49de3. Next read-only allocation graphic/free pool capacity and Storage Manager HDD/SSD M.2 inventory/cache status. Prefer existing eligible capacity; preserve ext4 and both SHR drives; no conversion, purchases, package install or NAS/production/DEVELOPMENT changes. Separate Btrfs pool on same NAS does not solve privileged rollback or authenticated fresh latest-head custody alone. No new code or CI; earlier 414 tests and concrete integration blocker unchanged.
