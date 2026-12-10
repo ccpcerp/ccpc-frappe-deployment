@@ -289,6 +289,75 @@ class NasAnchors:
         matched(self.journal,self.pin,current)
         return result
 
+    def _public_directory(self,root):
+        return root/("install-"+self.pin+".public")
+
+    def _read_public(self,root,stage,expected):
+        current=scan(self.journal,self.pin)
+        need(self._scan(self._directory(root))==current,
+             "Remote phase anchor differs from public custody")
+        need(local_public_receipts(self.journal,self.pin,stage)==expected,
+             "Local public custody changed")
+        directory=self._public_directory(root)
+        fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            s=os.fstat(fd)
+            need(private(s)==private(directory.lstat())
+                 and s.st_dev==root.stat().st_dev and directory.resolve()==directory,
+                 "Unsafe remote public custody directory")
+            entries=list(expected["receipts"])
+            need(sorted(os.listdir(fd))==sorted(entries),"Incomplete remote public custody")
+            need(all(read_at(fd,n)==encode(expected["receipts"][n]) for n in entries)
+                 and sorted(os.listdir(fd))==sorted(entries)
+                 and private(directory.lstat())==ident(s),
+                 "Remote public receipt mismatch")
+        finally:
+            os.close(fd)
+        need(local_public_receipts(self.journal,self.pin,stage)==expected,
+             "Local public custody changed")
+        return expected
+
+    def read_public(self,stage):
+        expected=local_public_receipts(self.journal,self.pin,stage)
+        with self.transport.mount("ro") as root:
+            identity=self._root(root,"ro")
+            result=self._read_public(root,stage,expected)
+            need(self._root(root,"ro")==identity,"Remote public mount changed")
+        return result
+
+    def acknowledge_public(self,stage):
+        expected=local_public_receipts(self.journal,self.pin,stage)
+        with self.transport.mount("rw") as root:
+            identity=self._root(root,"rw")
+            need(self._scan(self._directory(root))==scan(self.journal,self.pin),
+                 "Remote phase anchor differs from public custody")
+            directory=self._public_directory(root)
+            if stage=="attempt":
+                need(not os.path.lexists(directory),"Remote public attempt already present; HOLD")
+                directory.mkdir(mode=0o700)
+                syncdir(root)
+                entry="001-attempted.json"
+            else:
+                entry="002-verified.json"
+                fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+                try:
+                    s=os.fstat(fd)
+                    need(private(s)==private(directory.lstat()) and s.st_dev==root.stat().st_dev
+                         and directory.resolve()==directory
+                         and sorted(os.listdir(fd))==["001-attempted.json"]
+                         and read_at(fd,"001-attempted.json")==encode(expected["receipts"]["001-attempted.json"]),
+                         "Remote public predecessor mismatch; HOLD")
+                finally:
+                    os.close(fd)
+            need(self._root(root,"rw")==identity and
+                 local_public_receipts(self.journal,self.pin,stage)==expected,
+                 "Public custody changed before publication")
+            public_marker(directory,entry,expected["receipts"][entry])
+            need(self._read_public(root,stage,expected)==expected
+                 and self._root(root,"rw")==identity,"Remote public custody write mismatch")
+        need(self.read_public(stage)==expected,"Independent public receipt readback mismatch")
+        return expected
+
     def _previous_head(self,count):
         previous="0"*64
         for seq in range(1,count+1):
@@ -342,7 +411,7 @@ class NasAnchorWorker:
         import time
         from nas_mount import records
         need(not self.failed,"Prior uncertain NAS worker; HOLD")
-        need(op in ("read","ack") and os.geteuid()==0
+        need(op in ("read","ack","public-attempt","public-complete","public-read") and os.geteuid()==0
              and len(os.listdir("/proc/self/task"))==1,
              "NAS worker requires root single-threaded controller")
         need(scope_paths(self.scope,self.pin)==(self.journal,self.lock),
@@ -350,6 +419,9 @@ class NasAnchorWorker:
         assert_inherited_lock(self.lock,self.fd)
         if op=="ack":
             value=matched(self.journal,self.pin,value)
+        if op.startswith("public-"):
+            stage="attempt" if op=="public-attempt" else "complete"
+            value=local_public_receipts(self.journal,self.pin,stage)
         parent=os.getpid()
         ns=os.readlink("/proc/self/ns/mnt")
         r,w=os.pipe2(os.O_CLOEXEC)
@@ -377,7 +449,14 @@ class NasAnchorWorker:
                          "NAS worker namespace not private")
                     assert_inherited_lock(self.lock,self.fd)
                     custody=NasAnchors(self.scope,self.pin)
-                    result=custody.read_latest() if op=="read" else custody.acknowledge(value)
+                    if op=="read":
+                        result=custody.read_latest()
+                    elif op=="ack":
+                        result=custody.acknowledge(value)
+                    elif op=="public-read":
+                        result=custody.read_public(stage)
+                    else:
+                        result=custody.acknowledge_public(stage)
                     assert_inherited_lock(self.lock,self.fd)
                     need(os.getppid()==parent,"NAS worker parent lost")
                     raw=encode(result)
@@ -417,6 +496,10 @@ class NasAnchorWorker:
             if op=="ack":
                 need(encode(result)==encode(value),"NAS worker acknowledgment mismatch")
                 matched(self.journal,self.pin,value)
+            elif op.startswith("public-"):
+                need(encode(result)==encode(value) and
+                     local_public_receipts(self.journal,self.pin,stage)==value,
+                     "NAS public custody acknowledgment mismatch")
             assert_inherited_lock(self.lock,self.fd)
             need(os.readlink("/proc/self/ns/mnt")==ns,"Controller mount namespace changed")
             return result
@@ -451,6 +534,15 @@ class NasAnchorWorker:
 
     def acknowledge(self,value):
         return self._invoke("ack",value)
+
+    def acknowledge_public_attempt(self):
+        return self._invoke("public-attempt")
+
+    def acknowledge_public_complete(self):
+        return self._invoke("public-complete")
+
+    def read_public_complete(self):
+        return self._invoke("public-read")
 
 
 def first_write(scope,pin,authorization,authorization_pin,*,read_anchor=None,
@@ -605,6 +697,37 @@ def public_complete(journal,pin,current):
         os.close(fd)
 
 
+def local_public_receipts(journal,pin,stage):
+    need(stage in ("attempt","complete"),"Invalid public custody stage")
+    current=scan(journal,pin)
+    need(current["seq"]==(5 if stage=="attempt" else 6),"Wrong public custody phase")
+    directory=public_path(journal)
+    fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        identity=private(os.fstat(fd))
+        entries=["001-attempted.json"]+([] if stage=="attempt" else ["002-verified.json"])
+        need(directory.resolve()==directory and private(directory.lstat())==identity
+             and sorted(os.listdir(fd))==entries,"Incomplete public attempt; HOLD")
+        raw=read_at(fd,entries[0])
+        attempt=json.loads(raw)
+        previous=anchor(pin,(current["device"],current["inode"]),5,_chain_head(pin,5))
+        need(type(attempt) is dict and set(attempt)=={"schema","history","latest","authorization"}
+             and type(attempt["schema"]) is int and attempt["schema"]==1
+             and attempt["history"]==pin and attempt["latest"]==previous
+             and hex64(attempt["authorization"]) and raw==encode(attempt),
+             "Public attempt receipt mismatch")
+        receipts={entries[0]:attempt}
+        if stage=="complete":
+            receipts[entries[1]]=public_complete(journal,pin,current)
+        need(sorted(os.listdir(fd))==entries and
+             all(read_at(fd,n)==encode(receipts[n]) for n in entries)
+             and private(directory.lstat())==identity and scan(journal,pin)==current,
+             "Local public receipt changed")
+        return dict(scope=pin,receipts=receipts)
+    finally:
+        os.close(fd)
+
+
 def _chain_head(pin,count):
     head="0"*64
     for i in range(1,count+1):
@@ -693,6 +816,9 @@ def restore_public(scope,pin,authorization,authorization_pin,*,read_anchor=None,
         public_marker(directory,"001-attempted.json",attempt)
         try:
             guard()
+            if nas_custody:
+                need(worker.acknowledge_public_attempt()==local_public_receipts(journal,pin,"attempt"),
+                     "Independent public attempt not acknowledged; HOLD")
             need(verify_held() is None,"Invalid held public evidence")
             guard()
             need(open_ingress() is None,"Invalid public opening result")
@@ -710,6 +836,15 @@ def restore_public(scope,pin,authorization,authorization_pin,*,read_anchor=None,
             public_marker(directory,"002-verified.json",
                           dict(schema=1,attempt=review_digest(attempt),latest=current))
             public_complete(journal,pin,current)
+            if nas_custody:
+                need(worker.acknowledge_public_complete()==local_public_receipts(journal,pin,"complete"),
+                     "Independent public completion not acknowledged; HOLD")
+                need(worker.read_public_complete()==local_public_receipts(journal,pin,"complete"),
+                     "Independent public completion readback mismatch; HOLD")
+                need(verify_public() is None,"Public route verification denied")
+                public_complete(journal,pin,current)
+                require_no_reversal(journal)
+                matched(journal,pin,current)
         except BaseException:
             # If completion write/verification itself failed, persist a
             # separate failure marker where possible. Any extra entry denies
@@ -722,7 +857,7 @@ def restore_public(scope,pin,authorization,authorization_pin,*,read_anchor=None,
         return dict(status="PUBLIC_VERIFIED",anchor=dict(current),deployment_authorized=False)
 
 
-def verify_public_history(scope,pin,expected):
+def verify_public_history(scope,pin,expected,*,nas_custody=False):
     """Read-only prerequisite for subsequent boot/admission, not a permit.
 
     Requires independently retained final PUBLIC anchor, not just phase 4.
@@ -731,12 +866,18 @@ def verify_public_history(scope,pin,expected):
     is installed here; mount, runtime, and independent custody checks remain.
     """
     journal,lock=scope_paths(scope,pin)
-    with exclusive_lock(lock):
+    need(type(nas_custody) is bool,"Invalid public custody mode")
+    with exclusive_lock(lock) as fd:
         require_no_reversal(journal)
         current=matched(journal,pin,expected)
         need(current["seq"]==len(INSTALL_PHASES),"Installation not PUBLIC; HOLD")
         public_complete(journal,pin,current)
+        if nas_custody:
+            worker=NasAnchorWorker(scope,pin,fd)
+            need(worker.read_public_complete()==local_public_receipts(journal,pin,"complete"),
+                 "Independent public completion readback mismatch; HOLD")
         require_no_reversal(journal)
+        public_complete(journal,pin,current)
         matched(journal,pin,current)
         return current
 

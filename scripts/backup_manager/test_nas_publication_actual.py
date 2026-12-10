@@ -173,6 +173,42 @@ admin users = root
                     print("PASS: Actual synchronous private namespace NAS worker; inherited lock, unchanged parent namespace, failure latch",flush=True)
                     remote_dir=share/"installation-anchors"/("install-"+pin)
                     assert (remote_dir/"005.json").read_bytes()==encode(latest)
+                    from installation_history import restore_public,verify_public_history,public_path
+                    remote_public=remote_dir.with_name(remote_dir.name+".public")
+                    opened=[]
+                    def held():
+                        assert not opened
+                    def open_route():
+                        assert (remote_public/"001-attempted.json").read_bytes()==(
+                            public_path(journal)/"001-attempted.json").read_bytes()
+                        assert not (remote_public/"002-verified.json").exists()
+                        opened.append(True)
+                    def public():
+                        assert opened==[True]
+                    def failure_hold():
+                        opened.clear()
+                    auth=dict(schema=1,history=pin,latest=latest,attempt="c"*64,route="d"*64)
+                    result=restore_public(scope,pin,auth,review_digest(auth),
+                        nas_custody=True,verify_held=held,open_ingress=open_route,
+                        verify_public=public,hold_on_failure=failure_hold)
+                    final=result["anchor"]
+                    assert final["seq"]==6
+                    assert verify_public_history(scope,pin,final,nas_custody=True)==final
+                    assert (remote_public/"002-verified.json").read_bytes()==(
+                        public_path(journal)/"002-verified.json").read_bytes()
+                    assert (remote_dir/"006.json").read_bytes()==encode(final)
+                    reject(lambda:restore_public(scope,pin,auth,review_digest(auth),
+                        nas_custody=True,verify_held=held,open_ingress=open_route,
+                        verify_public=public,hold_on_failure=failure_hold),
+                        RuntimeError,"Prior public attempt")
+                    # NAS completion corruption is rejected even when all local
+                    # and remote phase6 anchors remain unchanged.
+                    (remote_public/"002-verified.json").write_bytes(b"{}")
+                    reject(lambda:verify_public_history(scope,pin,final,nas_custody=True),
+                           RuntimeError,"NAS worker failed")
+                    assert (journal/"006.json").is_file()
+                    assert (public_path(journal)/"002-verified.json").is_file()
+                    print("PASS: Actual encrypted SMB public attempt before open, completion readback, corrupt remote completion denies admission",flush=True)
                     from test_sites_migration_actual import exercise as integrated_migration
                     integrated_migration(None,first_write="success",nas_root=share/"installation-anchors")
                     assert Path("/proc/self/ns/mnt").readlink()==parent_ns

@@ -276,6 +276,22 @@ class InstallationHistoryTests(unittest.TestCase):
         self.assertEqual(calls,[])
         self.assertEqual(remote["seq"],5)
 
+    def test_local_public_receipt_inventory_and_failure_marker(self):
+        from installation_history import local_public_receipts,public_path
+        invoke,calls,remote=self.public_fixture()
+        def opened():
+            proof=local_public_receipts(self.journal,self.pin,"attempt")
+            self.assertEqual(proof["scope"],self.pin)
+            self.assertEqual(list(proof["receipts"]),["001-attempted.json"])
+        invoke(open_ingress=opened)
+        proof=local_public_receipts(self.journal,self.pin,"complete")
+        self.assertEqual(proof["receipts"]["002-verified.json"]["latest"],remote)
+        with self.assertRaisesRegex(RuntimeError,"Wrong public custody phase"):
+            local_public_receipts(self.journal,self.pin,"attempt")
+        (public_path(self.journal)/"003-failure.json").touch()
+        with self.assertRaisesRegex(RuntimeError,"Incomplete public attempt"):
+            local_public_receipts(self.journal,self.pin,"complete")
+
     def test_truncated_history_and_stale_anchor(self):
         old=copy.deepcopy(self.anchor)
         self.append("COPY_VERIFIED")
