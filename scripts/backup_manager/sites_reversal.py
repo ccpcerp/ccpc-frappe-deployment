@@ -5,6 +5,7 @@ actual held apps/ingress, complete namespace inventory and block mapping.
 Independent latest installation anchor and separate reversal authorization
 are mandatory. No service commands, activation, formatting, cleanup or CLI.
 """
+import json
 import os
 import stat
 from pathlib import Path
@@ -43,6 +44,8 @@ def reverse(scope, pin, migration, migration_pin, plan, latest, *,
             plan["sites"], plan["retained"], migration["stage"],
             migration["block"], scope["attempt"], scope["placeholder"]))
     work = journal.parent
+    need((attempt, placeholder) == history.reversal_paths(journal),
+         "Reversal requires fixed custody paths")
     need(work == retained.parent == stage.parent == attempt.parent == placeholder.parent
          and len({journal, retained, stage, attempt, placeholder}) == 5
          and work != sites and work not in sites.parents and sites not in work.parents
@@ -60,8 +63,7 @@ def reverse(scope, pin, migration, migration_pin, plan, latest, *,
         lockid = history.ident(lock.lstat())
         need(dev(work) == dev(sites.parent) == protected and protected != device,
              "Wrong reversal storage")
-        need(not os.path.lexists(attempt) and not os.path.lexists(placeholder),
-             "Prior reversal attempt or occupied placeholder; HOLD")
+        history.require_no_reversal(journal)
         blockid = None
 
         def guard():
@@ -123,8 +125,9 @@ def reverse(scope, pin, migration, migration_pin, plan, latest, *,
         receipt = {"schema": 1, "scope": pin, "latest": latest,
                    "phase": "REVERSAL_ATTEMPTED"}
         mark("001-attempted.json", receipt)
-        ack = acknowledge(receipt)
-        need(type(ack) is dict and history.encode(ack) == history.encode(receipt)
+        raw_receipt = history.encode(receipt)
+        ack = acknowledge(json.loads(raw_receipt))
+        need(type(ack) is dict and history.encode(ack) == raw_receipt
              and review_digest(scope) == pin, "Reversal anchor not acknowledged")
         guard()
         need(mount_id() == mounted and compare(retained, sites)["verified"],

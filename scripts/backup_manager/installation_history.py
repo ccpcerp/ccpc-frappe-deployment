@@ -46,6 +46,27 @@ def private(s):
          and stat.S_IMODE(s.st_mode)==0o700,"Nonprivate installation journal")
     return ident(s)
 
+def reversal_paths(journal):
+    """Fixed, discoverable siblings; never trust caller-selected marker paths."""
+    return (journal.with_name(journal.name + ".reversal"),
+            journal.with_name(journal.name + ".placeholder"))
+
+
+def require_no_reversal(journal):
+    """Fail on ANY entry, including a partial directory or dangling symlink.
+
+    Caller holds the existing maintenance lock. Missing evidence is not
+    proof of continuous writer exclusion or independent anchor custody.
+    """
+    private(journal.parent.lstat())
+    for path in reversal_paths(journal):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        raise RuntimeError("Prior reversal attempt or occupied placeholder; HOLD")
+
+
 def encode(v):
     return (json.dumps(v,sort_keys=True,separators=(",",":"),allow_nan=False)+"\n").encode()
 
@@ -124,6 +145,7 @@ def initialize(scope,pin):
     journal,lock=scope_paths(scope,pin)
     with exclusive_lock(lock):
         private(journal.parent.lstat())
+        require_no_reversal(journal)
         journal.mkdir(mode=0o700)
         syncdir(journal.parent)
         return write_marker(journal,pin,1,"0"*64,private(journal.lstat()))
@@ -135,7 +157,9 @@ def advance(scope,pin,expected,phase):
     """
     journal,lock=scope_paths(scope,pin)
     with exclusive_lock(lock):
+        require_no_reversal(journal)
         current=matched(journal,pin,expected)
+        require_no_reversal(journal)
         seq=current["seq"]+1
         need(seq<=len(INSTALL_PHASES) and phase==INSTALL_PHASES[seq-1],
              "Invalid or duplicate installation transition")
@@ -145,6 +169,23 @@ def inspect(scope,pin,expected):
     journal,lock=scope_paths(scope,pin)
     with exclusive_lock(lock):
         return matched(journal,pin,expected)
+
+def verify_public_history(scope,pin,expected):
+    """Read-only prerequisite for subsequent boot/admission, not a permit.
+
+    Requires independently retained final PUBLIC anchor, not just phase 4.
+    The initial transition must record phase 5 BEFORE any possible new
+    application writes, not merely before public ingress. No live caller
+    is installed here; mount, runtime, and independent custody checks remain.
+    """
+    journal,lock=scope_paths(scope,pin)
+    with exclusive_lock(lock):
+        require_no_reversal(journal)
+        current=matched(journal,pin,expected)
+        need(current["seq"]==len(INSTALL_PHASES),"Installation not PUBLIC; HOLD")
+        require_no_reversal(journal)
+        return current
+
 
 def review(scope,pin,expected,plan,*,all_apps_held,new_writes_excluded):
     """Bind reversal classifier to on-disk history and independent anchor.

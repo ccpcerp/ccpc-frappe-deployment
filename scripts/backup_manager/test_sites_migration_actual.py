@@ -23,7 +23,7 @@ def denied(fn, message):
         raise AssertionError("Unsafe migration accepted")
 
 
-def exercise(failure):
+def exercise(failure, reversal_failure=False):
     with tempfile.TemporaryDirectory(prefix="ccpc-migration-ci-") as temp:
         root = Path(temp)
         sites = root / "sites"
@@ -117,9 +117,14 @@ def exercise(failure):
                 denied(invoke, "Prior migration attempt")
                 print("PASS: Actual ext4 guarded copy, durable phase anchors and retained-original path switch", flush=True)
                 latest = result["anchor"]
+                attempt, placeholder = history.reversal_paths(work / "journal")
                 rs = dict(schema=1, migration=pin, latest=latest,
-                          attempt=str(work / "reversal"),
-                          placeholder=str(work / "placeholder"))
+                          attempt=str(attempt), placeholder=str(placeholder))
+                bad = dict(rs, attempt=str(work / "arbitrary"))
+                denied(lambda: reverse(bad, review_digest(bad), scope, pin, plan, latest,
+                                       verify_held=held, verify_block=block_check,
+                                       acknowledge=lambda receipt: receipt),
+                       "fixed custody paths")
                 rp = review_digest(rs)
 
                 def reverse_ack(receipt):
@@ -146,17 +151,32 @@ def exercise(failure):
                 st = copied.stat()
                 copied.write_bytes(b"new writes")
                 denied(reverse_now, "Sites copy differs")
-                assert not (work / "reversal").exists()
+                assert not attempt.exists()
                 copied.write_bytes(original)
                 os.utime(copied, ns=(st.st_atime_ns, st.st_mtime_ns))
                 assert compare(work / "original", sites)["verified"]
+                if reversal_failure:
+                    def bad_ack(receipt):
+                        receipt["phase"] = "WRONG"
+                        return receipt
+                    denied(lambda: reverse_now(ack=bad_ack), "Reversal anchor not acknowledged")
+                    assert (attempt / "001-attempted.json").is_file()
+                    assert not placeholder.exists()
+                    assert compare(work / "original", sites)["verified"]
+                    denied(lambda: history.advance(hs, scope["history_pin"], latest,
+                                                  "ADMISSION_ATTEMPTED"), "Prior reversal")
+                    denied(reverse_now, "Prior reversal")
+                    print("PASS: Actual rejected reversal acknowledgment preserves mount and blocks admission/replay", flush=True)
+                    return
                 reversed_result = reverse_now()
                 assert reversed_result["status"] == "ORIGINAL_RESTORED_HELD"
                 assert reversed_result["dedicated_filesystem_retained"]
                 assert not reversed_result["admission_authorized"]
                 assert original_evidence(sites) == baseline
                 assert not (work / "original").exists()
-                assert (work / "placeholder").is_dir()
+                assert placeholder.is_dir()
+                denied(lambda: history.advance(hs, scope["history_pin"], latest,
+                                              "ADMISSION_ATTEMPTED"), "Prior reversal")
                 denied(reverse_now, "Prior reversal attempt")
                 # Read-only remount of disposable copied data verifies it
                 # was preserved independently of the restored original.
@@ -183,3 +203,4 @@ if __name__ == "__main__":
                    Path("/proc/self/mountinfo").read_text().splitlines())
     for failure in (None, "anchor", "after-rename"):
         exercise(failure)
+    exercise(None, reversal_failure=True)

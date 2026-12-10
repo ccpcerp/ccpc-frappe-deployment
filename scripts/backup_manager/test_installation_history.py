@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from installation_history import initialize,advance,inspect,review
+from installation_history import initialize,advance,inspect,review,reversal_paths,verify_public_history
 from sites_storage_review import original_evidence,review_digest,dev,INSTALL_PHASES
 from hold_resume import exclusive_lock
 
@@ -51,6 +51,35 @@ class InstallationHistoryTests(unittest.TestCase):
         self.append("PUBLIC")
         self.assertFalse(self.decision()["authorized"])
         with self.assertRaises(RuntimeError): self.append("PUBLIC")
+    def test_reversal_entries_block_admission_and_future_public_history(self):
+        for phase in INSTALL_PHASES[1:4]:
+            self.append(phase)
+        with self.assertRaisesRegex(RuntimeError,"not PUBLIC"):
+            verify_public_history(self.scope,self.pin,self.anchor)
+        attempt,placeholder=reversal_paths(self.journal)
+        for path in (attempt,placeholder):
+            path.symlink_to(self.root/"missing")
+            with self.assertRaisesRegex(RuntimeError,"Prior reversal"):
+                self.append("ADMISSION_ATTEMPTED")
+            self.assertEqual(self.check()["seq"],4)
+            path.unlink()
+        self.append("ADMISSION_ATTEMPTED")
+        self.append("PUBLIC")
+        self.assertEqual(verify_public_history(self.scope,self.pin,self.anchor),self.anchor)
+        attempt.mkdir(mode=0o700)
+        with self.assertRaisesRegex(RuntimeError,"Prior reversal"):
+            verify_public_history(self.scope,self.pin,self.anchor)
+        self.assertEqual(self.check()["seq"],6)
+
+    def test_reversal_marker_denies_initialization(self):
+        journal=self.root/"other"
+        scope=dict(self.scope,journal=str(journal))
+        attempt,_=reversal_paths(journal)
+        attempt.touch()
+        with self.assertRaisesRegex(RuntimeError,"Prior reversal"):
+            initialize(scope,review_digest(scope))
+        self.assertFalse(journal.exists())
+
     def test_truncated_history_and_stale_anchor(self):
         old=copy.deepcopy(self.anchor)
         self.append("COPY_VERIFIED")
