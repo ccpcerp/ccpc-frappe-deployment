@@ -1,6 +1,6 @@
 import unittest
 from datetime import datetime
-from daily_policy import assess, slot, propose_inventory_advance
+from daily_policy import assess, slot, propose_inventory_advance, propose_inventory_checkpoint
 
 TARGET = "a"*64
 NOW = datetime.fromisoformat("2026-12-05T02:30:00+08:00")
@@ -55,6 +55,60 @@ class DailyPolicyTests(unittest.TestCase):
         ):
             with self.subTest(expected=expected,nas=nas,pin=p),self.assertRaises(ValueError):
                 propose_inventory_advance(NOW,TARGET,previous,p,expected,local,nas,journal)
+
+    def test_checkpoint_preserves_failed_journal_and_chains_head(self):
+        from boot_identity import digest
+        from boot_history import DAILY_OK,DAILY_BAD
+        old=receipt("2026-12-03T02:10:00+08:00",run="d")
+        new=receipt()
+        complete=DAILY_OK+("PUBLICATION_ELIGIBLE","NAS_ATTEMPTED","NAS_VERIFIED")
+        failure=DAILY_BAD+("CAPTURE_FAILED_PUBLIC_RESUMED",)
+        scope={"schema":2,"configuration":"a"*64,"expected":[old],"historical":[]}
+        baseline={"schema":1,"sequence":0,"previous":None,"target":TARGET,
+                  "scope":scope,"history":[["2026-12-03",list(complete)],
+                                          ["2026-12-04",list(failure)]]}
+        pin=digest(baseline)
+        history=baseline["history"]+[["2026-12-05",list(complete)]]
+        result=propose_inventory_checkpoint(NOW,TARGET,baseline,pin,[old,new],
+                                            [old,new],[new,old],history)
+        candidate=result["candidate"]
+        self.assertEqual(candidate["history"],history)
+        self.assertEqual(candidate["sequence"],1)
+        self.assertEqual(candidate["previous"],pin)
+        self.assertEqual(result["candidate_head"],digest(candidate))
+        self.assertEqual(candidate["scope"]["expected"],[old,new])
+        for key in ("custody_established","latest_head_verified","advance_authorized",
+                    "capture_authorized","publication_authorized","deletion_authorized",
+                    "replay_authorized"):
+            self.assertFalse(result[key])
+        candidate["history"][0][1].append("fixture")
+        self.assertEqual(digest(baseline),pin)
+
+    def test_checkpoint_denies_history_loss_rewrite_and_wrong_head(self):
+        from boot_identity import digest
+        from boot_history import DAILY_OK,DAILY_BAD
+        old=receipt("2026-12-03T02:10:00+08:00",run="d")
+        new=receipt()
+        complete=DAILY_OK+("PUBLICATION_ELIGIBLE","NAS_ATTEMPTED","NAS_VERIFIED")
+        failure=DAILY_BAD+("CAPTURE_FAILED_PUBLIC_RESUMED",)
+        scope={"schema":2,"configuration":"a"*64,"expected":[old],"historical":[]}
+        baseline={"schema":1,"sequence":0,"previous":None,"target":TARGET,
+                  "scope":scope,"history":[["2026-12-03",list(complete)],
+                                          ["2026-12-04",list(failure)]]}
+        pin=digest(baseline)
+        good=baseline["history"]+[["2026-12-05",list(complete)]]
+        for head,journal in ((pin,[good[0],good[2]]),
+                             (pin,[good[0],["2026-12-04",list(DAILY_OK+("LOCAL_REVERIFY_FAILED",))],good[2]]),
+                             ("0"*64,good),(pin,good[:-1]),
+                             (pin,[good[1],good[0],good[2]])):
+            with self.subTest(head=head,journal=journal),self.assertRaises(ValueError):
+                propose_inventory_checkpoint(NOW,TARGET,baseline,head,[old,new],
+                                             [old,new],[old,new],journal)
+        result=propose_inventory_checkpoint(NOW,TARGET,baseline,pin,[old,new],
+                                            [old,new],[old,new],good)
+        with self.assertRaises(ValueError):
+            propose_inventory_checkpoint(NOW,TARGET,result["candidate"],result["candidate_head"],
+                                         [old,new],[old,new],[old,new],good)
 
     def test_current_pair(self):
         r = receipt()

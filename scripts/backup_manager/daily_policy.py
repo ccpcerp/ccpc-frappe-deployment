@@ -161,3 +161,67 @@ def propose_inventory_advance(now,target,previous,previous_pin,expected,local,na
             "custody_established":False,"advance_authorized":False,
             "capture_authorized":False,"publication_authorized":False,
             "deletion_authorized":False,"replay_authorized":False}
+
+
+def propose_inventory_checkpoint(now,target,previous,head_pin,expected,local,nas,history):
+    """Prepare a chained checkpoint against an independently trusted head.
+
+    No durable write, signing, remote anchor, or authority to adopt the new
+    head. A digest of a caller-chosen old checkpoint is not proof of freshness.
+    The caller must independently establish the latest head and authenticate
+    complete fresh observations under the existing maintenance lock.
+    """
+    from boot_identity import digest
+    from boot_history import TERMINAL
+    from datetime import date
+    from copy import deepcopy
+    now=aware(now)
+    due=slot(now).date().isoformat()
+    check(type(previous) is dict and set(previous)==
+          {"schema","sequence","previous","target","scope","history"}
+          and type(previous["schema"]) is int and previous["schema"]==1
+          and type(previous["sequence"]) is int and 0<=previous["sequence"]<10000
+          and ((previous["sequence"]==0 and previous["previous"] is None)
+               or (previous["sequence"]>0 and isinstance(previous["previous"],str)
+                   and re.fullmatch("[0-9a-f]{64}",previous["previous"])))
+          and previous["target"]==target and digest(previous)==head_pin,
+          "inventory checkpoint head mismatch")
+    def normalized(rows):
+        check(type(rows) in (tuple,list) and len(rows)<=10000,"invalid checkpoint history")
+        result=[]
+        for entry in rows:
+            check(type(entry) in (tuple,list) and len(entry)==2
+                  and type(entry[0]) is str and type(entry[1]) in (tuple,list)
+                  and len(entry[1])<=80 and all(type(p) is str for p in entry[1]),
+                  "invalid checkpoint journal")
+            day,phases=entry
+            check(date.fromisoformat(day).isoformat()==day and day<=due
+                  and (not result or result[-1][0]<day)
+                  and tuple(phases) in TERMINAL["daily"],
+                  "unordered or unresolved checkpoint journal")
+            result.append([day,list(phases)])
+        return result
+    check(type(previous["history"]) is list,"invalid checkpoint history")
+    old=normalized(previous["history"])
+    new=normalized(history)
+    check(old==previous["history"] and len(new)>len(old)
+          and new[:len(old)]==old,"checkpoint journal history removed or rewritten")
+    check(type(previous["scope"]) is dict,"invalid checkpoint scope")
+    proposal=propose_inventory_advance(now,target,previous["scope"],
+             digest(previous["scope"]),expected,local,nas,history)
+    # The prior scope must account for every earlier eligible journal, while
+    # also preserving exact terminal failure paths with no usable receipt.
+    prior_days={slot(stamp).date().isoformat() for stamp,_ in
+                latest(previous["scope"]["expected"],target,now).values()}
+    check(prior_days=={day for day,phases in old if phases[-1] in
+                       ("NAS_VERIFIED","NAS_FAILED_LOCAL_PRESERVED")},
+          "previous checkpoint receipt/history mismatch")
+    candidate={"schema":1,"sequence":previous["sequence"]+1,
+               "previous":head_pin,"target":target,
+               "scope":deepcopy(proposal["candidate"]),"history":new}
+    return {"status":"CHECKPOINT_CANDIDATE_ONLY","previous_head":head_pin,
+            "candidate":candidate,"candidate_head":digest(candidate),
+            "custody_established":False,"latest_head_verified":False,
+            "advance_authorized":False,"capture_authorized":False,
+            "publication_authorized":False,"deletion_authorized":False,
+            "replay_authorized":False}
