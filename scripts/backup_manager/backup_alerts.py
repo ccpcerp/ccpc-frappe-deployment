@@ -28,6 +28,7 @@ EVENTS={
     "NAS_FAILED_LOCAL_PRESERVED":("warning","NAS publication failed; verified local backup retained."),
     "FAILURE_INGRESS_HELD":("critical","Backup interrupted; ingress held for reviewed recovery."),
     "FAILURE_INGRESS_UNVERIFIED":("critical","Backup interrupted; application availability uncertain."),
+    "PUBLIC_RESUME_RECHECK_FAILED":("critical","Public access could not be reverified after resumption; reconciliation required."),
     "UNRESOLVED_ATTEMPT":("critical","Interrupted attempt requires inspection; no automatic replay."),
     "INVENTORY_UNVERIFIED":("critical","Backup inventory or storage provenance could not be verified."),
     "RETENTION_HOLD":("warning","Retention preview held; preserve all backups."),
@@ -52,6 +53,31 @@ def event(target,due,code):
     identity={"schema":1,"target":target,"slot":due.isoformat(),"code":code}
     return dict(identity,event_id=hashlib.sha256(encode(identity)).hexdigest(),
                 severity=severity,message=message)
+
+
+def event_from_daily_history(target,due,phases):
+    """Translate independently verified daily journal markers to a fixed alert.
+
+    Caller must authenticate complete inventory, target, slot and evidence
+    before using this function. This is pure classification, not delivery,
+    current health proof, authorization to restart or permission to replay.
+    Unknown and incomplete histories always require reconciliation.
+    """
+    from boot_history import TERMINAL
+    paths=TERMINAL["daily"]
+    need(type(phases) in (list,tuple) and len(phases)<=80
+         and all(type(p) is str and re.fullmatch("[A-Z0-9_-]{1,80}",p)
+                 for p in phases),"Invalid daily marker sequence")
+    phases=tuple(phases)
+    if phases in paths:
+        code="COMPLETE" if paths[phases]=="CLEAR_HISTORY" else phases[-1]
+    elif phases and phases[-1]=="PUBLIC_RESUME_RECHECK_FAILED" and any(
+            phases[:-1]==path[:len(phases)-1]
+            and "PUBLIC_RESUMED" in phases[:-1] for path in paths):
+        code="PUBLIC_RESUME_RECHECK_FAILED"
+    else:
+        code="UNRESOLVED_ATTEMPT"
+    return event(target,due,code)
 
 
 def validated(item):

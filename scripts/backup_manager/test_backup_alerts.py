@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from zoneinfo import ZoneInfo
-from backup_alerts import event,dispatch,enqueue,EVENTS
+from backup_alerts import event,event_from_daily_history,dispatch,enqueue,EVENTS
 
 DUE=datetime(2026,12,5,2,tzinfo=ZoneInfo("Asia/Manila"))
 TARGET="a"*64
@@ -23,6 +23,34 @@ class AlertTests(unittest.TestCase):
         self.assertIsNone(event(TARGET,DUE,"REVIEW_CAPTURE_ELIGIBILITY"))
         for code in EVENTS: self.assertEqual(event(TARGET,DUE,code)["code"],code)
         with self.assertRaises(ValueError): event(TARGET,DUE,"secret traceback")
+
+    def test_daily_history_terminal_and_incomplete(self):
+        from boot_history import TERMINAL
+        for path,status in TERMINAL["daily"].items():
+            item=event_from_daily_history(TARGET,DUE,path)
+            if status=="CLEAR_HISTORY":
+                self.assertIsNone(item)
+            else:
+                self.assertEqual(item,event(TARGET,DUE,path[-1]))
+            self.assertEqual(event_from_daily_history(TARGET,DUE,path[:-1]),
+                             event(TARGET,DUE,"UNRESOLVED_ATTEMPT"))
+        self.assertEqual(event_from_daily_history(TARGET,DUE,()),
+                         event(TARGET,DUE,"UNRESOLVED_ATTEMPT"))
+        self.assertEqual(event_from_daily_history(TARGET,DUE,("NAS_VERIFIED",)),
+                         event(TARGET,DUE,"UNRESOLVED_ATTEMPT"))
+        with self.assertRaises(ValueError):
+            event_from_daily_history(TARGET,DUE,("private traceback",))
+
+    def test_daily_history_public_recheck_failure_not_quiet(self):
+        from boot_history import TERMINAL
+        for path in TERMINAL["daily"]:
+            for n in range(path.index("PUBLIC_RESUMED")+1,len(path)+1):
+                item=event_from_daily_history(TARGET,DUE,
+                          path[:n]+("PUBLIC_RESUME_RECHECK_FAILED",))
+                self.assertEqual(item,event(TARGET,DUE,"PUBLIC_RESUME_RECHECK_FAILED"))
+                self.assertEqual(item["severity"],"critical")
+        self.assertEqual(event_from_daily_history(TARGET,DUE,
+            ("PUBLIC_RESUME_RECHECK_FAILED",)),event(TARGET,DUE,"UNRESOLVED_ATTEMPT"))
 
     def test_ack_once_and_deduplicate(self):
         sent=[]
