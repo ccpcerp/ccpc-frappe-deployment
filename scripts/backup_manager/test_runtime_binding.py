@@ -65,6 +65,27 @@ class BindingTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"Unexpected migrated startup state"):
             startup.pre_start()
 
+    def test_migrated_startup_requires_checkpoint_callback(self):
+        from runtime_binding import MigrationAppStartup
+        from boot_identity import profiles
+        running={n:n in DATA for n in IDS}
+        for n in DATA: self.start(n)
+        dest="/home/frappe/frappe-bench/sites"
+        scope=dict(schema=1,ids=IDS,profiles=profiles(IDS,self.objects,running),
+                   topology="b"*64,network="fixture",mounts={n:({dest:"sites"} if n in APPS else {}) for n in IDS},
+                   sites="/srv/sites",device="253:9",protected="253:0",destination=dest,data_epoch={})
+        calls=[]
+        startup=MigrationAppStartup(scope,digest(scope),verify_storage=lambda:None,
+            verify_held=lambda prefix:None,start=lambda cmd,cid:calls.append(cid),
+            ready=lambda n,cid:None)
+        with self.assertRaisesRegex(RuntimeError,"Missing first-write checkpoint"):
+            startup.start_apps(checkpoint=None)
+        with self.assertRaisesRegex(RuntimeError,"First-write checkpoint denied"):
+            startup.start_apps(checkpoint=lambda:False)
+        self.assertEqual(calls,[])
+        with self.assertRaisesRegex(RuntimeError,"already consumed"):
+            startup.start_apps(checkpoint=lambda:None)
+
     def start(self,n):
         self.objects[n]["State"].update(Running=True,Pid=100+list(ORDER).index(n),
                                         StartedAt="2026-12-06T00:00:00Z")

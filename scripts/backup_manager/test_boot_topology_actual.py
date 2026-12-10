@@ -274,6 +274,7 @@ def main():
                     assert one("network","inspect",network)["Internal"] is True
                 def start(cmd,cid):
                     assert cmd==DOCKER+("start",cid) and cid in [ids[n] for n in APPS]
+                    assert read()["seq"]==5 and (work/"journal"/"005.json").is_file()
                     calls.append(cid)
                     call("start",cid)
                 def ready(n,cid):
@@ -281,11 +282,48 @@ def main():
                     assert call("exec",cid,"cat",ss["destination"]+"/startup-marker")=="fixture"
                 startup=MigrationAppStartup(ss,digest(ss),verify_storage=storage,
                                              verify_held=held,start=start,ready=ready)
-                startup.pre_start()
-                startup.start_apps()
+                # Actual Docker startup is driven by the bound first-write
+                # coordinator. Independent journal readback uses a separate
+                # local fixture directory here (not SMB hardware).
+                import installation_history as hist
+                from capture_local import syncdir
+                from sites_storage_review import review_digest
+                work=Path(tmp)/"custody"; work.mkdir(mode=0o700)
+                remote=Path(tmp)/"fixture-anchors"; remote.mkdir(mode=0o700)
+                lock=work/"lock"; lock.touch(mode=0o600)
+                plan=dict(schema=1,sites=str(point),device=device,protected=protected,
+                          original={},retained=str(work/"retained"))
+                hs=dict(schema=1,journal=str(work/"journal"),lock=str(lock),
+                        plan=review_digest(plan),attempt="a"*64)
+                hp=review_digest(hs)
+                latest=hist.initialize(hs,hp)
+                def ack(value):
+                    with (remote/hist.name(value["seq"])).open("xb") as out:
+                        out.write(hist.encode(value)); out.flush(); os.fsync(out.fileno())
+                    syncdir(remote)
+                    return dict(value)
+                def read():
+                    return json.loads(sorted(remote.iterdir())[-1].read_bytes())
+                ack(latest)
+                from sites_storage_review import INSTALL_PHASES
+                for phase in INSTALL_PHASES[1:4]:
+                    latest=hist.advance(hs,hp,latest,phase); ack(latest)
+                auth=dict(schema=2,history=hp,latest=latest,attempt="b"*64,startup=startup.pin)
+                def hold_failure():
+                    raise AssertionError("Unexpected fixture failure")
+                def invoke(auth):
+                    return hist.first_write(hs,hp,auth,review_digest(auth),read_anchor=read,
+                        acknowledge=ack,hold_on_failure=hold_failure,startup=startup,plan=plan)
+                reject(lambda:invoke(dict(auth,startup="0"*64)))
+                assert not calls and read()["seq"]==4
+                result=invoke(auth)
+                assert result["anchor"]["seq"]==5 and not result["public_authorized"]
+                assert read()==result["anchor"]
                 startup.verify_started()
-                reject(startup.start_apps)
+                reject(lambda:invoke(auth))
+                reject(lambda:startup.start_apps(checkpoint=lambda:None))
                 assert calls==[ids[n] for n in APPS]
+                print("PASS: Actual ordered Docker startup bound to durable phase5 and independently pinned startup scope",flush=True)
                 print("PASS: Actual ordered three-app startup on dedicated ext4 with exact six-service topology and data epoch",flush=True)
             finally:
                 if mounted:

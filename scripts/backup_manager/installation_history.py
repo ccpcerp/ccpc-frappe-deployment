@@ -445,8 +445,8 @@ class NasAnchorWorker:
 
 
 def first_write(scope,pin,authorization,authorization_pin,*,read_anchor=None,
-                acknowledge=None,verify_pre_start,start_apps,verify_started,
-                hold_on_failure,nas_custody=False):
+                acknowledge=None,verify_pre_start=None,start_apps=None,verify_started=None,
+                hold_on_failure,nas_custody=False,startup=None,plan=None):
     """One-shot first-write coordination, NOT a live startup adapter.
 
     The separately authorized scope binds exact history and latest phase4.
@@ -456,20 +456,39 @@ def first_write(scope,pin,authorization,authorization_pin,*,read_anchor=None,
     actual mount, health and held ingress. All callbacks execute under the
     existing lock and must not acquire it again. No public ingress opening.
     After phase5 exists, never retry this function or restore stale original.
+    Schema2 additionally pins the exact MigrationAppStartup scope and plan,
+    and rechecks independent phase5 custody before each app start. Schema1
+    remains a callback-only review fixture contract.
     A process kill after starting requires external hold/reconciliation.
     """
     journal,lock=scope_paths(scope,pin)
-    need(type(authorization) is dict and set(authorization)==
-         {"schema","history","latest","attempt"} and
-         type(authorization["schema"]) is int and authorization["schema"]==1
+    need(type(authorization) is dict and type(authorization.get("schema")) is int
+         and authorization["schema"] in (1,2)
+         and set(authorization)==({"schema","history","latest","attempt"}
+             | ({"startup"} if authorization["schema"]==2 else set()))
          and authorization["history"]==pin and hex64(authorization["attempt"])
          and hex64(authorization_pin) and review_digest(authorization)==authorization_pin
          and type(authorization["latest"]) is dict
          and type(authorization["latest"].get("seq")) is int
          and authorization["latest"]["seq"]==4,
          "First-write authorization scope mismatch")
-    need(all(callable(f) for f in (verify_pre_start,start_apps,verify_started,
-             hold_on_failure)) and type(nas_custody) is bool
+    if authorization["schema"]==2:
+        from runtime_binding import MigrationAppStartup
+        need(type(startup) is MigrationAppStartup
+             and hex64(authorization["startup"])
+             and startup.pin==authorization["startup"]
+             and review_digest(startup.scope)==startup.pin
+             and type(plan) is dict and review_digest(plan)==scope["plan"]
+             and all(startup.scope[k]==plan[k] for k in ("sites","device","protected"))
+             and all(f is None for f in (verify_pre_start,start_apps,verify_started)),
+             "First-write startup binding mismatch")
+        verify_pre_start=startup.pre_start
+        verify_started=startup.verify_started
+    else:
+        need(startup is None and plan is None,"Unexpected unbound startup provider")
+    need(all(callable(f) for f in (verify_pre_start,verify_started,hold_on_failure))
+         and (authorization["schema"]==2 or callable(start_apps))
+         and type(nas_custody) is bool
          and ((nas_custody and read_anchor is None and acknowledge is None)
               or (not nas_custody and callable(read_anchor) and callable(acknowledge))),
          "Missing or conflicting first-write adapter")
@@ -483,6 +502,10 @@ def first_write(scope,pin,authorization,authorization_pin,*,read_anchor=None,
         current=expected
         def guard():
             need(review_digest(scope)==pin and review_digest(authorization)==authorization_pin
+                 and (startup is None or
+                      (startup.pin==authorization["startup"] and
+                       review_digest(startup.scope)==startup.pin and
+                       review_digest(plan)==scope["plan"]))
                  and ident(lock.lstat())==lock_id
                  and private(journal.parent.lstat())==parent_id
                  and journal.parent.resolve()==journal.parent,
@@ -506,7 +529,10 @@ def first_write(scope,pin,authorization,authorization_pin,*,read_anchor=None,
         need(verify_pre_start() is None,"Invalid pre-start evidence")
         guard()
         try:
-            need(start_apps() is None,"Invalid startup callback")
+            if startup is not None:
+                need(startup.start_apps(checkpoint=guard) is None,"Invalid bound startup result")
+            else:
+                need(start_apps() is None,"Invalid startup callback")
             guard()
             need(verify_started() is None,"Invalid started evidence")
             guard()

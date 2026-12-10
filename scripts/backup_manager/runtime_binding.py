@@ -263,13 +263,16 @@ class MigrationAppStartup:
         need(not self.consumed,"Migrated startup already consumed")
         self.check(())
 
-    def start_apps(self):
+    def start_apps(self,*,checkpoint):
         from hold_resume import APPS,start_plan
         need(not self.consumed,"Migrated startup already consumed")
+        need(callable(checkpoint),"Missing first-write checkpoint verifier")
         self.consumed=True
         started=()
         for n in APPS:
+            need(checkpoint() is None,"First-write checkpoint denied")
             self.check(started)
+            need(checkpoint() is None,"First-write checkpoint denied")
             need(self.start(start_plan(self.scope["ids"],n),self.scope["ids"][n]) is None,
                  "Invalid application start result")
             started+=(n,)
