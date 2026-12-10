@@ -170,6 +170,123 @@ def inspect(scope,pin,expected):
     with exclusive_lock(lock):
         return matched(journal,pin,expected)
 
+class NasAnchors:
+    """Independent CIFS history anchors, library only, no production CLI.
+
+    Uses only the separately provisioned installation-anchors share root.
+    Caller holds the operational lock, runs NAS transport in a private
+    mount namespace and independently authenticates scope and remote ACL/
+    sole-writer custody. For host-namespace migration a separately reviewed
+    synchronous worker/IPC boundary is still required. Never auto-create
+    the class root, overwrite, delete, repair, or retry a consumed append.
+    This stores installation phase anchors, not reversal receipts.
+    """
+    def __init__(self,scope,pin):
+        from nas_mount import InstallationNasMount
+        self.journal,self.lock=scope_paths(scope,pin)
+        self.scope=scope
+        self.pin=pin
+        self.transport=InstallationNasMount()
+
+    def _root(self,root,mode):
+        need(scope_paths(self.scope,self.pin)==(self.journal,self.lock),
+             "Anchor scope changed")
+        identity=self.transport.assert_mount(root,mode)
+        need(identity is not None and root.stat().st_dev!=self.journal.stat().st_dev,
+             "Independent NAS device not established")
+        return identity
+
+    def _directory(self,root):
+        return root/("install-"+self.pin)
+
+    def _scan(self,directory):
+        fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            s=os.fstat(fd)
+            need(stat.S_ISDIR(s.st_mode) and s.st_dev==directory.parent.stat().st_dev
+                 and stat.S_IMODE(s.st_mode)==0o700 and s.st_uid==os.geteuid(),
+                 "Unsafe remote anchor directory")
+            entries=sorted(os.listdir(fd))
+            need(1<=len(entries)<=len(INSTALL_PHASES)
+                 and entries==[name(i) for i in range(1,len(entries)+1)],
+                 "Incomplete or unexpected remote anchor history")
+            previous="0"*64
+            identity=None
+            last=None
+            raws=[]
+            for i,entry in enumerate(entries,1):
+                raw=read_at(fd,entry)
+                observed=json.loads(raw)
+                need(type(observed) is dict and type(observed.get("device")) is int
+                     and observed["device"]>=0 and type(observed.get("inode")) is int
+                     and observed["inode"]>0,"Invalid remote anchor identity")
+                if identity is None:
+                    identity=(observed["device"],observed["inode"])
+                previous=review_digest(record(self.pin,i,previous))
+                last=anchor(self.pin,identity,i,previous)
+                need(raw==encode(last),"Remote anchor chain mismatch")
+                raws.append(raw)
+            need(sorted(os.listdir(fd))==entries
+                 and all(read_at(fd,n)==raw for n,raw in zip(entries,raws))
+                 and ident(directory.lstat())==ident(s)
+                 and directory.resolve()==directory,"Remote anchor directory changed")
+            return last
+        finally:
+            os.close(fd)
+
+    def read_latest(self):
+        with self.transport.mount("ro") as root:
+            identity=self._root(root,"ro")
+            result=self._scan(self._directory(root))
+            need(self._root(root,"ro")==identity,"Remote anchor mount changed")
+        return result
+
+    def acknowledge(self,value):
+        # The journal lock belongs to the caller; do not recursively acquire.
+        current=matched(self.journal,self.pin,value)
+        seq=current["seq"]
+        raw=encode(current)
+        with self.transport.mount("rw") as root:
+            identity=self._root(root,"rw")
+            directory=self._directory(root)
+            if seq==1:
+                need(not os.path.lexists(directory),"Remote anchor attempt already present; HOLD")
+                directory.mkdir(mode=0o700)
+                syncdir(root)
+            else:
+                previous=self._scan(directory)
+                expected=anchor(self.pin,(current["device"],current["inode"]),seq-1,
+                                review_digest(record(self.pin,seq-1,
+                                    self._previous_head(seq-2))))
+                need(encode(previous)==encode(expected),"Remote anchor predecessor mismatch; HOLD")
+            need(self._root(root,"rw")==identity,"Remote anchor mount changed")
+            matched(self.journal,self.pin,current)
+            fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:
+                need(sorted(os.listdir(fd))==[name(i) for i in range(1,seq)],
+                     "Remote anchor already present or incomplete; HOLD")
+                with os.fdopen(os.open(name(seq),os.O_WRONLY|os.O_CREAT|os.O_EXCL|
+                                       os.O_NOFOLLOW,0o600,dir_fd=fd),"wb") as out:
+                    out.write(raw)
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            need(encode(self._scan(directory))==raw
+                 and self._root(root,"rw")==identity,"Remote anchor write mismatch")
+        result=self.read_latest()
+        need(encode(result)==raw,"Independent remote anchor readback mismatch")
+        matched(self.journal,self.pin,current)
+        return result
+
+    def _previous_head(self,count):
+        previous="0"*64
+        for seq in range(1,count+1):
+            previous=review_digest(record(self.pin,seq,previous))
+        return previous
+
+
 def first_write(scope,pin,authorization,authorization_pin,*,read_anchor,
                 acknowledge,verify_pre_start,start_apps,verify_started,hold_on_failure):
     """One-shot first-write coordination, NOT a live startup adapter.

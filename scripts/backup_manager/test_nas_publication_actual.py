@@ -50,6 +50,7 @@ def main():
         root=Path(tmp)
         share=root/"share";share.mkdir(mode=0o700)
         (share/"daily").mkdir(mode=0o700)
+        (share/"installation-anchors").mkdir(mode=0o700)
         for n in ("private","state","cache","lock","pid","rpc","mounts","sets"):
             (root/n).mkdir(mode=0o700)
         # Samba RPC runtime defaults may depend on service-created /run/samba.
@@ -142,6 +143,35 @@ admin users = root
                 target="a"*64
                 with native_capture(root/"sets",site,target) as (cid,image,local,receipt), patch.object(nas_mount,"SHARE",remote),patch.object(nas_mount,"CREDENTIALS",credentials),patch.object(
                         nas_mount,"RUN",root/"mounts"),patch.object(nas_mount.NasMount,"preflight",staticmethod(preflight)):
+                    from installation_history import NasAnchors,initialize,advance,encode
+                    from sites_storage_review import review_digest,INSTALL_PHASES
+                    from hold_resume import exclusive_lock
+                    journal=root/"private"/"installation-journal"
+                    lock=root/"private"/"installation.lock"
+                    lock.touch(mode=0o600)
+                    scope=dict(schema=1,journal=str(journal),lock=str(lock),
+                               plan="a"*64,attempt="b"*64)
+                    pin=review_digest(scope)
+                    custody=NasAnchors(scope,pin)
+                    latest=initialize(scope,pin)
+                    with exclusive_lock(lock):
+                        assert custody.acknowledge(latest)==latest
+                        reject(lambda:custody.acknowledge(latest),RuntimeError,"already present")
+                    for phase in INSTALL_PHASES[1:5]:
+                        latest=advance(scope,pin,latest,phase)
+                        with exclusive_lock(lock):
+                            assert custody.acknowledge(latest)==latest
+                            assert custody.read_latest()==latest
+                    remote_dir=share/"installation-anchors"/("install-"+pin)
+                    assert (remote_dir/"005.json").read_bytes()==encode(latest)
+                    assert not list((share/"daily").iterdir())
+                    # Exact remote corruption/partial evidence denies readback
+                    # and subsequent append; preserve all actual journal files.
+                    (remote_dir/"005.json").write_bytes(b"{}")
+                    with exclusive_lock(lock):
+                        reject(custody.read_latest,RuntimeError,"Invalid remote anchor")
+                    assert (journal/"005.json").is_file()
+                    print("PASS: Actual encrypted NAS installation anchors, independent RO readback, duplicate and corrupted anchor denial",flush=True)
                     assert publish(local,receipt,mount,adapter.assert_mount)==receipt
                     assert [m for m,_ in modes]==["rw","ro"]
                     assert verify(share/"daily"/local.name,target)==receipt

@@ -63,6 +63,8 @@ def run(args):
 
 
 class NasMount:
+    root_class = ROOT_CLASS
+
     def __init__(self):
         self.point = None
         self.mode = None
@@ -90,7 +92,8 @@ class NasMount:
 
     def assert_mount(self, root, mode):
         need(self.point is not None and mode == self.mode
-             and Path(root) == self.point / ROOT_CLASS, "Unexpected NAS root")
+             and self.root_class in (ROOT_CLASS, "installation-anchors")
+             and Path(root) == self.point / self.root_class, "Unexpected NAS root")
         current = mount_identity(records(), self.point, mode)
         need(current == self.identity, "NAS mount identity changed")
         s = Path(root).lstat()
@@ -111,7 +114,7 @@ class NasMount:
                        + mode + ",nosuid,nodev,noexec,dir_mode=0700,file_mode=0600")
             run(("mount", "-t", "cifs", SHARE, str(point), "-o", options))
             self.identity = mount_identity(records(), point, mode)
-            root = point / ROOT_CLASS
+            root = point / self.root_class
             self.assert_mount(root, mode)
             yield root
         finally:
@@ -127,3 +130,8 @@ class NasMount:
                      "NAS unmount not confirmed")
             # Preserve private empty mountpoint as evidence; no deletion.
             self.point, self.mode, self.identity = None, None, None
+
+
+class InstallationNasMount(NasMount):
+    """Separate pre-existing anchor root; never create it or mix with daily sets."""
+    root_class = "installation-anchors"
