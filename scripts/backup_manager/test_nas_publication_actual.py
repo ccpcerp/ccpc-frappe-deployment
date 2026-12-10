@@ -36,6 +36,81 @@ def reject(fn,error,match=None):
         return
     raise AssertionError("Unsafe fixture operation accepted")
 
+def exercise_combined_review(root,local,receipt):
+    """Actual local bytes/journal/flock and encrypted RO NAS provider.
+    Synthetic binding/epoch/installation receipt only; no live enrollment.
+    Runs inside the existing independently guarded hosted SMB namespace.
+    """
+    import shutil
+    from datetime import datetime,timezone
+    from unittest.mock import MagicMock
+    from boot_identity import digest
+    from boot_history import DAILY_OK
+    from hold_resume import APPS,DATA,Journal,exclusive_lock
+    from recurring_capture import write_private
+    from capture_local import encode
+    from daily_policy import slot
+    from deployment_preflight import review_daily_backups
+    review_root=root/"combined-review"
+    review_root.mkdir(mode=0o700)
+    lock=review_root/"lock"
+    lock.touch(mode=0o600)
+    daily=review_root/"daily"
+    daily.mkdir(mode=0o700)
+    day=slot(datetime.fromisoformat(receipt["captured_at"])).date().isoformat()
+    directory=daily/("daily-"+day)
+    j=Journal(directory)
+    candidate=directory/"candidate-quarantine"
+    candidate.mkdir(mode=0o700)
+    copied=candidate/local.name
+    shutil.copytree(local,copied)
+    assert verify(copied,receipt["target"])==receipt
+    ids={n:format(i+1,"064x") for i,n in enumerate(APPS+DATA)}
+    epoch={"fixture":"synthetic enrolled epoch"}
+    write_private(directory/"intent.json",encode(dict(schema=2,target=receipt["target"],
+        slot=day,ids=ids,mode="recurring-review",epoch=digest(epoch))))
+    for name in ("local-verified.json","publication-eligible.json"):
+        write_private(directory/name,encode(receipt))
+    for phase in DAILY_OK+("PUBLICATION_ELIGIBLE","NAS_ATTEMPTED","NAS_VERIFIED"):
+        j.mark(phase)
+    config={"schema":3}
+    cp=digest(config)
+    scope={"schema":1,"configuration":cp,"expected":[receipt]}
+    pin=digest(scope)
+    binding=MagicMock(root=review_root,lock=lock,pinned=receipt["target"])
+    binding.record.return_value={"ids":ids}
+    binding.history.return_value={"fixture":epoch}
+    binding.installation.local.return_value={"completion":"synthetic fixture"}
+    now=datetime.now(timezone.utc)
+    # The test uses real local and remote verifier functions. Only the
+    # production configuration/installation binding factory is substituted.
+    with patch("deployment_preflight.build_binding",return_value=binding):
+        def invoke():
+            return review_daily_backups(config,cp,scope,pin,now)
+        result=invoke()
+        assert result["local_verified"]==result["nas_verified"]==1
+        assert not result["missing_local"] and not result["missing_nas"]
+        assert result["nas_live_verified"] and not result["review_required"]
+        for flag in ("capture_authorized","delivery_authorized","publication_authorized",
+                     "restore_authorized","deployment_authorized","replay_authorized","deletion_authorized"):
+            assert result[flag] is False
+        with exclusive_lock(lock):
+            reject(invoke,BlockingIOError)
+        # Preserve the copied fixture bytes outside the journal, do not
+        # delete or modify the independently retained native source.
+        preserved=review_root/"preserved-copy"
+        copied.rename(preserved)
+        result=invoke()
+        assert result["local_verified"]==0 and result["nas_verified"]==1
+        assert result["missing_local"]==(receipt["run_id"],)
+        assert result["review_required"]
+        assert "EXPECTED_LOCAL_COPY_MISSING" in {e["code"] for e in result["events"]}
+        assert verify(preserved,receipt["target"])==receipt
+        assert verify(local,receipt["target"])==receipt
+        assert not any(r["source"]==nas_mount.SHARE for r in nas_mount.records())
+    print("PASS: Combined daily evidence review with real local bytes/journal/flock and fresh encrypted RO NAS; missing local alert and lock contention denial; synthetic binding and history",flush=True)
+
+
 def main():
     assert os.geteuid()==0 and os.environ.get("GITHUB_ACTIONS")=="true"
     assert os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
@@ -271,6 +346,7 @@ admin users = root
                            RuntimeError,"duplicate expected NAS receipt")
                     assert verify(share/"daily"/local.name,target)==receipt
                     print("PASS: Actual fresh encrypted RO NAS inventory, missing/unknown/duplicate receipt handling",flush=True)
+                    exercise_combined_review(root,local,receipt)
                     reject(lambda:publish(local,receipt,mount,adapter.assert_mount),RuntimeError,"already present")
                     assert verify(share/"daily"/local.name,target)==receipt
                     # Corrupt only the isolated remote fixture and restore exact bytes
