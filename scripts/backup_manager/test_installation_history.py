@@ -65,7 +65,8 @@ class InstallationHistoryTests(unittest.TestCase):
             path.unlink()
         self.append("ADMISSION_ATTEMPTED")
         self.append("PUBLIC")
-        self.assertEqual(verify_public_history(self.scope,self.pin,self.anchor),self.anchor)
+        with self.assertRaisesRegex(RuntimeError,"Missing public completion"):
+            verify_public_history(self.scope,self.pin,self.anchor)
         attempt.mkdir(mode=0o700)
         with self.assertRaisesRegex(RuntimeError,"Prior reversal"):
             verify_public_history(self.scope,self.pin,self.anchor)
@@ -181,6 +182,81 @@ class InstallationHistoryTests(unittest.TestCase):
             invoke(nas_custody=True)
         self.assertEqual(calls,[])
         self.assertEqual(remote["seq"],4)
+
+    def public_fixture(self):
+        from installation_history import restore_public,public_path
+        for phase in INSTALL_PHASES[1:5]:
+            self.append(phase)
+        remote=copy.deepcopy(self.anchor)
+        auth=dict(schema=1,history=self.pin,latest=copy.deepcopy(remote),
+                  attempt="d"*64,route="e"*64)
+        calls=[]
+        def held(): calls.append("held")
+        def opened():
+            self.assertTrue((public_path(self.journal)/"001-attempted.json").is_file())
+            self.assertEqual(remote["seq"],5)
+            calls.append("open")
+        def verified(): calls.append("verify")
+        def ack(a):
+            remote.clear(); remote.update(a)
+            calls.append("ack")
+            return dict(remote)
+        def hold(): calls.append("failure-hold")
+        args=dict(read_anchor=lambda:dict(remote),acknowledge=ack,
+                  verify_held=held,open_ingress=opened,verify_public=verified,
+                  hold_on_failure=hold)
+        def invoke(**overrides):
+            return restore_public(self.scope,self.pin,auth,review_digest(auth),**dict(args,**overrides))
+        return invoke,calls,remote
+
+    def test_public_attempt_before_open_and_verified_completion(self):
+        invoke,calls,remote=self.public_fixture()
+        result=invoke()
+        self.assertEqual(calls,["held","held","open","verify","ack","verify"])
+        self.assertEqual(result["anchor"],remote)
+        self.assertEqual(verify_public_history(self.scope,self.pin,remote),remote)
+        with self.assertRaisesRegex(RuntimeError,"Prior public attempt"): invoke()
+        self.assertEqual(calls.count("open"),1)
+
+    def test_public_failed_readback_closes_and_blocks_admission(self):
+        invoke,calls,remote=self.public_fixture()
+        with self.assertRaisesRegex(RuntimeError,"Independent latest anchor mismatch"):
+            invoke(acknowledge=lambda a:a)
+        self.assertEqual(calls,["held","held","open","verify","failure-hold"])
+        self.assertEqual(remote["seq"],5)
+        with self.assertRaisesRegex(RuntimeError,"Prior public attempt"): invoke()
+        from installation_history import scan
+        actual=scan(self.journal,self.pin)
+        with self.assertRaisesRegex(RuntimeError,"Incomplete public attempt"):
+            verify_public_history(self.scope,self.pin,actual)
+
+    def test_public_open_failure_no_replay(self):
+        invoke,calls,remote=self.public_fixture()
+        def fail(): raise RuntimeError("fixture open failed")
+        with self.assertRaisesRegex(RuntimeError,"fixture open failed"):
+            invoke(open_ingress=fail)
+        self.assertEqual(calls,["held","held","failure-hold"])
+        self.assertEqual(remote["seq"],5)
+        with self.assertRaisesRegex(RuntimeError,"Prior public attempt"): invoke()
+
+    def test_public_second_verification_failure_after_ack(self):
+        invoke,calls,remote=self.public_fixture()
+        def verify():
+            if remote["seq"]==6: raise RuntimeError("fixture post-ack failure")
+        with self.assertRaisesRegex(RuntimeError,"fixture post-ack failure"):
+            invoke(verify_public=verify)
+        self.assertEqual(remote["seq"],6)
+        self.assertIn("failure-hold",calls)
+        with self.assertRaisesRegex(RuntimeError,"Incomplete public attempt"):
+            verify_public_history(self.scope,self.pin,remote)
+
+    def test_public_rejects_existing_attempt_even_dangling_symlink(self):
+        invoke,calls,remote=self.public_fixture()
+        from installation_history import public_path
+        public_path(self.journal).symlink_to(self.root/"missing")
+        with self.assertRaisesRegex(RuntimeError,"Prior public attempt"): invoke()
+        self.assertEqual(calls,[])
+        self.assertEqual(remote["seq"],5)
 
     def test_truncated_history_and_stale_anchor(self):
         old=copy.deepcopy(self.anchor)

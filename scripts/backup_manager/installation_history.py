@@ -546,6 +546,155 @@ def first_write(scope,pin,authorization,authorization_pin,*,read_anchor=None,
                 "reversal_authorized":False,"deployment_authorized":False}
 
 
+def public_path(journal):
+    return journal.with_name(journal.name+".public")
+
+
+def public_marker(directory,entry,value):
+    fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        need(private(os.fstat(fd))==private(directory.lstat()),
+             "Public custody directory changed")
+        with os.fdopen(os.open(entry,os.O_WRONLY|os.O_CREAT|os.O_EXCL|
+                               os.O_NOFOLLOW,0o600,dir_fd=fd),"wb") as out:
+            out.write(encode(value))
+            out.flush()
+            os.fsync(out.fileno())
+        os.fsync(fd)
+        need(read_at(fd,entry)==encode(value),"Public custody marker changed")
+    finally:
+        os.close(fd)
+
+
+def public_complete(journal,pin,current):
+    directory=public_path(journal)
+    need(directory.is_dir() and directory.resolve()==directory,
+         "Missing public completion evidence; HOLD")
+    fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        identity=private(os.fstat(fd))
+        entries=["001-attempted.json","002-verified.json"]
+        need(sorted(os.listdir(fd))==entries,"Incomplete public attempt; HOLD")
+        first=read_at(fd,entries[0])
+        final=read_at(fd,entries[1])
+        attempt=json.loads(first)
+        previous=anchor(pin,(current["device"],current["inode"]),5,
+                        review_digest(record(pin,5,_chain_head(pin,4))))
+        need(type(attempt) is dict and set(attempt)=={"schema","history","latest","authorization"}
+             and type(attempt["schema"]) is int and attempt["schema"]==1
+             and attempt["history"]==pin and attempt["latest"]==previous
+             and hex64(attempt["authorization"]) and first==encode(attempt),
+             "Public attempt receipt mismatch")
+        expected=dict(schema=1,attempt=review_digest(attempt),latest=current)
+        need(final==encode(expected) and sorted(os.listdir(fd))==entries
+             and read_at(fd,entries[0])==first and read_at(fd,entries[1])==final
+             and private(directory.lstat())==identity,
+             "Public completion receipt mismatch")
+        return expected
+    finally:
+        os.close(fd)
+
+
+def _chain_head(pin,count):
+    head="0"*64
+    for i in range(1,count+1):
+        head=review_digest(record(pin,i,head))
+    return head
+
+
+def restore_public(scope,pin,authorization,authorization_pin,*,read_anchor=None,
+                   acknowledge=None,verify_held,open_ingress,verify_public,
+                   hold_on_failure,nas_custody=False):
+    """One-shot public restoration after phase5, review-only callbacks.
+
+    Record a fixed durable attempt BEFORE opening ingress. Phase6 PUBLIC
+    describes verified public observation, not authorization to open.
+    A partial attempt, failed independent acknowledgment, or uncertain
+    controller exit requires held reconciliation, never automatic replay.
+    External supervisor must independently enforce hold on process death.
+    """
+    journal,lock=scope_paths(scope,pin)
+    directory=public_path(journal)
+    need(directory!=lock and directory not in lock.parents and lock not in directory.parents,
+         "Overlapping public custody path")
+    need(type(authorization) is dict and set(authorization)==
+         {"schema","history","latest","attempt","route"}
+         and type(authorization["schema"]) is int and authorization["schema"]==1
+         and authorization["history"]==pin and hex64(authorization["attempt"])
+         and hex64(authorization["route"]) and hex64(authorization_pin)
+         and review_digest(authorization)==authorization_pin
+         and type(authorization["latest"]) is dict
+         and type(authorization["latest"].get("seq")) is int
+         and authorization["latest"]["seq"]==5,"Public authorization scope mismatch")
+    need(all(callable(f) for f in (verify_held,open_ingress,verify_public,hold_on_failure))
+         and type(nas_custody) is bool
+         and ((nas_custody and read_anchor is None and acknowledge is None)
+              or (not nas_custody and callable(read_anchor) and callable(acknowledge))),
+         "Missing or conflicting public adapter")
+    current=json.loads(encode(authorization["latest"]))
+    with exclusive_lock(lock) as fd:
+        if nas_custody:
+            worker=NasAnchorWorker(scope,pin,fd)
+            read_anchor,acknowledge=worker.read_latest,worker.acknowledge
+        parent=private(journal.parent.lstat())
+        lock_id=ident(lock.lstat())
+        attempt_id=None
+        attempt=dict(schema=1,history=pin,latest=current,authorization=authorization_pin)
+        def guard():
+            need(review_digest(scope)==pin and review_digest(authorization)==authorization_pin
+                 and private(journal.parent.lstat())==parent
+                 and ident(lock.lstat())==lock_id,"Public custody changed")
+            require_no_reversal(journal)
+            matched(journal,pin,current)
+            if attempt_id is not None:
+                need(directory.resolve()==directory and private(directory.lstat())==attempt_id
+                     and sorted(p.name for p in directory.iterdir())==["001-attempted.json"]
+                     and (directory/"001-attempted.json").read_bytes()==encode(attempt),
+                     "Public attempt changed")
+            remote=read_anchor()
+            need(type(remote) is dict and encode(remote)==encode(current),
+                 "Independent latest anchor mismatch; HOLD")
+            require_no_reversal(journal)
+            matched(journal,pin,current)
+        need(not os.path.lexists(directory),"Prior public attempt; HOLD no replay")
+        guard()
+        need(verify_held() is None,"Invalid held public evidence")
+        guard()
+        directory.mkdir(mode=0o700)
+        syncdir(directory.parent)
+        attempt_id=private(directory.lstat())
+        public_marker(directory,"001-attempted.json",attempt)
+        try:
+            guard()
+            need(verify_held() is None,"Invalid held public evidence")
+            guard()
+            need(open_ingress() is None,"Invalid public opening result")
+            need(verify_public() is None,"Public route verification denied")
+            guard()
+            current=write_marker(journal,pin,6,current["head"],
+                                 (current["device"],current["inode"]))
+            raw=encode(current)
+            receipt=acknowledge(json.loads(raw))
+            need(type(receipt) is dict and encode(receipt)==raw,
+                 "Public anchor not acknowledged; HOLD")
+            guard()
+            need(verify_public() is None,"Public route verification denied")
+            guard()
+            public_marker(directory,"002-verified.json",
+                          dict(schema=1,attempt=review_digest(attempt),latest=current))
+            public_complete(journal,pin,current)
+        except BaseException:
+            # If completion write/verification itself failed, persist a
+            # separate failure marker where possible. Any extra entry denies
+            # future admission; external supervision covers uncertain writes.
+            try:
+                public_marker(directory,"003-failure.json",dict(schema=1,history=pin))
+            finally:
+                need(hold_on_failure() is None,"Public failure hold unverified")
+            raise
+        return dict(status="PUBLIC_VERIFIED",anchor=dict(current),deployment_authorized=False)
+
+
 def verify_public_history(scope,pin,expected):
     """Read-only prerequisite for subsequent boot/admission, not a permit.
 
@@ -559,7 +708,9 @@ def verify_public_history(scope,pin,expected):
         require_no_reversal(journal)
         current=matched(journal,pin,expected)
         need(current["seq"]==len(INSTALL_PHASES),"Installation not PUBLIC; HOLD")
+        public_complete(journal,pin,current)
         require_no_reversal(journal)
+        matched(journal,pin,current)
         return current
 
 

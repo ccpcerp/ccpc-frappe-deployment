@@ -127,8 +127,58 @@ def exercise(root,public,stop_proxy,start_proxy):
             else:
                 raise AssertionError("Held proxy still admitted through Caddy")
             assert check(False)["loaded_route_verified"]
-            start_proxy()
+            # Actual one-shot public restoration over the held fixture route.
+            import installation_history as hist
+            from sites_storage_review import review_digest,INSTALL_PHASES
+            work=root/"public-custody"; work.mkdir(mode=0o700)
+            remote=root/"fixture-public-anchors"; remote.mkdir(mode=0o700)
+            lock=work/"lock"; lock.touch(mode=0o600)
+            hs=dict(schema=1,journal=str(work/"journal"),lock=str(lock),
+                    plan="a"*64,attempt="b"*64)
+            hp=review_digest(hs)
+            latest=hist.initialize(hs,hp)
+            from capture_local import syncdir
+            def ack(value):
+                with (remote/hist.name(value["seq"])).open("xb") as f:
+                    f.write(hist.encode(value)); f.flush(); os.fsync(f.fileno())
+                syncdir(remote)
+                return dict(value)
+            def read():
+                return json.loads(sorted(remote.iterdir())[-1].read_bytes())
+            ack(latest)
+            for phase in INSTALL_PHASES[1:5]:
+                latest=hist.advance(hs,hp,latest,phase); ack(latest)
+            auth=dict(schema=1,history=hp,latest=latest,attempt="c"*64,route=custody_pin)
+            def held():
+                assert check(False)["loaded_route_verified"]
+                try:
+                    check()
+                except RuntimeError as e:
+                    assert str(e)=="Public ping status rejected",str(e)
+                else:
+                    raise AssertionError("Proxy not held")
+            def opened():
+                assert (hist.public_path(work/"journal")/"001-attempted.json").is_file()
+                start_proxy()
+            def verified():
+                assert check()["https_observed"]
+            def failure_hold():
+                stop_proxy(); held()
+            def invoke():
+                return hist.restore_public(hs,hp,auth,review_digest(auth),
+                    read_anchor=read,acknowledge=ack,verify_held=held,open_ingress=opened,
+                    verify_public=verified,hold_on_failure=failure_hold)
+            result=invoke()
+            assert result["anchor"]["seq"]==6 and read()==result["anchor"]
+            assert hist.verify_public_history(hs,hp,read())==read()
+            try:
+                invoke()
+            except RuntimeError as e:
+                assert "Prior public attempt" in str(e)
+            else:
+                raise AssertionError("Public restoration replay accepted")
             assert check()["https_observed"]
+            print("PASS: Actual Caddy TLS public restoration through durable attempted and verified phase6 gate",flush=True)
             # Drift the actual loaded config while retaining functional ping.
             changed=copy.deepcopy(config)
             changed["apps"]["http"]["servers"]["ccpc"]["routes"].insert(0,
