@@ -40,6 +40,10 @@ jobs:
         working-directory: scripts/backup_manager
         run: sudo -n env GITHUB_ACTIONS=true unshare --mount --propagation private /usr/bin/python3 -B test_sites_storage_actual.py
 
+      - name: Actual guarded sites storage switch and interrupted anchor/path denial
+        working-directory: scripts/backup_manager
+        run: sudo -n env GITHUB_ACTIONS=true RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" unshare --mount --propagation private /usr/bin/python3 -B test_sites_migration_actual.py
+
       - name: Extract disposable Caddy binary from Ubuntu archive (no installation)
         run: |
           mkdir "$RUNNER_TEMP/ccpc-caddy"

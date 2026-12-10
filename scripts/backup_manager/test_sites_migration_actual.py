@@ -1,0 +1,133 @@
+"""Actual isolated ext4 storage-switch component; synthetic hold/anchor custody."""
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+import installation_history as history
+from sites_migration import execute
+from sites_storage_review import dev, original_evidence, compare, review_digest
+
+
+def run(*args):
+    return subprocess.run(args, check=True, capture_output=True, timeout=60).stdout.decode().strip()
+
+
+def denied(fn, message):
+    try:
+        fn()
+    except RuntimeError as e:
+        assert message in str(e), str(e)
+    else:
+        raise AssertionError("Unsafe migration accepted")
+
+
+def exercise(failure):
+    with tempfile.TemporaryDirectory(prefix="ccpc-migration-ci-") as temp:
+        root = Path(temp)
+        sites = root / "sites"
+        sites.mkdir()
+        work = root / "private"
+        work.mkdir(mode=0o700)
+        anchors = root / "anchors"
+        anchors.mkdir(mode=0o700)
+        lock = root / "maintenance.lock"
+        lock.touch(mode=0o600)
+        f = sites / "attachment"
+        f.write_bytes(b"synthetic migration attachment")
+        f.chmod(0o640)
+        os.chown(f, 1000, 1000)
+        os.setxattr(f, "user.ccpc", b"fixture")
+        os.link(f, sites / "hardlink")
+        (sites / "assets").symlink_to("/synthetic/assets")
+        for p in (f, sites / "assets", sites):
+            os.utime(p, ns=(1700000000123456789, 1700000000123456789),
+                     follow_symlinks=False)
+        baseline = original_evidence(sites)
+        image = root / "fresh.img"
+        with image.open("xb") as out:
+            out.truncate(64 * 1024**2)
+        run("mkfs.ext4", "-q", "-F", str(image))
+        loop = Path(run("losetup", "--find", "--show", str(image)))
+        try:
+            fsid = run("blkid", "-p", "-s", "UUID", "-o", "value", str(loop))
+            s = loop.stat()
+            device = "%d:%d" % (os.major(s.st_rdev), os.minor(s.st_rdev))
+            plan = dict(schema=1, sites=str(sites), retained=str(work / "original"),
+                        original=baseline, device=device, protected=dev(sites))
+            hs = dict(schema=1, journal=str(work / "journal"), lock=str(lock),
+                      plan=review_digest(plan), attempt="b"*64)
+            scope = dict(schema=1, block=str(loop), fs_uuid=fsid,
+                         stage=str(work / "stage"), history=hs,
+                         history_pin=review_digest(hs))
+            pin = review_digest(scope)
+
+            def held():
+                # Fixture-only: no application/ingress or remote writer.
+                if failure == "after-rename" and (work / "original").exists():
+                    raise RuntimeError("fixture held check lost after rename")
+
+            def block_check(block, d, u):
+                assert block == loop and d == device and u == fsid
+                assert run("losetup", "--noheadings", "--output", "BACK-FILE",
+                           str(loop)) == str(image)
+
+            def ack(anchor):
+                if failure == "anchor" and anchor["seq"] == 3:
+                    return {}
+                p = anchors / ("%03d" % anchor["seq"])
+                with p.open("xb") as f:
+                    f.write(history.encode(anchor))
+                    f.flush()
+                    os.fsync(f.fileno())
+                return dict(anchor)
+
+            def invoke(p=pin):
+                return execute(scope, p, plan, verify_held=held,
+                               verify_block=block_check, acknowledge=ack)
+
+            denied(lambda: invoke("0"*64), "Migration scope mismatch")
+            assert not (work / "journal").exists()
+            if failure:
+                denied(invoke, "Independent anchor" if failure == "anchor"
+                       else "fixture held check lost")
+                assert history.scan(work / "journal", scope["history_pin"])["seq"] == 3
+                if failure == "anchor":
+                    assert original_evidence(sites) == baseline
+                    assert not (work / "original").exists()
+                    assert not (anchors / "003").exists()
+                else:
+                    assert not sites.exists()
+                    assert original_evidence(work / "original") == baseline
+                    assert (anchors / "003").exists()
+                # Neither rerun may progress or restore the original.
+                denied(invoke, "Prior migration attempt" if failure == "anchor"
+                       else "fixture held check lost")
+                print("PASS: Storage switch failure preserved at " + failure, flush=True)
+            else:
+                result = invoke()
+                assert result["status"] == "MOUNTED_VERIFIED_HELD"
+                assert not result["admission_authorized"] and not result["deployment_authorized"]
+                assert result["anchor"]["seq"] == 4
+                assert (anchors / "004").read_bytes() == history.encode(result["anchor"])
+                assert compare(work / "original", sites)["verified"]
+                assert original_evidence(work / "original") == baseline
+                denied(invoke, "Prior migration attempt")
+                print("PASS: Actual ext4 guarded copy, durable phase anchors and retained-original path switch", flush=True)
+        finally:
+            # Only the disposable fixture's own exact loop mount and image.
+            from sites_migration import mounts
+            for m in mounts():
+                if m.point in (sites, work / "stage") and m.device == device:
+                    run("umount", str(m.point))
+            run("losetup", "-d", str(loop))
+
+
+if __name__ == "__main__":
+    assert os.environ.get("GITHUB_ACTIONS") == "true"
+    assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    assert os.geteuid() == 0
+    assert Path("/proc/self/ns/mnt").readlink() != Path("/proc/1/ns/mnt").readlink()
+    assert not any("shared:" in x or "master:" in x for x in
+                   Path("/proc/self/mountinfo").read_text().splitlines())
+    for failure in (None, "anchor", "after-rename"):
+        exercise(failure)
