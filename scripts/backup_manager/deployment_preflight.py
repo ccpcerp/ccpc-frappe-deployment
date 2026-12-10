@@ -323,3 +323,99 @@ def review_daily_with_policy(config,config_pin,scope,pin,now,policy,policy_pin,*
                 artifact_byte_limit=checked["max_bytes"],
                 cooperative_seconds_limit=checked["max_seconds"],
                 hard_timeout_verified=False,policy_custody_established=False)
+
+
+class DailyReviewWorker:
+    """One-shot supervised READ-ONLY review, not a live installed controller.
+
+    The worker acquires and releases its own existing maintenance lock in
+    review_daily_with_policy. A timeout revokes the parent's result, not the
+    worker's lock. Do not kill, unlock, remount or start another operation
+    on timeout. A blocked worker can remain alive with the lock held.
+    Caller must own a private NAS mount namespace and single-threaded
+    controller; external process/cgroup custody and operator reconciliation
+    remain mandatory before live use. No automatic retry or scheduler.
+    """
+    def __init__(self):
+        self.used=False
+        self.pid=None
+        self.exit_status=None
+
+    def poll_exit(self):
+        if self.pid is not None:
+            got,status=os.waitpid(self.pid,os.WNOHANG)
+            if got:
+                self.pid=None
+                self.exit_status=status
+        return self.exit_status
+
+    def run(self,config,config_pin,scope,pin,now,policy,policy_pin,*,advance=False):
+        import json
+        import select
+        import time
+        need(not self.used,"Daily review worker already consumed; HOLD")
+        self.used=True
+        need(len(os.listdir("/proc/self/task"))==1,"Single-threaded review controller required")
+        need(type(policy) is dict and hex_digest(policy_pin)
+             and digest(policy)==policy_pin
+             and type(policy.get("max_seconds")) is int
+             and 1<=policy["max_seconds"]<=86400,"Daily worker policy mismatch")
+        deadline=time.monotonic()+policy["max_seconds"]
+        limit=8*1024*1024
+        r,w=os.pipe2(os.O_CLOEXEC)
+        try:
+            self.pid=os.fork()
+            if self.pid==0:
+                os.close(r)
+                try:
+                    need(time.monotonic()<deadline,"Daily worker deadline elapsed")
+                    result=review_daily_with_policy(config,config_pin,scope,pin,now,
+                                                    policy,policy_pin,advance=advance)
+                    raw=json.dumps(result,sort_keys=True,separators=(",",":"),
+                                   allow_nan=False).encode()
+                    need(0<len(raw)<=limit,"Daily worker result exceeds limit")
+                    view=memoryview(raw)
+                    while view:
+                        written=os.write(w,view)
+                        need(written>0,"Daily worker result truncated")
+                        view=view[written:]
+                    os._exit(0)
+                except BaseException:
+                    os._exit(1)
+            os.close(w)
+            w=None
+            raw=bytearray()
+            while True:
+                remaining=deadline-time.monotonic()
+                if remaining<=0:
+                    raise TimeoutError("Daily review deadline; HOLD worker/lock state uncertain")
+                ready,_,_=select.select([r],[],[],remaining)
+                if not ready:
+                    raise TimeoutError("Daily review deadline; HOLD worker/lock state uncertain")
+                part=os.read(r,min(65536,limit+1-len(raw)))
+                if not part:
+                    break
+                raw.extend(part)
+                need(len(raw)<=limit,"Oversized daily worker result; HOLD")
+            while self.poll_exit() is None:
+                if time.monotonic()>=deadline:
+                    raise TimeoutError("Daily review worker exit uncertain; HOLD")
+                time.sleep(.01)
+            if time.monotonic()>=deadline:
+                raise TimeoutError("Daily review deadline; HOLD")
+            need(os.WIFEXITED(self.exit_status) and os.WEXITSTATUS(self.exit_status)==0,
+                 "Daily review worker failed; HOLD")
+            result=json.loads(raw)
+            need(type(result) is dict and result.get("verification_policy")==policy_pin
+                 and result.get("configuration")==config_pin
+                 and result.get("hard_timeout_verified") is False
+                 and result.get("policy_custody_established") is False
+                 and digest(policy)==policy_pin and digest(config)==config_pin and digest(scope)==pin,
+                 "Daily review worker result or scope mismatch; HOLD")
+            return result
+        finally:
+            os.close(r)
+            if w is not None:
+                os.close(w)
+            # No signal or unlock: an uninterruptible read-only child must
+            # retain its own lock until it really exits. Caller can poll_exit.

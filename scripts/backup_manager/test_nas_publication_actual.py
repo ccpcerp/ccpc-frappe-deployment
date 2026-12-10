@@ -142,6 +142,19 @@ def exercise_combined_review(root,local,receipt,*,legacy=None,legacy_remote=None
             assert verify(copied,receipt["target"])==receipt
         assert not any(r["source"]==nas_mount.SHARE for r in nas_mount.records())
         print("PASS: Independently pinned daily review budget policy; wrong pin/scope/mode and exhaustion denied",flush=True)
+        from deployment_preflight import DailyReviewWorker
+        import json
+        worker=DailyReviewWorker()
+        actual=worker.run(config,cp,scope,pin,now,policy,policy_pin)
+        assert actual==json.loads(json.dumps(bounded_result))
+        assert worker.pid is None and worker.exit_status==0
+        reject(lambda:worker.run(config,cp,scope,pin,now,policy,policy_pin),
+               RuntimeError,"already consumed")
+        assert not any(r["source"]==nas_mount.SHARE for r in nas_mount.records())
+        with exclusive_lock(lock):
+            assert verify(copied,receipt["target"])==receipt
+        print("PASS: Actual supervised read-only daily review with encrypted SMB, worker exit and lock release",flush=True)
+
         print("PASS: Locked shared artifact budget across repeated daily, historical and RO SMB verification; exhaustion preserves evidence and releases lock",flush=True)
         if legacy is not None:
             baseline=dict(scope,expected=[])

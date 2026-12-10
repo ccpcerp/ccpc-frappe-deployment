@@ -181,5 +181,59 @@ class PublicationTests(unittest.TestCase):
             publish(self.local, self.receipt, bad_mount, lambda *a: "local")
 
 
+
+class DailyWorkerTests(unittest.TestCase):
+    def test_timeout_does_not_release_actual_worker_lock(self):
+        import os
+        import select
+        import time
+        from datetime import datetime,timezone
+        from unittest.mock import patch
+        from boot_identity import digest
+        from deployment_preflight import DailyReviewWorker
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            lock=root/"lock"
+            lock.touch(mode=0o600)
+            config={"fixture":"config"}
+            scope={"fixture":"scope"}
+            cp,sp=digest(config),digest(scope)
+            policy={"max_seconds":1}
+            pin=digest(policy)
+            r,w=os.pipe()
+            worker=DailyReviewWorker()
+            def blocked(*args,**kwargs):
+                with exclusive_lock(lock):
+                    (root/"entered").touch()
+                    # Bounded fixture-only pause; parent releases explicitly.
+                    ready,_,_=select.select([r],[],[],5)
+                    if ready:
+                        os.read(r,1)
+                    return {"verification_policy":pin,"configuration":cp,
+                            "hard_timeout_verified":False,"policy_custody_established":False}
+            try:
+                with patch("deployment_preflight.review_daily_with_policy",side_effect=blocked):
+                    with self.assertRaises(TimeoutError):
+                        worker.run(config,cp,scope,sp,datetime.now(timezone.utc),policy,pin)
+                self.assertTrue((root/"entered").is_file())
+                self.assertIsNone(worker.poll_exit())
+                with self.assertRaises(BlockingIOError):
+                    with exclusive_lock(lock):
+                        self.fail("Timed-out worker lost its lock")
+                with self.assertRaisesRegex(RuntimeError,"already consumed"):
+                    worker.run(config,cp,scope,sp,datetime.now(timezone.utc),policy,pin)
+            finally:
+                os.write(w,b"x")
+                end=time.monotonic()+6
+                while worker.pid is not None and time.monotonic()<end:
+                    worker.poll_exit()
+                    time.sleep(.01)
+                os.close(r)
+                os.close(w)
+            self.assertIsNone(worker.pid)
+            with exclusive_lock(lock):
+                pass
+
+
 if __name__ == "__main__":
     unittest.main()
