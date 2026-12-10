@@ -320,3 +320,86 @@ class StorageGuard:
             self.initial = current
         need(current == self.initial, "Boot storage continuity lost")
         return current
+
+
+class MigrationStorageGuard:
+    """Concrete read-only block and mounted evidence for initial migration.
+
+    Exact independent storage/plan pins, live active LVM mapping, uncached
+    filesystem signature and protected-path continuity. verify_block matches
+    sites_migration.execute's callback; verify_mounted is an additional
+    first-write precondition. Neither activates nor mounts an LV, proves
+    writer exclusion, authenticates caller-supplied daemon roles, or starts
+    an application. The live controller must bind a complete authenticated
+    DaemonInspector and separately enforce actual hold and route evidence.
+    """
+    def __init__(self,scope,pin,plan,plan_pin,inspect_identities):
+        from sites_storage_review import review_digest
+        validate_storage_scope(scope,pin)
+        need(type(plan) is dict and set(plan)==
+             {"schema","sites","retained","original","device","protected"}
+             and type(plan["schema"]) is int and plan["schema"]==1
+             and review_digest(plan)==plan_pin and plan["sites"]==scope["sites"]
+             and isinstance(plan["device"],str) and isinstance(plan["protected"],str)
+             and re.fullmatch(r"[0-9]+:[0-9]+",plan["device"])
+             and re.fullmatch(r"[0-9]+:[0-9]+",plan["protected"])
+             and plan["device"]!=plan["protected"] and callable(inspect_identities),
+             "Migration storage plan mismatch")
+        self.scope,self.pin,self.plan,self.plan_pin=scope,pin,plan,plan_pin
+        self.mounted=StorageGuard(scope,pin,inspect_identities)
+        self.initial=None
+
+    def verify_block(self,block,device,fs_uuid):
+        import subprocess
+        from boot_evidence import kernel_boot_id
+        from sites_storage_review import review_digest,dev
+        def snapshot():
+            validate_storage_scope(self.scope,self.pin)
+            need(review_digest(self.plan)==self.plan_pin
+                 and self.plan["sites"]==self.scope["sites"]
+                 and Path(block).is_absolute()
+                 and Path(block).resolve(strict=True)==Path(block)
+                 and Path(self.scope["block"]).resolve(strict=True)==Path(block)
+                 and device==self.plan["device"] and fs_uuid==self.scope["fs_uuid"],
+                 "Migration block scope mismatch")
+            st=Path(block).stat()
+            need(stat.S_ISBLK(st.st_mode),"Migration block is not a block device")
+            mapping=verify_linear_lv(block,self.scope["pv"],self.scope["vg_uuid"],
+                                     self.scope["lv_uuid"],self.scope["pv_uuid"],
+                                     self.scope["offset"],self.scope["sectors"])
+            need(mapping==device,"Migration block device mismatch")
+            paths=tuple(Path(p) for p in self.scope["protected_paths"])
+            protected=[]
+            for p in paths:
+                need(p.resolve(strict=True)==p,"Protected path not canonical")
+                s=p.stat()
+                protected.append((s.st_dev,s.st_ino,dev(p)))
+            need(device not in {x[2] for x in protected}
+                 and dev(Path(self.plan["sites"]).parent)==self.plan["protected"]
+                 and dev(Path(self.plan["retained"]).parent)==self.plan["protected"],
+                 "Migration protected storage mismatch")
+            raw=subprocess.run(("/usr/sbin/blkid","-p","-s","UUID","-s","TYPE",
+                                "-o","export",str(block)),capture_output=True,timeout=10,
+                               env={"LC_ALL":"C","PATH":"/usr/sbin:/usr/bin"})
+            need(raw.returncode==0,"Migration filesystem signature unavailable")
+            fields=raw.stdout.decode().splitlines()
+            need(fields.count("UUID="+fs_uuid)==1 and fields.count("TYPE=ext4")==1
+                 and sum(x.startswith("UUID=") for x in fields)==1
+                 and sum(x.startswith("TYPE=") for x in fields)==1,
+                 "Migration filesystem UUID/type mismatch")
+            return (kernel_boot_id(),st.st_dev,st.st_ino,st.st_rdev,mapping,tuple(protected))
+        first=snapshot()
+        need(snapshot()==first,"Migration storage evidence changed")
+        if self.initial is None:
+            self.initial=first
+        need(first==self.initial,"Migration block or protected storage continuity lost")
+
+    def verify_mounted(self):
+        """Use immediately before first possible write, together with hold."""
+        block=Path(self.scope["block"]).resolve(strict=True)
+        self.verify_block(block,self.plan["device"],self.scope["fs_uuid"])
+        self.mounted()
+        m=verify_mount(self.scope["sites"],self.plan["device"],
+                       self.plan["protected"],"rw")
+        need({"nosuid","nodev"}<=m.options,"Unsafe migrated sites mount flags")
+        self.verify_block(block,self.plan["device"],self.scope["fs_uuid"])

@@ -790,21 +790,35 @@ def main():
             print("PASS: Actual exact linear mapping, scoped PV UUID and offset/length; wrong PV/offset/size rejected",flush=True)
             run("mkfs.ext4","-q",str(block))
             fsid=run("blkid","-p","-s","UUID","-o","value",str(block))
-            run("mount","-t","ext4","-o","nosuid,nodev",str(block),str(mount)); mounted=True
-            assert verify_boot_mount(mount,block,("/",root),fsid)==d
-            assert dev(mount)==d
-            from storage_identity import StorageGuard, process_identity
+            from storage_identity import StorageGuard, MigrationStorageGuard, process_identity
             from boot_identity import digest
+            from sites_storage_review import original_evidence,review_digest
             scope=dict(schema=1,sites=str(mount),block=str(block),pv=loop,vg_uuid=vgid,
                        lv_uuid=lvid,pv_uuid=pvid,offset=offset,sectors=sectors,fs_uuid=fsid,
                        protected_paths=["/",str(root)],daemon_roles=["fixture"])
+            plan=dict(schema=1,sites=str(mount),retained=str(root/"retained"),
+                      original=original_evidence(mount),device=d,protected=dev(root))
+            provider=MigrationStorageGuard(scope,digest(scope),plan,review_digest(plan),
+                                           lambda:{"fixture":process_identity(os.getpid())})
+            assert provider.verify_block(block.resolve(),d,fsid) is None
+            reject(lambda:provider.verify_block(block.resolve(),d,"0"*36))
+            reject(lambda:provider.verify_block(Path(loop),d,fsid))
+            reject(provider.verify_mounted)
+            run("mount","-t","ext4","-o","nosuid,nodev",str(block),str(mount)); mounted=True
+            assert verify_boot_mount(mount,block,("/",root),fsid)==d
+            assert dev(mount)==d
+            assert provider.verify_mounted() is None
+            assert provider.verify_block(block.resolve(),d,fsid) is None
+            print("PASS: Actual migration block provider before mount and mounted first-write evidence; wrong block, UUID and absent mount denied",flush=True)
             guard=StorageGuard(scope,digest(scope),lambda: {"fixture":process_identity(os.getpid())})
             assert guard()==guard()
             reject(lambda:StorageGuard(scope,"0"*64,lambda: {})())
             run("mount","-o","remount,ro",str(mount))
             reject(guard)
+            reject(provider.verify_mounted)
             run("mount","-o","remount,rw",str(mount))
             assert guard()==guard()
+            assert provider.verify_mounted() is None
             print("PASS: Actual pinned combined storage and process view; wrong scope and RO mount rejected",flush=True)
             exercise_release_writers(root,mount,scope)
             (mount/"fixture").write_bytes(b"disposable")

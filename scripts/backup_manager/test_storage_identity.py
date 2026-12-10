@@ -76,6 +76,23 @@ class StorageIdentityTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 validate_storage_scope(bad, digest(bad))
 
+    def test_migration_guard_binds_storage_and_plan(self):
+        from boot_identity import digest
+        from sites_storage_review import review_digest
+        from storage_identity import MigrationStorageGuard
+        scope=dict(schema=1,sites="/srv/sites",block="/dev/vg/lv",pv="/dev/sda1",
+                   vg_uuid=VG,lv_uuid=LV,pv_uuid=VG,offset=2048,sectors=131072,
+                   fs_uuid="00000000-0000-0000-0000-000000000001",
+                   protected_paths=["/","/var/lib/docker"],daemon_roles=["dockerd"])
+        plan=dict(schema=1,sites="/srv/sites",retained="/srv/retained",
+                  original={},device="253:9",protected="253:0")
+        MigrationStorageGuard(scope,digest(scope),plan,review_digest(plan),lambda:{})
+        for bad in (dict(plan,sites="/other"),dict(plan,protected=plan["device"])):
+            with self.assertRaisesRegex(RuntimeError,"Migration storage plan mismatch"):
+                MigrationStorageGuard(scope,digest(scope),bad,review_digest(bad),lambda:{})
+        with self.assertRaisesRegex(RuntimeError,"Migration storage plan mismatch"):
+            MigrationStorageGuard(scope,digest(scope),plan,"0"*64,lambda:{})
+
     def test_guard_never_rebinds(self):
         from unittest.mock import patch
         from boot_identity import digest
