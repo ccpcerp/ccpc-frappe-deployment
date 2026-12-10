@@ -78,3 +78,86 @@ def assess(now, target, local, nas, attempted_slot=None):
             "local_current": bool(lc), "nas_current": bool(nc),
             "alert_required": decision != "CURRENT_PAIR_VERIFIED",
             "capture_authorized": False, "deletion_authorized": False}
+
+
+def propose_inventory_advance(now,target,previous,previous_pin,expected,local,nas,history):
+    """Pure append-only candidate for an independently reviewed schema2 scope.
+
+    All supplied evidence must be independently authenticated, with fresh
+    local/NAS byte verification, complete journal inventory and shared lock.
+    This does not establish custody, write a pin, or authorize a scheduler.
+    Require an exact one-slot append and preserve the entire previous scope;
+    ambiguous or missing copies require reconciliation, not automatic advance.
+    """
+    from boot_identity import digest
+    from boot_history import TERMINAL
+    from datetime import date
+    from copy import deepcopy
+    now=aware(now)
+    due=slot(now)
+    check(isinstance(target,str) and re.fullmatch("[0-9a-f]{64}",target),
+          "invalid target")
+    check(type(previous) is dict and set(previous)==
+          {"schema","configuration","expected","historical"}
+          and type(previous["schema"]) is int and previous["schema"]==2
+          and isinstance(previous["configuration"],str)
+          and re.fullmatch("[0-9a-f]{64}",previous["configuration"])
+          and isinstance(previous_pin,str) and digest(previous)==previous_pin
+          and type(previous["historical"]) is list and len(previous["historical"])<=10000,
+          "invalid previous inventory pin")
+    def daily_rows(rows):
+        check(type(rows) in (list,tuple) and len(rows)<=10000,
+              "invalid inventory length")
+        result=latest(rows,target,now)
+        days=[slot(stamp).date().isoformat() for stamp,r in result.values()]
+        check(all(r["class"]=="daily" for _,r in result.values())
+              and days==sorted(set(days)),"daily receipts not uniquely ordered by slot")
+        return result,days
+    check(type(previous["expected"]) is list,"invalid previous expected inventory")
+    before,before_days=daily_rows(previous["expected"])
+    after,after_days=daily_rows(expected)
+    check(len(after)==len(before)+1
+          and list(expected[:-1])==previous["expected"]
+          and after_days[-1]==due.date().isoformat(),
+          "inventory must append one current receipt without altering history")
+    historical_ids=set()
+    for r in previous["historical"]:
+        check(type(r) is dict and set(r)=={"target","run_id","manifest","class","captured_at"}
+              and isinstance(r["target"],str) and re.fullmatch("[0-9a-f]{64}",r["target"])
+              and isinstance(r["run_id"],str) and re.fullmatch("[0-9a-f]{32}",r["run_id"])
+              and isinstance(r["manifest"],str) and re.fullmatch("[0-9a-f]{64}",r["manifest"])
+              and r["class"] in ("daily","pre-upgrade")
+              and aware(datetime.fromisoformat(r["captured_at"]))<=now
+              and r["run_id"] not in historical_ids,"invalid historical receipt")
+        historical_ids.add(r["run_id"])
+    check(not historical_ids.intersection(after),"duplicate historical/current run")
+    check(type(history) in (list,tuple) and len(history)<=10000,
+          "invalid journal inventory")
+    observed={}
+    for entry in history:
+        check(type(entry) in (list,tuple) and len(entry)==2
+              and type(entry[0]) is str and type(entry[1]) in (list,tuple),
+              "invalid journal entry")
+        day,phases=entry
+        check(date.fromisoformat(day).isoformat()==day and day<=due.date().isoformat()
+              and day not in observed and len(phases)<=80
+              and all(type(p) is str for p in phases),"invalid journal slot")
+        path=tuple(phases)
+        check(path in TERMINAL["daily"],"unresolved daily journal")
+        observed[day]=path
+    eligible={d for d,p in observed.items() if p[-1] in
+              ("NAS_VERIFIED","NAS_FAILED_LOCAL_PRESERVED")}
+    check(eligible==set(after_days) and observed[due.date().isoformat()][-1]=="NAS_VERIFIED",
+          "expected inventory does not match completed journal")
+    # NAS enumeration may be ordered by run ID, not capture date.
+    for rows in (local,nas):
+        check(type(rows) in (tuple,list) and len(rows)<=10000,"invalid verified inventory")
+        verified=latest(rows,target,now)
+        check(verified==after,"incomplete or mismatched verified backup pair")
+    candidate=deepcopy(previous)
+    candidate["expected"]=deepcopy(list(expected))
+    return {"status":"INVENTORY_ADVANCE_CANDIDATE_ONLY","previous_pin":previous_pin,
+            "candidate":candidate,"candidate_pin":digest(candidate),
+            "custody_established":False,"advance_authorized":False,
+            "capture_authorized":False,"publication_authorized":False,
+            "deletion_authorized":False,"replay_authorized":False}
