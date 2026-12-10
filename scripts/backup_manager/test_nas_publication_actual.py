@@ -407,6 +407,49 @@ admin users = root
                            RuntimeError,"duplicate expected NAS receipt")
                     assert verify(share/"daily"/local.name,target)==receipt
                     print("PASS: Actual fresh encrypted RO NAS inventory, missing/unknown/duplicate receipt handling",flush=True)
+                    # Explicitly pinned preserved entries are inspected separately;
+                    # ordinary backup inventory still denies them.
+                    import hashlib
+                    from boot_identity import digest
+                    from publish_nas import review_preserved_entries
+                    partial_name=".partial-"+"f"*32
+                    partial_dir=share/"daily"/partial_name
+                    partial_dir.mkdir()
+                    payload=b"synthetic interrupted bytes"
+                    (partial_dir/"database.sql.gz").write_bytes(payload)
+                    (partial_dir/"COMPLETE").write_bytes(b"")
+                    scope={"schema":1,"target":target,"complete":[receipt["run_id"]],
+                           "preserved":{partial_name:{"kind":"partial","members":{
+                               "database.sql.gz":{"bytes":len(payload),"sha256":hashlib.sha256(payload).hexdigest()},
+                               "COMPLETE":{"bytes":0,"sha256":hashlib.sha256(b"").hexdigest()}}}},
+                           "byte_budget":len(payload)}
+                    pin=digest(scope)
+                    def reconcile():
+                        return review_preserved_entries(scope,pin,local.parent,mount,adapter.assert_mount)
+                    observed=reconcile()
+                    assert observed["bytes_verified"]==len(payload) and observed["preserved_count"]==1
+                    assert not any(observed[k] for k in ("complete_backups_verified","inventory_admission_authorized",
+                               "publication_authorized","deletion_authorized","replay_authorized"))
+                    reject(lambda:review_nas_inventory(target,[receipt],local.parent,mount,adapter.assert_mount),
+                           RuntimeError,"Unexpected NAS inventory")
+                    reject(lambda:review_preserved_entries(scope,"0"*64,local.parent,mount,adapter.assert_mount),
+                           RuntimeError,"scope mismatch")
+                    limited=dict(scope,byte_budget=len(payload)-1)
+                    reject(lambda:review_preserved_entries(limited,digest(limited),local.parent,mount,adapter.assert_mount),
+                           RuntimeError,"byte budget")
+                    (partial_dir/"database.sql.gz").write_bytes(b"x"*len(payload))
+                    reject(reconcile,RuntimeError,"bytes changed or mismatch")
+                    (partial_dir/"database.sql.gz").write_bytes(payload)
+                    unknown=partial_dir/"unexpected"
+                    unknown.write_bytes(b"fixture")
+                    reject(reconcile,RuntimeError,"directory mismatch")
+                    unknown.unlink() # disposable fixture only
+                    assert reconcile()==observed
+                    assert (partial_dir/"database.sql.gz").read_bytes()==payload
+                    assert modes[-1][0]=="ro" and not any(r["source"]==remote for r in nas_mount.records())
+                    partial_dir.rename(root/"preserved-partial-fixture")
+                    assert verify(share/"daily"/local.name,target)==receipt
+                    print("PASS: Actual encrypted RO preserved partial reconciliation; pin, budget, tamper and inventory denial; no admission",flush=True)
                     exercise_combined_review(root,local,receipt)
                     # An independently pinned earlier-generation backup is
                     # verified separately and never counted as today's pair.

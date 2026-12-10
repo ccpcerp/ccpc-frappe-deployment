@@ -188,3 +188,115 @@ def review_nas_inventory(target,expected,local_root,mount,assert_mount,*,histori
             "historical_missing":tuple(sorted(missing&historical_ids)),
             "nas_live_verified":True,"publication_authorized":False,
             "deletion_authorized":False,"replay_authorized":False}
+
+
+def review_preserved_entries(scope,pin,local_root,mount,assert_mount):
+    """Separate read-only reconciliation of explicitly pinned nonbackup entries.
+
+    Never relax review_nas_inventory or count these as backup copies. The
+    independent reviewer supplies exact names, member sizes/hashes and budget;
+    this is not discovery, deletion, cleanup, replay or scheduling authority.
+    The caller holds the shared maintenance lock and authenticates the scope
+    and private NAS mount; remote writer exclusion remains a prerequisite.
+    """
+    import hashlib
+    from boot_identity import digest
+    hex64=lambda v:type(v) is str and re.fullmatch("[0-9a-f]{64}",v) is not None
+    runid=lambda v:type(v) is str and re.fullmatch("[0-9a-f]{32}",v) is not None
+    need(type(scope) is dict and set(scope)==
+         {"schema","target","complete","preserved","byte_budget"}
+         and type(scope["schema"]) is int and scope["schema"]==1
+         and hex64(scope["target"]) and hex64(pin) and digest(scope)==pin
+         and type(scope["byte_budget"]) is int and 0<=scope["byte_budget"]<=64*1024*1024,
+         "Preserved inventory scope mismatch")
+    complete=scope["complete"]
+    extras=scope["preserved"]
+    need(type(complete) is list and len(complete)<=10000
+         and all(runid(n) for n in complete) and complete==sorted(set(complete))
+         and type(extras) is dict and 0<len(extras)<=100
+         and len(complete)+len(extras)<=10000,"Invalid preserved inventory")
+    total=0
+    for name,entry in extras.items():
+        need(type(name) is str and type(entry) is dict and set(entry)=={"kind","members"}
+             and ((entry["kind"]=="partial" and re.fullmatch(r"\.partial-[0-9a-f]{32}",name))
+                  or (entry["kind"]=="test" and re.fullmatch(r"(?:test|fixture)-[A-Za-z0-9_-]{1,80}",name)))
+             and type(entry["members"]) is dict
+             and set(entry["members"])<=FILES|{"manifest.json","COMPLETE"},
+             "Invalid preserved entry")
+        for item in entry["members"].values():
+            need(type(item) is dict and set(item)=={"bytes","sha256"}
+                 and type(item["bytes"]) is int and item["bytes"]>=0 and hex64(item["sha256"]),
+                 "Invalid preserved member")
+            total+=item["bytes"]
+    need(total<=scope["byte_budget"],"Preserved inventory exceeds byte budget")
+    local_root=Path(local_root)
+    private_dir(local_root)
+    local_id=(local_root.stat().st_dev,local_root.stat().st_ino)
+    need(local_root.is_absolute() and local_root.resolve()==local_root,"Unsafe local review root")
+    def fp(s):
+        return (s.st_dev,s.st_ino,s.st_mode,s.st_size,s.st_mtime_ns,s.st_ctime_ns,s.st_nlink)
+    read=0
+    with mount("ro") as root:
+        root=Path(root)
+        identity=assert_mount(root,"ro")
+        s=root.lstat()
+        root_id=(s.st_dev,s.st_ino)
+        need(identity is not None and stat.S_ISDIR(s.st_mode)
+             and root.is_absolute() and root.resolve()==root and s.st_dev!=local_id[0],
+             "Independent preserved review mount not established")
+        def inventory():
+            need(assert_mount(root,"ro")==identity
+                 and (root.lstat().st_dev,root.lstat().st_ino)==root_id,
+                 "Preserved review mount changed")
+            need(set(os.listdir(root))==set(complete)|set(extras),
+                 "Unreconciled preserved inventory; HOLD")
+        inventory()
+        for name,entry in sorted(extras.items()):
+            directory=root/name
+            fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:
+                first=fp(os.fstat(fd))
+                need(first[0]==root_id[0] and first==fp(directory.lstat())
+                     and set(os.listdir(fd))==set(entry["members"]),"Preserved directory mismatch")
+                observed={}
+                for member,item in sorted(entry["members"].items()):
+                    need(assert_mount(root,"ro")==identity,"Preserved review mount changed")
+                    with os.fdopen(os.open(member,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,
+                                           dir_fd=fd),"rb") as stream:
+                        before=os.fstat(stream.fileno())
+                        need(stat.S_ISREG(before.st_mode) and before.st_dev==root_id[0]
+                             and before.st_nlink==1 and before.st_size==item["bytes"],
+                             "Preserved member identity or size mismatch")
+                        h=hashlib.sha256()
+                        size=0
+                        while True:
+                            chunk=stream.read(min(1024*1024,item["bytes"]-size+1))
+                            if not chunk:
+                                break
+                            size+=len(chunk)
+                            read+=len(chunk)
+                            need(size<=item["bytes"] and read<=scope["byte_budget"],
+                                 "Preserved member grew or byte budget exceeded")
+                            h.update(chunk)
+                        need(size==item["bytes"] and h.hexdigest()==item["sha256"]
+                             and fp(before)==fp(os.fstat(stream.fileno()))==
+                                 fp(os.stat(member,dir_fd=fd,follow_symlinks=False)),
+                             "Preserved member bytes changed or mismatch")
+                        observed[member]=fp(before)
+                need(set(os.listdir(fd))==set(observed)
+                     and all(fp(os.stat(n,dir_fd=fd,follow_symlinks=False))==v
+                             for n,v in observed.items())
+                     and fp(os.fstat(fd))==first==fp(directory.lstat()),
+                     "Preserved directory changed")
+            finally:
+                os.close(fd)
+        inventory()
+        need(digest(scope)==pin and read==total,"Preserved review scope changed")
+    private_dir(local_root)
+    need((local_root.stat().st_dev,local_root.stat().st_ino)==local_id,
+         "Local preserved review root changed")
+    return {"status":"PRESERVED_ENTRIES_REVIEW_ONLY","scope":pin,
+            "preserved_count":len(extras),"bytes_verified":read,
+            "complete_backups_verified":False,"inventory_admission_authorized":False,
+            "publication_authorized":False,"deletion_authorized":False,
+            "replay_authorized":False}
