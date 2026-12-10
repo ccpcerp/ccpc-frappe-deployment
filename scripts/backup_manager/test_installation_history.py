@@ -161,6 +161,20 @@ class InstallationHistoryTests(unittest.TestCase):
         self.assertEqual(calls,[])
         self.assertEqual(remote["seq"],4)
 
+    def test_worker_requires_exact_held_lock(self):
+        from installation_history import NasAnchorWorker
+        fd=os.open(self.lock,os.O_RDWR)
+        try:
+            with self.assertRaisesRegex(RuntimeError,"not held"):
+                NasAnchorWorker(self.scope,self.pin,fd)
+            with exclusive_lock(self.lock) as owner:
+                with self.assertRaises(BlockingIOError):
+                    NasAnchorWorker(self.scope,self.pin,fd)
+                worker=NasAnchorWorker(self.scope,self.pin,owner)
+                self.assertFalse(worker.failed)
+        finally:
+            os.close(fd)
+
     def test_truncated_history_and_stale_anchor(self):
         old=copy.deepcopy(self.anchor)
         self.append("COPY_VERIFIED")

@@ -287,6 +287,163 @@ class NasAnchors:
         return previous
 
 
+def assert_inherited_lock(lock,fd):
+    """Verify actual inherited exclusive flock and exact existing lock inode."""
+    import fcntl
+    need(type(fd) is int and fd>=0,"Missing inherited lock descriptor")
+    s=os.fstat(fd)
+    need(stat.S_ISREG(s.st_mode) and s.st_uid==os.geteuid()
+         and not s.st_mode&0o077 and s.st_nlink==1
+         and ident(s)==ident(lock.lstat()),"Inherited lock identity mismatch")
+    contender=os.open(lock,os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK)
+    try:
+        need(ident(os.fstat(contender))==ident(s),"Maintenance lock replaced")
+        try:
+            fcntl.flock(contender,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            raise RuntimeError("Maintenance lock not held")
+        # A different owner's lock cannot satisfy this descriptor check.
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    finally:
+        os.close(contender)
+
+
+class NasAnchorWorker:
+    """Synchronous forked private-mount NAS adapter, review only.
+
+    The caller owns the existing exclusive lock descriptor, has authenticated
+    the exact loaded source package and operates a single-threaded controller.
+    Child inherits that same open-file-description flock; no unlock or reacquire
+    gap. Parent does not change its mount namespace. No daemon, retries, CLI
+    or production permission. Timeout/child error is uncertain custody: HOLD.
+    """
+    def __init__(self,scope,pin,lock_fd,*,timeout=240):
+        self.journal,self.lock=scope_paths(scope,pin)
+        need(type(timeout) is int and 1<=timeout<=360,"Invalid NAS worker timeout")
+        assert_inherited_lock(self.lock,lock_fd)
+        self.scope,self.pin,self.fd,self.timeout=scope,pin,lock_fd,timeout
+        self.failed=False
+
+    def _invoke(self,op,value=None):
+        import ctypes
+        import select
+        import signal
+        import time
+        from nas_mount import records
+        need(not self.failed,"Prior uncertain NAS worker; HOLD")
+        need(op in ("read","ack") and os.geteuid()==0
+             and len(os.listdir("/proc/self/task"))==1,
+             "NAS worker requires root single-threaded controller")
+        need(scope_paths(self.scope,self.pin)==(self.journal,self.lock),
+             "NAS worker scope changed")
+        assert_inherited_lock(self.lock,self.fd)
+        if op=="ack":
+            value=matched(self.journal,self.pin,value)
+        parent=os.getpid()
+        ns=os.readlink("/proc/self/ns/mnt")
+        r,w=os.pipe2(os.O_CLOEXEC)
+        pid=None
+        reaped=False
+        try:
+            pid=os.fork()
+            if pid==0:
+                os.close(r)
+                try:
+                    os.setsid()
+                    libc=ctypes.CDLL(None,use_errno=True)
+                    # Die if the controller disappears; verify race at setup.
+                    need(libc.prctl(1,signal.SIGKILL,0,0,0)==0
+                         and os.getppid()==parent,"NAS worker parent lost")
+                    need(libc.unshare(0x00020000)==0,"Private namespace creation failed")
+                    # MS_REC | MS_PRIVATE; no host propagation.
+                    libc.mount.argtypes=[ctypes.c_char_p,ctypes.c_char_p,ctypes.c_char_p,
+                                         ctypes.c_ulong,ctypes.c_void_p]
+                    need(libc.mount(None,b"/",None,16384|262144,None)==0,
+                         "Private namespace propagation failed")
+                    need(os.readlink("/proc/self/ns/mnt")!=ns and not any(
+                        any(x.startswith(("shared:","master:","propagate_from:"))
+                            for x in m["propagation"]) for m in records()),
+                         "NAS worker namespace not private")
+                    assert_inherited_lock(self.lock,self.fd)
+                    custody=NasAnchors(self.scope,self.pin)
+                    result=custody.read_latest() if op=="read" else custody.acknowledge(value)
+                    assert_inherited_lock(self.lock,self.fd)
+                    need(os.getppid()==parent,"NAS worker parent lost")
+                    raw=encode(result)
+                    need(0<len(raw)<=4096,"Invalid NAS worker result")
+                    need(os.write(w,raw)==len(raw),"NAS worker receipt truncated")
+                    os.close(w)
+                    os._exit(0)
+                except BaseException:
+                    # No secret-bearing tracebacks/child data on error.
+                    os._exit(1)
+            os.close(w)
+            w=None
+            end=time.monotonic()+self.timeout
+            raw=b""
+            while True:
+                remaining=end-time.monotonic()
+                need(remaining>0,"NAS worker timeout; HOLD")
+                ready,_,_=select.select([r],[],[],remaining)
+                need(bool(ready),"NAS worker timeout; HOLD")
+                part=os.read(r,4097-len(raw))
+                if not part:
+                    break
+                raw+=part
+                need(len(raw)<=4096,"Oversized NAS worker receipt")
+            while True:
+                got,status=os.waitpid(pid,os.WNOHANG)
+                if got:
+                    reaped=True
+                    break
+                need(time.monotonic()<end,"NAS worker exit timeout; HOLD")
+                time.sleep(.02)
+            need(os.WIFEXITED(status) and os.WEXITSTATUS(status)==0,
+                 "NAS worker failed; HOLD reconcile remote custody")
+            result=json.loads(raw)
+            need(type(result) is dict and encode(result)==raw and result.get("scope")==self.pin,
+                 "Invalid NAS worker receipt")
+            if op=="ack":
+                need(encode(result)==encode(value),"NAS worker acknowledgment mismatch")
+                matched(self.journal,self.pin,value)
+            assert_inherited_lock(self.lock,self.fd)
+            need(os.readlink("/proc/self/ns/mnt")==ns,"Controller mount namespace changed")
+            return result
+        except BaseException:
+            self.failed=True
+            if pid and not reaped:
+                # Only the exact child/process group created by this invocation.
+                try:
+                    os.killpg(pid,signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                try:
+                    os.kill(pid,signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                # Do not block indefinitely on uninterruptible CIFS I/O.
+                # Child retains inherited flock until exit. No replay.
+                until=time.monotonic()+2
+                while time.monotonic()<until:
+                    got,_=os.waitpid(pid,os.WNOHANG)
+                    if got:
+                        break
+                    time.sleep(.02)
+            raise
+        finally:
+            os.close(r)
+            if w is not None:
+                os.close(w)
+
+    def read_latest(self):
+        return self._invoke("read")
+
+    def acknowledge(self,value):
+        return self._invoke("ack",value)
+
+
 def first_write(scope,pin,authorization,authorization_pin,*,read_anchor,
                 acknowledge,verify_pre_start,start_apps,verify_started,hold_on_failure):
     """One-shot first-write coordination, NOT a live startup adapter.

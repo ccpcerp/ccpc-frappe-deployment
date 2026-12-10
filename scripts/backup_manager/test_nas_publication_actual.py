@@ -143,7 +143,7 @@ admin users = root
                 target="a"*64
                 with native_capture(root/"sets",site,target) as (cid,image,local,receipt), patch.object(nas_mount,"SHARE",remote),patch.object(nas_mount,"CREDENTIALS",credentials),patch.object(
                         nas_mount,"RUN",root/"mounts"),patch.object(nas_mount.NasMount,"preflight",staticmethod(preflight)):
-                    from installation_history import NasAnchors,initialize,advance,encode
+                    from installation_history import NasAnchors,NasAnchorWorker,initialize,advance,encode
                     from sites_storage_review import review_digest,INSTALL_PHASES
                     from hold_resume import exclusive_lock
                     journal=root/"private"/"installation-journal"
@@ -157,11 +157,20 @@ admin users = root
                     with exclusive_lock(lock):
                         assert custody.acknowledge(latest)==latest
                         reject(lambda:custody.acknowledge(latest),RuntimeError,"already present")
+                    parent_ns=Path("/proc/self/ns/mnt").readlink()
                     for phase in INSTALL_PHASES[1:5]:
                         latest=advance(scope,pin,latest,phase)
-                        with exclusive_lock(lock):
-                            assert custody.acknowledge(latest)==latest
-                            assert custody.read_latest()==latest
+                        with exclusive_lock(lock) as fd:
+                            worker=NasAnchorWorker(scope,pin,fd)
+                            assert worker.acknowledge(latest)==latest
+                            assert worker.read_latest()==latest
+                            assert Path("/proc/self/ns/mnt").readlink()==parent_ns
+                            assert not any(r["source"]==remote for r in nas_mount.records())
+                    with exclusive_lock(lock) as fd:
+                        worker=NasAnchorWorker(scope,pin,fd)
+                        reject(lambda:worker.acknowledge(latest),RuntimeError,"NAS worker failed")
+                        reject(worker.read_latest,RuntimeError,"Prior uncertain NAS worker")
+                    print("PASS: Actual synchronous private namespace NAS worker; inherited lock, unchanged parent namespace, failure latch",flush=True)
                     remote_dir=share/"installation-anchors"/("install-"+pin)
                     assert (remote_dir/"005.json").read_bytes()==encode(latest)
                     assert not list((share/"daily").iterdir())

@@ -62,7 +62,7 @@ def exclusive_lock(path):
         now = path.lstat()
         require((s.st_dev, s.st_ino) == (now.st_dev, now.st_ino),
                 "Maintenance lock replaced")
-        yield
+        yield fd
     finally:
         os.close(fd)
 
