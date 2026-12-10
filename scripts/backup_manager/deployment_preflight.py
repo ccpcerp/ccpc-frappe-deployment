@@ -161,3 +161,71 @@ def preflight(config,pinned):
                 "caddy_enrolled_listeners_observed":caddy is not None,
                 "caddy_complete_routes_verified":False,"rollback_verified":False,
                 "deployment_authorized":False,"replay_authorized":False}
+
+
+def review_daily_backups(config,config_pin,scope,pin,now):
+    """Read-only, independently pinned recurring backup evidence review.
+
+    Only current-target expected receipts; unknown/legacy/test remote entries
+    require separate reconciliation, never implicit exclusions. Caller must
+    provide independent snapshot authorization and a reviewed private NAS
+    namespace. No service mutation, capture, publication, delivery or pruning.
+    This is a point-in-time review, not a scheduled worker or admission gate.
+    """
+    from backup_alerts import event,plan_daily_alerts
+    from boot_evidence import local_daily_receipts
+    from daily_policy import aware,latest,slot
+    from nas_mount import NasMount
+    from publish_nas import review_nas_inventory
+    now=aware(now)
+    need(type(scope) is dict and set(scope)=={"schema","configuration","expected"}
+         and type(scope["schema"]) is int and scope["schema"]==1
+         and scope["configuration"]==config_pin and hex_digest(pin)
+         and digest(scope)==pin and type(scope["expected"]) is list
+         and len(scope["expected"])<=10000,"Daily review scope mismatch")
+    need(type(config) is dict and config.get("schema")==3,
+         "Installation-bound configuration required")
+    b=build_binding(config,config_pin)
+    expected=scope["expected"]
+    expected_rows=latest(expected,b.pinned,now)
+    with exclusive_lock(b.lock):
+        root_id=private(b.root)
+        record=b.record()
+        completion=b.installation.local()
+        epochs=b.history(record)
+        root=b.root/"daily"
+        def local():
+            return local_daily_receipts(root,b.pinned,record["ids"],
+                                        epochs={digest(e) for e in epochs.values()})
+        first=local()
+        need(list(first["expected"])==expected,
+             "Expected daily receipt inventory differs from independent pin")
+        adapter=NasMount()
+        remote=review_nas_inventory(b.pinned,expected,root,adapter.mount,adapter.assert_mount)
+        need(remote["nas_live_verified"] is True and remote["publication_authorized"] is False
+             and remote["replay_authorized"] is False and remote["deletion_authorized"] is False,
+             "Incomplete NAS review evidence")
+        need(local()==first and b.record()==record and b.history(record)==epochs
+             and b.installation.local()==completion and private(b.root)==root_id
+             and digest(config)==config_pin and digest(scope)==pin,
+             "Daily review evidence changed")
+        result=plan_daily_alerts(now,b.pinned,first["local"],remote["nas"],first["history"])
+        missing_local=set(first["missing_local"])
+        missing_nas=set(remote["missing"])
+        events={e["event_id"]:e for e in result["events"]}
+        for run in sorted(missing_local|missing_nas):
+            stamp,_=expected_rows[run]
+            due=slot(stamp)
+            code=("EXPECTED_BACKUP_BOTH_MISSING" if run in missing_local and run in missing_nas
+                  else "EXPECTED_LOCAL_COPY_MISSING" if run in missing_local
+                  else "EXPECTED_NAS_COPY_MISSING")
+            item=event(b.pinned,due,code)
+            events[item["event_id"]]=item
+        result["events"]=tuple(sorted(events.values(),key=lambda e:(e["slot"],e["code"])))
+        result["review_required"]=bool(events)
+        return dict(result,status="DAILY_BACKUP_EVIDENCE_ONLY",
+                    configuration=config_pin,scope=pin,
+                    local_verified=len(first["local"]),nas_verified=len(remote["nas"]),
+                    missing_local=tuple(sorted(missing_local)),missing_nas=tuple(sorted(missing_nas)),
+                    nas_live_verified=True,publication_authorized=False,
+                    deployment_authorized=False,restore_authorized=False)

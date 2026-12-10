@@ -82,6 +82,55 @@ class AlertTests(unittest.TestCase):
         result=plan_daily_alerts(now.replace(hour=4),TARGET,[],[],())
         self.assertEqual([e["code"] for e in result["events"]],["MISSED_WINDOW_REVIEW"])
 
+    def test_combined_review_pinned_inventory_and_missing_copies(self):
+        from unittest.mock import MagicMock,patch
+        from boot_identity import digest
+        from boot_history import TERMINAL
+        from deployment_preflight import review_daily_backups
+        now=DUE.replace(hour=3)
+        receipt=dict(target=TARGET,manifest="b"*64,run_id="c"*32,
+                     captured_at=DUE.isoformat(),**{"class":"daily"})
+        older=dict(receipt,run_id="d"*32,captured_at=DUE.replace(day=4).isoformat())
+        config={"schema":3}
+        cp=digest(config)
+        scope={"schema":1,"configuration":cp,"expected":[older,receipt]}
+        complete=next(p for p,s in TERMINAL["daily"].items() if s=="CLEAR_HISTORY")
+        observed={"history":(("2026-12-04",complete),("2026-12-05",complete)),
+                  "local":(receipt,),"expected":(older,receipt),
+                  "missing_local":(older["run_id"],)}
+        remote={"nas":(receipt,),"missing":(older["run_id"],),
+                "nas_live_verified":True,"publication_authorized":False,
+                "replay_authorized":False,"deletion_authorized":False}
+        b=MagicMock(root=self.root,lock=self.lock,pinned=TARGET)
+        b.record.return_value={"ids":{}}
+        b.history.return_value={}
+        b.installation.local.return_value={"completion":"fixture"}
+        (self.root/"daily").mkdir(mode=0o700)
+        with patch("deployment_preflight.build_binding",return_value=b), \
+             patch("boot_evidence.local_daily_receipts",return_value=observed) as local, \
+             patch("publish_nas.review_nas_inventory",return_value=remote) as nas:
+            result=review_daily_backups(config,cp,scope,digest(scope),now)
+            self.assertEqual(result["policy"]["decision"],"CURRENT_PAIR_VERIFIED")
+            self.assertEqual([e["code"] for e in result["events"]],["EXPECTED_BACKUP_BOTH_MISSING"])
+            self.assertTrue(result["review_required"])
+            self.assertTrue(result["nas_live_verified"])
+            for key in ("capture_authorized","delivery_authorized","replay_authorized",
+                        "deletion_authorized","publication_authorized","deployment_authorized","restore_authorized"):
+                self.assertFalse(result[key])
+            self.assertEqual(local.call_count,2)
+            nas.assert_called_once()
+            nas.reset_mock()
+            bad=dict(scope,expected=[receipt])
+            with self.assertRaisesRegex(RuntimeError,"independent pin"):
+                review_daily_backups(config,cp,bad,digest(bad),now)
+            nas.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError,"scope mismatch"):
+                review_daily_backups(config,cp,scope,"0"*64,now)
+            nas.assert_not_called()
+            local.side_effect=[observed,dict(observed,local=())]
+            with self.assertRaisesRegex(RuntimeError,"evidence changed"):
+                review_daily_backups(config,cp,scope,digest(scope),now)
+
     def test_ack_once_and_deduplicate(self):
         sent=[]
         def send(e): sent.append(e);return e["event_id"]
