@@ -110,6 +110,7 @@ def guarded_run(raw, records):
     from frappe.utils.file_manager import save_file
 
     frappe.init(site=SITE, sites_path=str(BENCH / "sites"))
+    connected = False
     try:
         need(frappe.local.site == SITE and frappe.conf.db_name == DB,
              "Wrong disposable site/database")
@@ -123,6 +124,7 @@ def guarded_run(raw, records):
              and int(frappe.conf.disable_scheduler or 0) == 1,
              "Scheduler not held")
         frappe.connect()
+        connected = True
         frappe.set_user("Administrator")
         need(frappe.db.sql("SELECT DATABASE()")[0][0] == DB, "Wrong connected database")
         need({"frappe", "erpnext", "ccpcerp"}.issubset(set(frappe.get_installed_apps())),
@@ -154,7 +156,12 @@ def guarded_run(raw, records):
         }).insert()
         attached = save_file("ccpc-private-equipment-candidate.csv", raw,
                              "Data Import", di.name, is_private=1, df="import_file")
-        need(attached.is_private and attached.get_content() == raw,
+        # File.get_content() decodes UTF-8 CSVs; verify exact on-disk bytes
+        # instead of comparing a decoded string to the source bytes.
+        private_root = (BENCH / "sites" / SITE / "private" / "files").resolve()
+        attached_path = Path(attached.get_full_path()).resolve(strict=True)
+        need(attached.is_private and attached_path.is_relative_to(private_root)
+             and attached_path.is_file() and attached_path.read_bytes() == raw,
              "Private attachment readback mismatch")
         di.import_file = attached.file_url
         di.save()
@@ -187,8 +194,11 @@ def guarded_run(raw, records):
         print("PASS: 1998 imported fields reconciled; blank numeric defaults:", blanks, flush=True)
         print("PASS: PRIVATE FULL-BATCH REHEARSAL", flush=True)
     finally:
-        frappe.db.rollback()
-        frappe.destroy()
+        try:
+            if connected:
+                frappe.db.rollback()
+        finally:
+            frappe.destroy()
 
 
 def main():
