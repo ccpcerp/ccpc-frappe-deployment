@@ -3,6 +3,15 @@
 **Adopted 2026-10-12 by the project owner.** This is the current default working rule for the **CCPC custom ERPNext application** and supersedes older proposals to develop primarily inside the Docker DEVELOPMENT container or to restart automatic Codex-reporting work.
 
 
+## Lean DEVELOPMENT data policy — owner-approved 2026-12-11
+
+- Preserve existing DEVELOPMENT records and their relationships. Do not delete, truncate or reset existing data to implement this policy.
+- Keep Company, Department and Section structure representative of PRODUCTION. Retain only a small, reusable, representative Equipment Registry and Item master dataset for functional tests; minimize/anonymize confidential data. Use simulated inventory balances and synthetic purchasing, maintenance, accounting and intercompany transactions.
+- Validate bulk import, scale and failure/rollback behavior in disposable isolated test databases. Use synthetic data in hosted CI; any actual business dataset used for private full-batch rehearsal must remain in a controlled private environment, not GitHub or hosted CI. Verify isolation and disposal/recovery before operations; do not delete persistent DEVELOPMENT data as test cleanup.
+- PRODUCTION is the authoritative live business database and receives complete approved actual masters and transactions only under separate production authorization and recovery/duplicate checks. Never promote DEVELOPMENT business records automatically. GitHub remains authoritative for versioned application code and documentation; no business datasets or credentials in GitHub.
+- For the first Glucose Plant batch, retain the seven existing DEVELOPMENT equipment records and plan at most ten representative additional insert-only test records (expected retained total 17 if baseline remains unchanged); preserve the existing matching tag and relationships. Validate all 111 candidate rows in a controlled disposable rehearsal, not by permanently importing the 110 noncolliding rows into persistent DEVELOPMENT. Full production candidate remains 111, subject to live duplicate checks and explicit approval.
+- This data policy approval is not authorization for a live source switch, metadata synchronization, Section creation, data import, full migration, database deletion or PRODUCTION changes. Retain the existing scoped operational/recovery gates.
+
 ## Single-conversation phase switching — owner-approved 2026-12-10
 
 The owner wants to use one ChatGPT conversation and switch between four independently tracked delivery phases by short commands. Phase 2 (actual business usability) is the default priority; optional infrastructure enhancements must not unnecessarily postpone controlled business use. The phase numbers in this section are current workstream labels, not the historical numbered release, CI or maintenance steps.
