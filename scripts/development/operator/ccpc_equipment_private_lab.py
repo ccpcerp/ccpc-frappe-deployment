@@ -210,6 +210,12 @@ def run(args):
              and not hc["Privileged"] and not hc.get("PortBindings") and not hc.get("Binds")
              and not hc.get("Devices") and not hc.get("DeviceRequests")
              and not hc.get("CapAdd") and hc["RestartPolicy"]["Name"] == "no"
+             and hc.get("PidMode", "") not in {"host"} and hc.get("IpcMode", "") not in {"host"}
+             and hc.get("Memory") == (3*1024**3 if key in {"app","db"} else 256*1024**2)
+             and hc.get("MemorySwap") == hc.get("Memory")
+             and hc.get("PidsLimit") == (512 if key in {"app","db"} else 128)
+             and "NET_RAW" in {x.removeprefix("CAP_") for x in hc.get("CapDrop", [])}
+             and (key != "app" or "ALL" in hc.get("CapDrop", []))
              and {(m.get("Name"), m["Destination"]) for m in o["Mounts"]} == expected
              and all(m["Type"] == "volume" and m["RW"] for m in o["Mounts"]),
              "Lab container guard failed: " + key)
@@ -226,7 +232,7 @@ def run(args):
                       ids["app"], *command, data=data, timeout=timeout)
 
     def write_app(path, data, exclusive=True):
-        code = ("import pathlib,sys; p=pathlib.Path(sys.argv[1]); "
+        code = ("import os,pathlib,sys; os.umask(0o077); p=pathlib.Path(sys.argv[1]); "
                 "p.open(sys.argv[2]).write(sys.stdin.buffer.read())")
         app(B+"/env/bin/python", "-B", "-c", code, path,
             "xb" if exclusive else "wb", data=data)
@@ -254,6 +260,10 @@ def run(args):
     try:
         create("app", ["--user","1000:1000","--workdir",B,"--cap-drop","ALL",
                        "--entrypoint","/bin/sleep"], ["infinity"])
+        need(out("exec",ids["app"],"readlink","/proc/self/ns/net") !=
+             out("exec",LIVE,"readlink","/proc/self/ns/net"),"Lab shares DEVELOPMENT network namespace")
+        app(B+"/env/bin/python","-B","-c",
+            "from pathlib import Path; assert all(x.split()[0]=='lo' for x in Path('/proc/net/route').read_text().splitlines()[1:] if x.strip())")
         # Fresh image sites must not contain any existing site's configuration.
         app(B+"/env/bin/python","-B","-c",
             "from pathlib import Path; assert not list(Path('sites').glob('*/site_config.json'))")
@@ -270,7 +280,7 @@ def run(args):
         for key,port in (("cache",13000),("queue",11000)):
             create(key, [], ["redis-server","--bind","127.0.0.1","--port",str(port),
                              "--save","","--appendonly","no"])
-        wait(lambda: out("exec",ids["db"],"healthcheck.sh","--connect","--innodb_initialized")=="")
+        wait(lambda: isinstance(docker("exec",ids["db"],"healthcheck.sh","--connect","--innodb_initialized"),bytes))
         # Check actual SQL readiness as well, not healthcheck output alone.
         wait(lambda: out("exec",ids["db"],"sh","-c",
                          'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb -uroot -N -e "SELECT @@event_scheduler"')=="OFF")
