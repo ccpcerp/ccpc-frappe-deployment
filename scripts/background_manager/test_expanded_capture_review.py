@@ -10,6 +10,10 @@ from test_contract import ContractTest
 from expanded_capture_review import execute_review
 from capture_local import produce
 from backup_set import verify
+import locked_enrollment as locked
+from test_locked_enrollment import LockedTests
+from expanded_admission_review import allowed, reopen_path
+from maintenance_admission import worker_alive
 
 ZERO=dict.fromkeys(('queued','started','deferred','scheduled','failed','unknown'),0)
 
@@ -209,6 +213,90 @@ class ExpandedTests(unittest.TestCase):
         self.assertNotIn('failure_hold',self.a.calls)
         self.assertEqual(verify(self.directory/'candidate-quarantine'/result['receipt']['run_id'],
                                 self.f.pin),result['receipt'])
+
+    def prepare_locked(self,enabled=True):
+        f=LockedTests();f.setUp()
+        self.f.objects=f.objects
+        self.f.record=f.record
+        self.f.pin=f.pin
+        self.a=Adapter(self.f,enabled)
+        original=self.a.observe
+        def observe():
+            o=original()
+            live=c.SCHEDULER in o['running']
+            o['lock_view']=dict(host=f.lock,container=f.lock,
+                descriptor=f.lock['file'] if live else None,
+                exclusive=live,alternate_launch_excluded=True)
+            return o
+        self.a.observe=observe
+        self.epoch='e'*64
+
+    def locked_allowed(self,epoch=None):
+        return allowed(self.runs,self.f.record,self.f.pin,self.f.parent,
+                       epoch or self.epoch,self.a.observe)
+
+    def run_locked(self,**kw):
+        return execute_review(self.f.record,self.f.pin,self.f.parent,self.lock,self.runs,
+                self.a,self.capture,self.publish,admission_epoch=self.epoch,**kw)
+
+    def test_locked_review_reopen_and_terminal(self):
+        self.prepare_locked()
+        self.assertFalse(self.locked_allowed())
+        before=self.a.review_admission
+        def pre(*args):
+            self.assertFalse(self.locked_allowed())
+            return before(*args)
+        self.a.review_admission=pre
+        original=self.a.open_ingress
+        def reopen():
+            self.assertTrue(self.locked_allowed())
+            original()
+        self.a.open_ingress=reopen
+        self.assertEqual(self.run_locked()['status'],'COMPLETE')
+        self.assertTrue(self.locked_allowed())
+        self.assertFalse(self.locked_allowed('f'*64))
+        self.a.drift=True
+        self.assertFalse(self.locked_allowed())
+
+    def test_locked_held_scheduler_never_activated(self):
+        self.prepare_locked(False)
+        self.assertEqual(self.run_locked()['status'],'COMPLETE')
+        self.assertTrue(self.locked_allowed())
+        self.assertNotIn('start_scheduler',self.a.calls)
+
+    def test_locked_unknown_marker_revokes(self):
+        self.prepare_locked()
+        self.run_locked()
+        from hold_resume import Journal
+        # Append an unknown marker to the disposable completed journal.
+        marks=sorted(self.directory.glob('[0-9][0-9][0-9]-*'))
+        p=self.directory/('%03d-UNREVIEWED'%(len(marks)+1))
+        p.touch(mode=0o600);p.write_bytes(b'\n')
+        self.assertFalse(self.locked_allowed())
+
+    def test_locked_drain_receipt_tamper_revokes(self):
+        self.prepare_locked()
+        self.run_locked()
+        (self.directory/'queue-short.drained').write_text('{}')
+        self.assertFalse(self.locked_allowed())
+
+    def test_locked_incomplete_or_dead_reopen_denied(self):
+        self.prepare_locked()
+        original=self.a.open_ingress
+        def fail():
+            self.assertTrue(self.locked_allowed())
+            # Same boot, deliberately invalid process epoch: no reopen.
+            import json
+            p=self.directory/'admission-worker.json'
+            w=json.loads(p.read_text());w['start_ticks']+=1
+            p.write_text(json.dumps(w))
+            self.assertFalse(self.locked_allowed())
+            raise RuntimeError('synthetic denied reopen')
+        self.a.open_ingress=fail
+        with self.assertRaisesRegex(RuntimeError,'synthetic denied reopen'):
+            self.run_locked()
+        self.assertFalse(self.a.ingress)
+        self.assertFalse(self.locked_allowed())
 
     def test_data_epoch_drift_before_mutation(self):
         self.a.drift=True

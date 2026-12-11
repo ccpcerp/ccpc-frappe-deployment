@@ -11,10 +11,13 @@ import os
 
 import contract as c
 from drain import drain_once
-from hold_resume import Journal, exclusive_lock
+from hold_resume import Journal, exclusive_lock, transition_guard
 from capture_local import private_dir, syncdir, encode
 from recurring_capture import write_private
 from backup_set import verify as verify_backup
+import locked_enrollment as locked
+from expanded_admission_review import allowed as admission_allowed
+from maintenance_admission import worker_receipt
 
 APPS = c.BASE[:3]
 DATA = set(c.BASE[3:])
@@ -25,7 +28,7 @@ def need(ok, msg):
         raise RuntimeError(msg)
 
 
-def execute_review(record, pin, parent, lock_path, root, adapter, capture, publish):
+def execute_review(record, pin, parent, lock_path, root, adapter, capture, publish, *, admission_epoch=None):
     """One synthetic reviewed attempt. All failures require reconciliation.
 
     adapter.observe() returns fresh objects/running/endpoints/config and
@@ -50,6 +53,12 @@ def execute_review(record, pin, parent, lock_path, root, adapter, capture, publi
          'Wrong private review namespace')
     private_dir(root)
     c.need(c.hex64(pin) and c.digest(record) == pin, 'Wrong expanded target pin')
+    locked_mode = record['schema']==3
+    if locked_mode:
+        locked.validate(record,pin,parent)
+        need(c.hex64(admission_epoch),'Missing independent admission epoch')
+    else:
+        need(record['schema']==2 and admission_epoch is None,'Wrong review schema/epoch')
     ids = dict(record['ids'])
     c.ids_valid(ids,c.ALL)
     with exclusive_lock(lock_path):
@@ -65,7 +74,7 @@ def execute_review(record, pin, parent, lock_path, root, adapter, capture, publi
             o = adapter.observe()
             need(o['scheduler_enabled'] is enabled and o['running'] == running,
                  'Unexpected running roles or scheduler configuration')
-            c.verify(record,pin,parent,**o)
+            (locked.verify if locked_mode else c.verify)(record,pin,parent,**o)
             return o
 
         def queue_clear():
@@ -82,9 +91,13 @@ def execute_review(record, pin, parent, lock_path, root, adapter, capture, publi
         need(adapter.preflight_backlog() is True, 'Unreviewed initial backlog')
         directory = root/'expanded-review-attempt'
         j = Journal(directory)
-        write_private(directory/'intent.json',encode({
-            'schema':3,'mode':'expanded-hosted-review','target':pin,
-            'ids':ids,'scheduler_was_running':enabled}))
+        intent = {'schema':3,'mode':'expanded-hosted-review','target':pin,
+                  'ids':ids,'scheduler_was_running':enabled}
+        if locked_mode:
+            intent.update(schema=4,mode='locked-expanded-hosted-review',epoch=admission_epoch)
+        write_private(directory/'intent.json',encode(intent))
+        if locked_mode:
+            write_private(directory/'admission-worker.json',encode(worker_receipt(admission_epoch)))
         candidate = directory/'candidate-quarantine'
         candidate.mkdir(mode=0o700)
         syncdir(directory)
@@ -228,7 +241,15 @@ def execute_review(record, pin, parent, lock_path, root, adapter, capture, publi
             # The legacy six-ID supervisor cannot recognize this journal.
             # This synthetic adapter must demonstrate a separate review gate.
             need(adapter.review_admission(record,pin) is True,'Expanded admission unavailable')
-            mark('REOPEN_ATTEMPTED')
+            if locked_mode:
+                # A future supervisor must hold the same separate transition
+                # guard across its decision/deny action. No live supervisor here.
+                with transition_guard(root.parent):
+                    mark('REOPEN_ATTEMPTED')
+                need(admission_allowed(root,record,pin,parent,admission_epoch,
+                                       adapter.observe),'Locked journal admission denied')
+            else:
+                mark('REOPEN_ATTEMPTED')
             adapter.open_ingress()
             need(adapter.public_health(ids) is True,'Public route unverified')
             public=True
@@ -244,6 +265,9 @@ def execute_review(record, pin, parent, lock_path, root, adapter, capture, publi
 
         def public_check():
             observed()
+            if locked_mode:
+                need(admission_allowed(root,record,pin,parent,admission_epoch,
+                                       adapter.observe),'Locked journal admission revoked')
             need(adapter.public_health(ids) is True,'Public resume no longer verified')
 
         public_check()
