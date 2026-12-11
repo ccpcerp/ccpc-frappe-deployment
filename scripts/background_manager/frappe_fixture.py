@@ -1,0 +1,208 @@
+"""Hosted synthetic native ERPNext background test, not a live-site adapter."""
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+
+import frappe
+from frappe.core.doctype.data_import.data_import import form_start_import
+from frappe.utils.background_jobs import get_queue, create_job_id
+from frappe.utils.scheduler import is_scheduler_inactive, toggle_scheduler
+from filelock import FileLock, Timeout
+
+SITE = 'ci-ccpc-background.localhost'
+UOMS = ('CI-CCPC-BACKGROUND-A', 'CI-CCPC-BACKGROUND-B')
+METHOD = 'frappe.utils.now_datetime'
+
+
+def require(ok, msg):
+    if not ok:
+        raise RuntimeError(msg)
+
+
+def guard():
+    require(os.environ.get('GITHUB_ACTIONS') == 'true'
+            and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted'
+            and os.environ.get('GITHUB_REPOSITORY') == 'ccpcerp/ccpc-frappe-deployment'
+            and os.environ.get('GITHUB_REF') == 'refs/heads/review/production-background-processing-2026-12-11'
+            and not os.environ.get('CI'), 'Wrong execution scope')
+    bench = Path(os.environ['BENCH_DIR']).resolve()
+    require(Path.cwd() == bench / 'sites', 'Wrong bench')
+    require(Path(SITE).is_dir() and not Path(SITE).is_symlink(), 'Wrong site')
+    cfg = json.loads((Path(SITE) / 'site_config.json').read_text())
+    common = json.loads(Path('common_site_config.json').read_text())
+    require(cfg['db_name'] == 'ci_ccpc_background' and cfg['db_host'] == '127.0.0.1'
+            and int(cfg.get('db_port', 3306)) == 3306 and cfg['db_type'] == 'mariadb'
+            and common['redis_queue'] == 'redis://127.0.0.1:11000'
+            and common['redis_cache'] == 'redis://127.0.0.1:13000',
+            'Unexpected service endpoints')
+    require([p.name for p in Path('.').iterdir() if (p / 'site_config.json').is_file()] == [SITE],
+            'Unexpected other sites')
+    for app, expected in (
+        ('frappe', '988e54f3c4c291e2077a83809663f123731abe76'),
+        ('erpnext', '4048fb70e14d1843956fcdabb7c3cca75a1cbcdd')):
+        require(subprocess.check_output(['git','-C',str(bench/'apps'/app),'rev-parse','HEAD'],
+                text=True).strip() == expected, 'App revision drift')
+    frappe.init(site=SITE, sites_path='.')
+    frappe.connect()
+    require(frappe.db.sql('SELECT DATABASE()')[0][0] == 'ci_ccpc_background'
+            and set(frappe.get_installed_apps()) == {'frappe','erpnext'}
+            and not frappe.conf.developer_mode and not frappe.in_test,
+            'Wrong database or synchronous test mode')
+    frappe.set_user('Administrator')
+    return bench
+
+
+def until(check, message, timeout=40):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        frappe.db.rollback()  # fresh read snapshot of independent worker commits
+        if check():
+            return
+        time.sleep(.15)
+    raise RuntimeError(message)
+
+
+@contextmanager
+def process(bench, name, *args):
+    logfile = Path(os.environ['RUNNER_TEMP']) / ('ccpc-' + name + '.log')
+    with logfile.open('x+') as out:
+        p = subprocess.Popen([str(bench/'env/bin/python'), '-B', '-m',
+                              'frappe.utils.bench_helper', 'frappe', *args],
+                              stdout=out, stderr=subprocess.STDOUT,
+                              start_new_session=True)
+        try:
+            yield p
+        except BaseException:
+            out.seek(0)
+            print(out.read()[-10000:], flush=True)
+            raise
+        finally:
+            if p.poll() is None:
+                p.send_signal(signal.SIGTERM)
+                try:
+                    p.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    # Disposable hosted process group cleanup only, not production.
+                    os.killpg(p.pid, signal.SIGKILL)
+                    p.wait(timeout=5)
+
+
+def queue_ids():
+    return {q: get_queue(q).get_job_ids() for q in ('short','default','long')}
+
+
+def run():
+    bench = guard()
+    require(not any(frappe.db.exists('UOM', name) for name in UOMS), 'Fixture already exists')
+    require(not frappe.db.exists('Scheduled Job Type', {'method': METHOD}), 'Fixture job exists')
+    # Stop every built-in job before enabling the scheduler. No scheduler runs yet.
+    frappe.db.sql("UPDATE `tabScheduled Job Type` SET stopped=1")
+    toggle_scheduler(False)
+    frappe.db.commit()
+    frappe.clear_cache(doctype='System Settings')
+    require(is_scheduler_inactive(), 'Scheduler not held')
+    event = frappe.get_doc(dict(doctype='Scheduled Job Type', method=METHOD,
+        frequency='Yearly', last_execution='2000-01-01 00:00:00', stopped=0,
+        create_log=1)).insert()
+    event_name = event.name
+    frappe.db.commit()
+    require(frappe.get_all('Scheduled Job Type', filters={'stopped':0}, pluck='name') == [event_name],
+            'Unexpected enabled schedule')
+    # Use an actual private File through the standard controller.
+    di = frappe.get_doc(dict(doctype='Data Import', reference_doctype='UOM',
+        import_type='Insert New Records', mute_emails=1)).insert()
+    attachment = frappe.get_doc(dict(doctype='File', file_name='ccpc-ci-uom.csv',
+        content=('UOM Name\n' + '\n'.join(UOMS) + '\n').encode(),
+        is_private=1, attached_to_doctype='Data Import', attached_to_name=di.name)).insert()
+    di.import_file = attachment.file_url
+    di.save()
+    frappe.db.commit()
+    require(di.payload_count == 2 and di.status == 'Pending', 'Unexpected import preview')
+    require(not any(queue_ids().values()), 'Unexpected setup backlog; preserve and investigate')
+    try:
+        form_start_import(di.name)
+    except frappe.ValidationError:
+        require(is_scheduler_inactive(), 'Wrong inactive gate failure')
+    else:
+        raise RuntimeError('Inactive scheduler permitted import')
+    require(not any(queue_ids().values()), 'Inactive gate queued a job')
+    print('PASS: inactive scheduler blocks native import without queue mutation', flush=True)
+    toggle_scheduler(True)
+    frappe.db.commit()
+    frappe.clear_cache(doctype='System Settings')
+    require(not is_scheduler_inactive(), 'Scheduler flag not enabled')
+    require(form_start_import(di.name) is True, 'Native enqueue failed')
+    frappe.db.commit()
+    job_id = create_job_id('data_import||' + di.name)
+    require(queue_ids() == {'short':[], 'default':[job_id], 'long':[]},
+            'Native import did not enqueue exactly one default job')
+    require(form_start_import(di.name) is False, 'Duplicate queued import not rejected')
+    require(queue_ids()['default'] == [job_id] and
+            not any(frappe.db.exists('UOM', n) for n in UOMS),
+            'Duplicate or synchronous import')
+    print('PASS: native form endpoint queued once, duplicate blocked, no synchronous writes', flush=True)
+
+    conn = get_queue('default').connection
+    with process(bench, 'native-worker', 'worker', '--queue', 'short,default') as worker:
+        until(lambda: worker.poll() is None and any(
+            conn.hget(k,'pid') == str(worker.pid).encode() for k in conn.smembers('rq:workers')),
+            'Native worker registration absent')
+        until(lambda: frappe.db.get_value('Data Import',di.name,'status') in
+              ('Success','Partial Success','Error','Timed Out'), 'Import did not finish')
+        require(frappe.db.get_value('Data Import',di.name,'status') == 'Success',
+                'Native Data Import failed')
+        logs = frappe.get_all('Data Import Log',filters={'data_import':di.name},
+                              fields=['success','docname'])
+        require(len(logs)==2 and all(x.success for x in logs)
+                and {x.docname for x in logs} == set(UOMS), 'Unexpected import logs')
+        require(all(frappe.db.get_value('UOM',n,'uom_name')==n for n in UOMS),
+                'Missing actual UOM rows')
+        print('PASS: actual native worker committed two ERPNext UOM rows and two success logs',flush=True)
+
+        lock = FileLock(str(bench/'config/scheduler_process'))
+        with process(bench, 'native-scheduler', 'schedule') as scheduler:
+            def locked():
+                try:
+                    with lock.acquire(timeout=0):
+                        return False
+                except Timeout:
+                    return scheduler.poll() is None
+            until(locked, 'Native scheduler lock not held')
+            with process(bench, 'duplicate-scheduler', 'schedule') as duplicate:
+                require(duplicate.wait(timeout=12)==0 and scheduler.poll() is None,
+                        'Duplicate native scheduler did not exit')
+            until(lambda: frappe.db.exists('Scheduled Job Log', {
+                  'scheduled_job_type':event_name,'status':'Complete'}),
+                  'Benign scheduled job did not complete')
+            time.sleep(5)  # multiple actual scheduler ticks
+            frappe.db.rollback()
+            require(frappe.db.count('Scheduled Job Log', {'scheduled_job_type':event_name})==1,
+                    'Scheduled job repeated')
+            require(frappe.db.count('Scheduled Job Log', {'scheduled_job_type': ['!=',event_name]})==0,
+                    'Unexpected other scheduled job ran')
+            print('PASS: same-bench duplicate scheduler refused; one benign scheduled execution',flush=True)
+        require(scheduler.poll() is not None, 'Scheduler still running')
+        toggle_scheduler(False)
+        frappe.db.commit()
+        frappe.clear_cache(doctype='System Settings')
+        require(is_scheduler_inactive(), 'Scheduler hold not restored')
+        until(lambda: worker.poll() is None and any(
+            conn.hget(k,'pid')==str(worker.pid).encode() and conn.hget(k,'state')==b'idle'
+            for k in conn.smembers('rq:workers')), 'Worker not idle')
+        worker.send_signal(signal.SIGTERM)
+        require(worker.wait(timeout=15)==0, 'Worker did not exit cleanly')
+        require(not conn.smembers('rq:workers') and not any(queue_ids().values()),
+                'Unresolved worker or queue state')
+    print('PASS: native worker/scheduler test complete; fixture held', flush=True)
+
+
+if __name__ == '__main__':
+    try:
+        run()
+    finally:
+        frappe.destroy()
