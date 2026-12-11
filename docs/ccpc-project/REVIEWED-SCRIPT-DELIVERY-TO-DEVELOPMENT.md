@@ -5,11 +5,15 @@
 ## Scope and prohibited actions
 
 - **GitHub is the authoritative source** for committed script bytes and application code; this document is a delivery/runbook procedure, **not** an authorization to run an unrelated script, repeat a one-shot diagnostic, submit stock/GL, change accounts, migrate, restore, or deploy.
-- DEVELOPMENT and PRODUCTION share a host; never use this workflow to modify PRODUCTION, its containers, databases, credentials, configuration or backups.
+- DEVELOPMENT and PRODUCTION are physically separate servers (owner confirmed 2026-11-25); never use this workflow to modify PRODUCTION, its containers, databases, credentials, configuration or backups.
 - Never switch branch, reset, stash, pull, fetch into, or otherwise alter the persistent DEVELOPMENT application's protected checkout. Preserve untracked `AGENTS.md`. Use a **separate, private staging directory** in the operator's home, not the bench or app directories.
 - No GitHub push-triggered execution, self-hosted GitHub Actions runner, cron auto-executor, unaudited agent, unrestricted SSH delegation, paid API service or stored server secrets. Never pipe remote script content directly to `bash`.
 - Script review must exclude credentials, database exports, site_config, production records, secrets, sensitive endpoint configuration, unreviewed instructions, backups and unnecessary logs. Both CCPC repositories were verified private on 2026-10-15; private visibility is **necessary but not sufficient** for storing an operational script.
 - Explicit task-level approval is still required before any business-data write or other high-risk operation. A previously used one-shot filename, even with the same checksum, must **not** be run again. A fresh review and new consent are required for each distinct mutating test.
+
+## Windows PowerShell paste failure — 2026-12-11
+
+Repeated operator transcripts show multiline blocks arriving in reverse line order, leaving the `>>` continuation prompt. Exact clipboard/terminal cause is unverified. Do not paste multiline PowerShell blocks for this operator. Press Ctrl+C until the normal `PS ...>` prompt returns; issue one physical command line at a time and check its output before proceeding. Explicitly distinguish local Windows PowerShell from VS Code Remote SSH Linux Bash (`gani@ccpcerpserver`). For private CSV transfers, locate the exact local file first, verify its expected SHA256 with a separate single-line Get-FileHash command, then use a single-line scp command with StrictHostKeyChecking=yes and the verified DEVELOPMENT SSH alias and exclusive private destination. Verify remote bytes/hash before execution; never infer transfer success from a printed PASS alone. Keep private data out of GitHub. For longer operator procedures prefer reviewed pinned GitHub scripts, not multiline clipboard pastes. Single-line workaround proposed; successful transfer not yet confirmed.
 
 ## Phase 1 — verify Ubuntu's existing *read-only* access before rollout
 
