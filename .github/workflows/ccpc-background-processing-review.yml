@@ -1,0 +1,48 @@
+name: CCPC background processing review
+on:
+  push:
+    branches: [review/production-background-processing-2026-12-11]
+    paths:
+      - .github/workflows/ccpc-background-processing-review.yml
+      - scripts/background_manager/**
+permissions:
+  contents: read
+concurrency:
+  group: ccpc-background-processing-review
+  cancel-in-progress: false
+jobs:
+  rq:
+    if: github.repository == 'ccpcerp/ccpc-frappe-deployment'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s --health-timeout 2s --health-retries 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify hosted branch and exact source
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REF" = refs/heads/review/production-background-processing-2026-12-11
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+      - name: Existing identity and warm-drain regression
+        working-directory: scripts/background_manager
+        run: python3 -B -m unittest -v test_contract test_drain
+      - name: Install isolated pinned RQ and Redis client
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ccpc-rq"
+          "$RUNNER_TEMP/ccpc-rq/bin/python" -m pip install --timeout 20 --retries 2 'rq==2.6.1' 'redis==7.1.0'
+      - name: Actual RQ worker routing, warm drain and failed-job preservation
+        working-directory: scripts/background_manager
+        env:
+          CCPC_CI_REDIS_PORT: ${{ job.services.redis.ports[6379] }}
+        run: '"$RUNNER_TEMP/ccpc-rq/bin/python" -B -m unittest -v test_rq_actual'
