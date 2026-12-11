@@ -40,6 +40,12 @@ def main():
         need(sc.record_id(record)==env["EXPECTED"] and t.probe()==record,"Wrong enrolled target")
         root=Path(record["volumes"]["sites"])
         inode=(root.stat().st_dev,root.stat().st_ino)
+        paths={n:Path(p) for n,p in record["volumes"].items()}
+        paths.update(host=Path("/"),docker=Path(t.docker("info","--format","{{.DockerRootDir}}")))
+        def topology():
+            return env["storage"](env["mounts"](Path("/proc/self/mountinfo").read_text()),paths,
+                                  {n:env["device"](p) for n,p in paths.items()})
+        before=topology()
         def ips(name):
             net=json.loads(t.docker("inspect",record["services"][name]["id"]))[0]["NetworkSettings"]["Networks"][t.NET]
             out=[net[k] for k in ("IPAddress","GlobalIPv6Address") if net.get(k)]
@@ -49,6 +55,9 @@ def main():
         def call(*args,data=None):
             p=subprocess.run(t.D+("exec","-i","-w",t.BENCH+"/sites",cid)+args,
                              input=data,capture_output=True,timeout=120)
+            if p.returncode and data is not None:
+                # Only our probe stdout contains sanitized inventory. Never emit raw stderr.
+                print(p.stdout.decode(errors="replace"),end="",flush=True)
             need(p.returncode==0,"Backend read-only command failed")
             return p.stdout
         for path,want in PINS.items():
@@ -61,7 +70,7 @@ def main():
             print(out.decode(),end="",flush=True)
         finally:
             need(t.probe()==record and sc.load_record()==record and
-                 (root.stat().st_dev,root.stat().st_ino)==inode,"Target/storage identity drift")
+                 (root.stat().st_dev,root.stat().st_ino)==inode and topology()==before,"Target/storage identity drift")
             print("PASS: current enrolled target and sites inode unchanged",flush=True)
         print("HOLD: review pending/overdue jobs and external effects; no worker or scheduler activation",flush=True)
 
