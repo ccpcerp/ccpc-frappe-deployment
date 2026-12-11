@@ -232,8 +232,13 @@ def accept():
          sorted(set(repair.get_doctypes_with_dimensions()))) and repair._budget_options().count("Department")==1,
          "Repair would not be a no-op")
     # Exercise only the verified no-change branch under DB-enforced read-only.
-    repair.execute()
-    ensure_equipment_import_permission()
+    from unittest.mock import patch
+    def reject_creation(*a, **kw):
+        raise RuntimeError("Unexpected Department creation/DDL path; stop")
+    with patch.object(repair,"_insert_without_deferred_job",reject_creation), \
+         patch.object(repair,"make_dimension_in_accounting_doctypes",reject_creation):
+        repair.execute()
+        ensure_equipment_import_permission()
     trial,trial_logs=snapshot()
     need(trial==before and trial_logs==logs,"Read-only acceptance drift")
     frappe.db.rollback()
@@ -247,9 +252,6 @@ def accept():
     # No creation/DDL is authorized for this already-repaired site. The native
     # handler still invokes the exact patch execute and records its authentic
     # success; only unexpected mutation branches are fenced off in memory.
-    from unittest.mock import patch
-    def reject_creation(*a, **kw):
-        raise RuntimeError("Unexpected Department creation/DDL path; stop")
     with patch.object(repair,"_insert_without_deferred_job",reject_creation), \
          patch.object(repair,"make_dimension_in_accounting_doctypes",reject_creation):
         need(patch_handler.run_single(patchmodule=PATCH),"Native Department patch failed")
