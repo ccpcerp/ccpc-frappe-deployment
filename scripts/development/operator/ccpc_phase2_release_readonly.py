@@ -24,6 +24,13 @@ PINS = {
     "ccpcerp": "c55ee4dea61b23baf65291b928ff35132aa6a5cb",
 }
 RECEIPT = ".ccpc-ccpc-equipment-negative-20261211-receipt"
+# Exact previously reviewed December 2 release manifest overlay, not a general
+# exemption for dirty ERPNext source. No index modifications or extra paths.
+ERP_OVERLAY = {
+    "banking/yarn.lock": "267d9f2306b991e414608760b78929512f4b98ac14be9880e28aac5eac958433",
+    "erpnext/stock/doctype/item/item.json": "df22435e3bc652d5cfa8a981e58ef1d1451128c2f3034a07d022f3957e455b38",
+    "erpnext/stock/doctype/item/item.py": "0a470e78a97cbee0d72700cb7348abc0f7edaffc98eb0aec49a1094e9b1dff5e",
+}
 
 
 def need(ok, label):
@@ -173,7 +180,20 @@ def main():
         need(got==sha,"Unexpected source revision: "+name)
         status=exec_app(app["Id"],"git","--no-optional-locks","-C",root,"status","--porcelain=v1","--untracked-files=all")
         print("SOURCE:",name,"exact revision; changed/untracked entries:",len(status.splitlines()),flush=True)
-        need(not status,"Preserve dirty source: "+name)
+        if name == "erpnext":
+            expected = sorted((" M "+p).encode() for p in ERP_OVERLAY)
+            need(sorted(status.splitlines())==expected,"Unexpected ERPNext overlay status; preserve all files")
+            for p,want in ERP_OVERLAY.items():
+                # Read only regular files, rejecting symlinks before hashing.
+                got = exec_app(app["Id"],BENCH+"/env/bin/python","-I","-B","-c",
+                    "import hashlib,os,stat,sys; p=sys.argv[1]; "
+                    "assert stat.S_ISREG(os.lstat(p).st_mode); "
+                    "print(hashlib.sha256(open(p,'rb').read()).hexdigest())",
+                    root+"/"+p).decode().strip()
+                need(got==want,"Historical ERPNext overlay digest mismatch: "+p)
+            print("PASS: exact historical ERPNext overlay 3/3 hashes; no other source changes",flush=True)
+        else:
+            need(not status,"Preserve dirty source: "+name)
     receipt=Path.home()/RECEIPT
     path=receipt/"baseline.json"
     for p,mode in ((receipt,stat.S_ISDIR),(path,stat.S_ISREG)):
