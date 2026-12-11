@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/ccpc-background-processing-review.yml
       - scripts/background_manager/**
+      - scripts/backup_manager/**
 permissions:
   contents: read
 concurrency:
@@ -37,6 +38,11 @@ jobs:
       - name: Existing identity and warm-drain regression
         working-directory: scripts/background_manager
         run: python3 -B -m unittest -v test_contract test_drain
+      - name: Expanded capture review and legacy recurring regression
+        working-directory: scripts/background_manager
+        env:
+          PYTHONPATH: ../backup_manager
+        run: python3 -B -m unittest -v test_expanded_capture_review.ExpandedTests test_recurring_capture
       - name: Install isolated pinned RQ and Redis client
         run: |
           python3 -m venv "$RUNNER_TEMP/ccpc-rq"
