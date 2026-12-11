@@ -214,8 +214,9 @@ def run(args):
              and hc.get("Memory") == (3*1024**3 if key in {"app","db"} else 256*1024**2)
              and hc.get("MemorySwap") == hc.get("Memory")
              and hc.get("PidsLimit") == (512 if key in {"app","db"} else 128)
-             and "NET_RAW" in {x.removeprefix("CAP_") for x in hc.get("CapDrop", [])}
+             and bool({"NET_RAW","ALL"} & {x.removeprefix("CAP_") for x in hc.get("CapDrop", [])})
              and (key != "app" or "ALL" in hc.get("CapDrop", []))
+             and any(x in {"no-new-privileges","no-new-privileges=true"} for x in hc.get("SecurityOpt", []))
              and {(m.get("Name"), m["Destination"]) for m in o["Mounts"]} == expected
              and all(m["Type"] == "volume" and m["RW"] for m in o["Mounts"]),
              "Lab container guard failed: " + key)
