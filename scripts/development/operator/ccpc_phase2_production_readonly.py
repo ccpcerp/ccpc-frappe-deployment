@@ -114,6 +114,9 @@ def main():
                    "job_execution_verified":False,"dedicated_worker_services_enrolled":False})
         need(t.probe()==record and sc.load_record()==record and
              (root.stat().st_dev,root.stat().st_ino)==before,"Target/storage identity drift")
+        after=env["storage"](env["mounts"](Path("/proc/self/mountinfo").read_text()),paths,
+                            {n:env["device"](p) for n,p in paths.items()})
+        need(after==topology,"Sites mount topology changed")
         print("PASS: enrolled production identity and sites inode unchanged",flush=True)
         print("HOLD: inspection only; current recovery, exact CSV links/collisions and named-user/job path not verified",flush=True)
 
