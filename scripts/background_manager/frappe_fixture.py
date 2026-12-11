@@ -15,6 +15,7 @@ from frappe.utils.background_jobs import get_queue, create_job_id
 from frappe.utils.scheduler import is_scheduler_inactive, toggle_scheduler
 from filelock import FileLock, Timeout
 from redis import Redis
+from scheduler_lock import claim, Busy
 
 SITE = 'ci-ccpc-background.localhost'
 UOMS = ('CI-CCPC-BACKGROUND-A', 'CI-CCPC-BACKGROUND-B')
@@ -71,11 +72,16 @@ def until(check, message, timeout=40):
 
 
 @contextmanager
-def process(bench, name, *args):
+def process(bench, name, *args, shared=False):
     logfile = Path(os.environ['RUNNER_TEMP']) / ('ccpc-' + name + '.log')
     with logfile.open('x+') as out:
-        p = subprocess.Popen([str(bench/'env/bin/python'), '-B', '-m',
-                              'frappe.utils.bench_helper', 'frappe', *args],
+        argv = [str(bench/'env/bin/python'), '-B', '-m',
+                'frappe.utils.bench_helper', 'frappe', *args]
+        if shared:
+            require(args == ('schedule',), 'Wrong shared fixture command')
+            argv = [str(bench/'env/bin/python'), '-B',
+                    str(Path(__file__).with_name('native_scheduler_fixture.py'))]
+        p = subprocess.Popen(argv,
                               stdout=out, stderr=subprocess.STDOUT,
                               start_new_session=True)
         try:
@@ -93,6 +99,35 @@ def process(bench, name, *args):
                     # Disposable hosted process group cleanup only, not production.
                     os.killpg(p.pid, signal.SIGKILL)
                     p.wait(timeout=5)
+
+
+def shared_identity():
+    directory = os.environ['CCPC_NATIVE_LOCK_DIR']
+    require(Path(directory) == Path(os.environ['RUNNER_TEMP']) / 'ccpc-native-singleton-view',
+            'Unexpected native lock path')
+    expected = tuple(map(int, os.environ['CCPC_NATIVE_LOCK_ID'].split()))
+    require(len(expected) == 4, 'Wrong lock identity')
+    return directory, expected
+
+
+def check_shared_held(scheduler):
+    directory, expected = shared_identity()
+    require(scheduler.poll() is None, 'Scheduler exited')
+    matching = []
+    for p in Path('/proc/%s/fd' % scheduler.pid).iterdir():
+        try:
+            st = p.stat()
+        except FileNotFoundError:
+            continue
+        if (st.st_dev, st.st_ino) == expected[2:]:
+            matching.append(p)
+    require(len(matching) == 1, 'Native scheduler did not retain exact lock descriptor')
+    try:
+        fd = claim(directory, expected)
+    except Busy:
+        return
+    os.close(fd)
+    raise RuntimeError('Native scheduler no longer owns shared lock')
 
 
 def queue_ids():
@@ -198,7 +233,7 @@ def run():
         print('PASS: actual native worker committed two ERPNext UOM rows and two success logs',flush=True)
 
         lock = FileLock(str(bench/'config/scheduler_process'))
-        with process(bench, 'native-scheduler', 'schedule') as scheduler:
+        with process(bench, 'native-scheduler', 'schedule', shared=True) as scheduler:
             def locked():
                 try:
                     with lock.acquire(timeout=0):
@@ -206,6 +241,10 @@ def run():
                 except Timeout:
                     return scheduler.poll() is None
             until(locked, 'Native scheduler lock not held')
+            check_shared_held(scheduler)
+            with process(bench, 'shared-duplicate-scheduler', 'schedule', shared=True) as duplicate:
+                require(duplicate.wait(timeout=12)==73, 'Shared lock did not reject competing scheduler')
+            check_shared_held(scheduler)
             with process(bench, 'duplicate-scheduler', 'schedule') as duplicate:
                 require(duplicate.wait(timeout=12)==0 and scheduler.poll() is None,
                         'Duplicate native scheduler did not exit')
@@ -219,7 +258,14 @@ def run():
             require(frappe.db.count('Scheduled Job Log', {'scheduled_job_type': ['!=',event_name]})==0,
                     'Unexpected other scheduled job ran')
             print('PASS: same-bench duplicate scheduler refused; one benign scheduled execution',flush=True)
+            check_shared_held(scheduler)
+            print('PASS: native scheduler retained shared descriptor across ticks; shared contender rejected',flush=True)
+            scheduler.send_signal(signal.SIGTERM)
+            require(scheduler.wait(timeout=15) in (0,-signal.SIGTERM), 'Unexpected scheduler termination')
         require(scheduler.poll() is not None, 'Scheduler still running')
+        fd = claim(*shared_identity())
+        os.close(fd)
+        print('PASS: shared lock reacquired after actual native scheduler exit',flush=True)
         toggle_scheduler(False)
         frappe.db.commit()
         frappe.clear_cache(doctype='System Settings')

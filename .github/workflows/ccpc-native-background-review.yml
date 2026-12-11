@@ -5,6 +5,8 @@ on:
     paths:
       - .github/workflows/ccpc-native-background-review.yml
       - scripts/background_manager/frappe_fixture.py
+      - scripts/background_manager/scheduler_lock.py
+      - scripts/background_manager/native_scheduler_fixture.py
 permissions:
   contents: read
 concurrency:
@@ -203,8 +205,18 @@ jobs:
           set -euo pipefail
           cd "$BENCH_DIR/sites"
           # Frappe CI mode enables test flags in background jobs. Exercise ordinary mode.
+          root="$RUNNER_TEMP/ccpc-native-singleton-root"
+          view="$RUNNER_TEMP/ccpc-native-singleton-view"
+          test ! -e "$root" && test ! -e "$view"
+          sudo install -d -o root -g root -m 0755 "$root" "$view"
+          sudo install -o root -g root -m 0444 /dev/null "$root/scheduler.lock"
+          sudo mount --bind "$root" "$view"
+          trap 'sudo umount "$view"' EXIT
+          sudo mount -o remount,bind,ro "$view"
+          export CCPC_NATIVE_LOCK_DIR="$view"
+          export CCPC_NATIVE_LOCK_ID="$(stat -c '%d %i' "$root" "$root/scheduler.lock" | xargs)"
           env -u CI "$BENCH_DIR/env/bin/python" -B "$GITHUB_WORKSPACE/scripts/background_manager/frappe_fixture.py"
       - name: Record exact scope
         if: always()
         run: |
-          echo "Disposable pinned Frappe/ERPNext, native UOM Data Import and same-bench scheduler lock. No CCPC app, live data, deployment, production credentials or production container identity acceptance." >> "$GITHUB_STEP_SUMMARY"
+          echo "Disposable pinned Frappe/ERPNext, native UOM Data Import, same-bench and shared host-backed scheduler lock. No CCPC app, live data, deployment, production credentials or production container identity acceptance." >> "$GITHUB_STEP_SUMMARY"
