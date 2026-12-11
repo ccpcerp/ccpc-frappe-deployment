@@ -38,6 +38,10 @@ jobs:
         image: redis:7-alpine
         ports:
           - "127.0.0.1:11000:6379"
+      redis-test-queue:
+        image: redis:7-alpine
+        ports:
+          - "127.0.0.1:11001:6379"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -188,6 +192,10 @@ jobs:
           bench --site ci-ccpc-background.localhost set-config developer_mode 0
           bench --site ci-ccpc-background.localhost set-config pause_scheduler 0
           bench --site ci-ccpc-background.localhost set-config disable_scheduler 0
+          # Preserve the isolated installation backlog on the original Redis service.
+          # Only this fresh hosted fixture switches to the unused test queue.
+          bench set-config -g redis_queue redis://127.0.0.1:11001
+          bench set-config -g redis_socketio redis://127.0.0.1:11001
       - name: Native asynchronous Data Import and scheduler singleton
         timeout-minutes: 5
         shell: bash

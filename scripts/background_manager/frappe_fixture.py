@@ -1,4 +1,5 @@
 """Hosted synthetic native ERPNext background test, not a live-site adapter."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ from frappe.core.doctype.data_import.data_import import form_start_import
 from frappe.utils.background_jobs import get_queue, create_job_id
 from frappe.utils.scheduler import is_scheduler_inactive, toggle_scheduler
 from filelock import FileLock, Timeout
+from redis import Redis
 
 SITE = 'ci-ccpc-background.localhost'
 UOMS = ('CI-CCPC-BACKGROUND-A', 'CI-CCPC-BACKGROUND-B')
@@ -37,7 +39,8 @@ def guard():
     common = json.loads(Path('common_site_config.json').read_text())
     require(cfg['db_name'] == 'ci_ccpc_background' and cfg['db_host'] == '127.0.0.1'
             and int(cfg.get('db_port', 3306)) == 3306 and cfg['db_type'] == 'mariadb'
-            and common['redis_queue'] == 'redis://127.0.0.1:11000'
+            and common['redis_queue'] == 'redis://127.0.0.1:11001'
+            and common['redis_socketio'] == 'redis://127.0.0.1:11001'
             and common['redis_cache'] == 'redis://127.0.0.1:13000',
             'Unexpected service endpoints')
     require([p.name for p in Path('.').iterdir() if (p / 'site_config.json').is_file()] == [SITE],
@@ -96,8 +99,38 @@ def queue_ids():
     return {q: get_queue(q).get_job_ids() for q in ('short','default','long')}
 
 
+def installation_inventory():
+    """Raw, read-only list inventory of the separate CI installation queue.
+
+    This does not deserialize job payloads, delete, replay or migrate jobs.
+    It is not a production recovery policy or a complete Redis snapshot.
+    """
+    with Redis(host='127.0.0.1', port=11000, socket_connect_timeout=3,
+               socket_timeout=3) as original:
+        require(original.ping(), 'Installation queue unavailable')
+        keys = sorted(original.scan_iter(match='rq:queue:*'))
+        require(len(keys) <= 100, 'Unexpected fixture queue inventory')
+        inventory = []
+        for key in keys:
+            require(original.type(key) == b'list', 'Unexpected fixture queue key type')
+            count = original.llen(key)
+            require(count <= 1000, 'Unexpected fixture backlog size')
+            ids = original.lrange(key, 0, -1)
+            require(len(ids) == count, 'Installation queue changed during inventory')
+            inventory.append((key.decode(), count, hashlib.sha256(b'\x00'.join(ids)).hexdigest()))
+        require(not original.smembers('rq:workers'), 'Unexpected installation worker')
+        print('Installation queue inventory (names, counts, ID hashes):',
+              json.dumps(inventory), flush=True)
+        return inventory
+
+
 def run():
     bench = guard()
+    original = installation_inventory()
+    test_conn = get_queue('default').connection
+    require(test_conn.connection_pool.connection_kwargs['port'] == 11001
+            and not test_conn.smembers('rq:workers')
+            and not any(queue_ids().values()), 'New fixture queue not isolated and empty')
     require(not any(frappe.db.exists('UOM', name) for name in UOMS), 'Fixture already exists')
     require(not frappe.db.exists('Scheduled Job Type', {'method': METHOD}), 'Fixture job exists')
     # Stop every built-in job before enabling the scheduler. No scheduler runs yet.
@@ -198,6 +231,8 @@ def run():
         require(worker.wait(timeout=15)==0, 'Worker did not exit cleanly')
         require(not conn.smembers('rq:workers') and not any(queue_ids().values()),
                 'Unresolved worker or queue state')
+    require(installation_inventory() == original, 'Original installation queue changed')
+    print('PASS: original installation queue list inventory preserved', flush=True)
     print('PASS: native worker/scheduler test complete; fixture held', flush=True)
 
 
