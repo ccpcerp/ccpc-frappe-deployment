@@ -24,7 +24,7 @@ class ContractTest(unittest.TestCase):
                 "Config": {"User": "1000:1000", "WorkingDir": c.BENCH,
                            "Cmd": c.COMMANDS.get(role, ["fixture"]), "Env": []},
                 "HostConfig": {"RestartPolicy": {"Name": "no"}, "Privileged": False,
-                               "NetworkMode": c.NETWORK},
+                               "NetworkMode": c.NETWORK, "IpcMode": "private"},
                 "Mounts": mounts,
                 "NetworkSettings": {"Networks": {c.NETWORK: {"NetworkID": self.net}}},
                 "State": {"Running": role in self.running, "Paused": False,
@@ -33,7 +33,7 @@ class ContractTest(unittest.TestCase):
         self.parent = {"schema": 1, "network_id": self.net, "volumes": self.volumes,
                        "config_sha256": self.held,
                        "services": {k: {"id": self.ids[k], "image": self.image,
-                           "mounts": sorted(self.objects[k]["Mounts"],
+                           "mounts": sorted(copy.deepcopy(self.objects[k]["Mounts"]),
                                             key=lambda x: c.json.dumps(x, sort_keys=True)),
                            **({"started_at": "fixture"} if k in c.BASE[3:] else {})}
                            for k in c.BASE}}
@@ -116,8 +116,9 @@ class ContractTest(unittest.TestCase):
     def test_semantic_policy_even_if_reapproved_profile(self):
         for field,value in (("Privileged",True),("PortBindings",{"8000/tcp":[]}),
                             ("RestartPolicy",{"Name":"always"}),("CapAdd",["SYS_ADMIN"]),
-                            ("NetworkMode","host"),("PidMode","host")):
+                            ("NetworkMode","host"),("PidMode","host"),("IpcMode","host")):
             with self.subTest(field=field):
+                self.assertTrue(self.verify())
                 old=copy.deepcopy(self.objects)
                 self.objects["queue-short"]["HostConfig"][field]=value
                 self.repin()
