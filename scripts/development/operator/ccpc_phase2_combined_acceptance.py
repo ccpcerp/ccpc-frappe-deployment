@@ -55,6 +55,7 @@ import os
 from pathlib import Path
 import socket
 import stat
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -165,6 +166,7 @@ def backup():
     need(not any(x.patch==PATCH for x in logs),"Prior Department patch attempt")
     need(not frappe.get_system_settings("encrypt_backup"),"Encrypted backup requires separate review")
     frappe.db.rollback()
+    need(shutil.disk_usage(BENCH).free>=1024**3,"Insufficient local recovery capacity")
     root=Path(tempfile.mkdtemp(prefix=".ccpc-phase2-recovery-",dir=BENCH))
     b=BackupGenerator(frappe.conf.db_name,frappe.conf.db_user,frappe.conf.db_password,
         db_socket=frappe.conf.db_socket,db_host=frappe.conf.db_host,db_port=frappe.conf.db_port,
@@ -242,7 +244,15 @@ def accept():
     latest,latest_logs=snapshot()
     need(latest==before and latest_logs==logs,"Pre-patch tracked state drift")
     frappe.db.rollback()
-    need(patch_handler.run_single(patchmodule=PATCH),"Native Department patch failed")
+    # No creation/DDL is authorized for this already-repaired site. The native
+    # handler still invokes the exact patch execute and records its authentic
+    # success; only unexpected mutation branches are fenced off in memory.
+    from unittest.mock import patch
+    def reject_creation(*a, **kw):
+        raise RuntimeError("Unexpected Department creation/DDL path; stop")
+    with patch.object(repair,"_insert_without_deferred_job",reject_creation), \
+         patch.object(repair,"make_dimension_in_accounting_doctypes",reject_creation):
+        need(patch_handler.run_single(patchmodule=PATCH),"Native Department patch failed")
     read_begin()
     final,final_logs=snapshot()
     completed=[x for x in final_logs if x.patch==PATCH]
@@ -335,6 +345,8 @@ def main():
         return call(BENCH+"/env/bin/python","-B","-",json.dumps(args|{"mode":mode}|extra),
                     data=PROBE.encode(),timeout=900,log=mode+".log").decode()
     out=probe("backup")
+    backup_log=(receipt/"backup.log").read_bytes().lower()
+    need(b"file changed as we read it" not in backup_log,"Concurrent backup file change; stop before checkout")
     markers=[x.removeprefix("BACKUP_READY:") for x in out.splitlines() if x.startswith("BACKUP_READY:")]
     need(len(markers)==1,"Missing recovery receipt")
     backup=markers[0]
