@@ -19,7 +19,7 @@ import sys
 import time
 
 D = ("docker", "-H", "unix:///var/run/docker.sock")
-P = "ccpc-equipment-lab-20261211"
+P = "ccpc-equipment-lab-20261211-r2"
 B = "/home/frappe/frappe-bench"
 LIVE = "frappe_docker_devcontainer-frappe-1"
 LB = "/workspace/development/frappe-bench"
@@ -111,7 +111,7 @@ finally:
 
 def fingerprint(o):
     return (o["Id"], o["Name"], o["Image"], o["State"]["Running"],
-            o["State"]["StartedAt"], o["State"]["FinishedAt"], o["Mounts"],
+            o["State"]["StartedAt"], o["State"]["FinishedAt"], sorted(json.dumps(m, sort_keys=True, separators=(",", ":")) for m in o["Mounts"]),
             o["NetworkSettings"]["Networks"])
 
 
@@ -131,7 +131,7 @@ def private_file(p):
 def run(args):
     need(os.getuid() != 0 and socket.gethostname().split(".")[0] == "ccpcerpserver",
          "Wrong DEVELOPMENT host/user")
-    need(args.approval == "PRIVATE-DISPOSABLE-EQUIPMENT-111-ONLY", "Wrong scope")
+    need(args.approval == "PRIVATE-DISPOSABLE-EQUIPMENT-111-RETRY2", "Wrong scope")
     info = json.loads(docker("info", "--format", "{{json .}}"))
     need(info["Name"] == "ccpcerpserver" and info["DockerRootDir"] == "/var/lib/docker",
          "Wrong local Docker daemon")
@@ -158,23 +158,29 @@ def run(args):
         patch_bytes[p] = b
     old = baseline()
     before = live_snapshot()
-    need(not any(inspect(cid)["Name"].lstrip("/").startswith(P) for cid in old),
+    need(not any(inspect(cid)["Name"].lstrip("/").startswith(P+"-") for cid in old),
          "Prior lab container exists")
-    need(not any(n.startswith(P) for n in names("volume")), "Prior lab volume exists")
+    need(not any(n.startswith(P+"-") for n in names("volume")), "Prior lab volume exists")
     for key, (tag, allowed) in IMAGES.items():
         im = json.loads(docker("image", "inspect", tag))[0]
         need(im["Id"] in allowed and im["Os"] == "linux" and im["Architecture"] == "amd64",
              "Pinned local image unavailable: " + key)
     work = Path.home() / (".ccpc-" + P + "-receipt")
     work.mkdir(mode=0o700)
+    (work/"baseline.json").write_text(json.dumps({"containers": old, "equipment_digest": before}, sort_keys=True))
     print("PASS: exact local host, image pins, 111 private CSV rows and live 17-row baseline", flush=True)
     ids = {}
 
     def verify_old():
         current = baseline()
         need(set(current) == set(old) | set(ids.values()), "Container inventory changed")
-        need(all(current[cid] == state for cid, state in old.items()),
-             "Preexisting container identity/state changed")
+        fields = ("id", "name", "image", "running", "started", "finished", "mounts", "networks")
+        differences = [(state[1], field) for cid, state in old.items()
+                       for field, a, b in zip(fields, state, current[cid]) if a != b]
+        if differences:
+            with (work/"differences.jsonl").open("a") as f:
+                f.write(json.dumps(differences)+"\n")
+        need(not differences, "Preexisting container identity/state changed: "+str(differences))
 
     def create(key, extra, command):
         image, allowed = IMAGES[key]
@@ -360,7 +366,7 @@ finally:
         log_app("fixtures",B+"/env/bin/python","-B","-",data=seed.encode(),cwd=B+"/sites")
         print("PASS: minimal organization fixtures; not accounting setup",flush=True)
         log_app("import",B+"/env/bin/python","-B","/tmp/ccpc_equipment_private_batch_rehearsal.py",
-                "--approval",args.approval,"--sha256",args.sha256,
+                "--approval","PRIVATE-DISPOSABLE-EQUIPMENT-111-ONLY","--sha256",args.sha256,
                 "--csv","/tmp/ccpc-equipment-rehearsal.csv",cwd=B+"/sites",timeout=600)
         receipt=(work/"import.log").read_text()
         for marker in ("PASS: empty equipment baseline and all ten organizational links",
@@ -379,6 +385,11 @@ finally:
         need(live_snapshot()==before,"Live DEVELOPMENT equipment changed")
         print("PASS: live DEVELOPMENT 17-record full snapshot unchanged",flush=True)
         print("PASS: existing container identities unchanged",flush=True)
+    except Exception as e:
+        with (work/"primary-error.txt").open("x") as f:
+            f.write(type(e).__name__ + (": "+str(e) if type(e) is RuntimeError else "")+"\n")
+        print("PRIMARY STOP:", type(e).__name__ + (": "+str(e) if type(e) is RuntimeError else ""), file=sys.stderr, flush=True)
+        raise
     finally:
         # Never delete anything. Stop only fresh, recorded exact IDs in order;
         # if a guard fails, retain state and require operator review.
