@@ -129,8 +129,16 @@ def verify(record, pin, parent, objects, running, endpoints, config, scheduler_e
              and obj["State"]["Paused"] is False and obj["State"]["Restarting"] is False
              and profile(obj) == record["profiles"][role], "Service profile/state drift: " + role)
         if role in BASE:
-            need(obj["Image"] == parent["services"][role]["image"],
-                 "Original service image drift")
+            prior = parent["services"][role]
+            need(obj["Name"] == "/" + PREFIX + "-" + role
+                 and obj["Image"] == prior["image"]
+                 and sorted(obj["Mounts"], key=lambda x: json.dumps(x, sort_keys=True))
+                     == prior["mounts"]
+                 and set(obj["NetworkSettings"]["Networks"]) == {NETWORK}
+                 and obj["NetworkSettings"]["Networks"][NETWORK]["NetworkID"] == record["network_id"],
+                 "Original service identity/mount/network drift")
+            if role in BASE[3:]:
+                need(obj["State"]["StartedAt"] == prior["started_at"], "Original data epoch changed")
         else:
             background_policy(obj, role, record["image"], record["network_id"], record["volumes"])
     return True
@@ -139,8 +147,8 @@ def verify(record, pin, parent, objects, running, endpoints, config, scheduler_e
 def hold_order(scheduler_was_running):
     need(type(scheduler_was_running) is bool, "Unknown scheduler state")
     return (("stop-scheduler",) if scheduler_was_running else ()) + (
-        "close-ingress", "drain-admitted-requests", "stop-websocket",
-        "stop-frontend", "stop-backend", "graceful-stop-workers",
+        "close-ingress", "drain-admitted-requests", "graceful-stop-workers",
+        "stop-frontend", "stop-websocket", "stop-backend",
         "verify-no-background-writers", "verify-queue-recovery",
         "establish-db-and-file-barriers", "capture")
 
