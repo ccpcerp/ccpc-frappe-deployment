@@ -112,6 +112,13 @@ def verify(record, pin, parent, objects, running, endpoints, config, scheduler_e
     need(record == enrollment(parent, record["parent"], record["ids"],
          record["profiles"], record["held_config"], record["enabled_config"],
          "REVIEW-EXPANDED-BACKGROUND-IDENTITY"), "Expanded enrollment inconsistent")
+    return _verify_observation(record, parent, objects, running, endpoints, config,
+                               scheduler_enabled, background_policy)
+
+
+def _verify_observation(record, parent, objects, running, endpoints, config,
+                        scheduler_enabled, policy):
+    """Internal shared observation checks; caller must validate record schema/pin."""
     ids = record["ids"]
     need(type(running) is set and set(BASE[3:]) <= running <= set(ALL),
          "Invalid running roles")
@@ -140,7 +147,7 @@ def verify(record, pin, parent, objects, running, endpoints, config, scheduler_e
             if role in BASE[3:]:
                 need(obj["State"]["StartedAt"] == prior["started_at"], "Original data epoch changed")
         else:
-            background_policy(obj, role, record["image"], record["network_id"], record["volumes"])
+            policy(obj, role, record["image"], record["network_id"], record["volumes"])
     return True
 
 

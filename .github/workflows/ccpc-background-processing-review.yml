@@ -43,6 +43,20 @@ jobs:
         env:
           PYTHONPATH: ../backup_manager
         run: python3 -B -m unittest -v test_expanded_capture_review.ExpandedTests test_recurring_capture
+      - name: Prepare private review lock bundle and test versioned enrollment
+        working-directory: scripts/background_manager
+        env:
+          PYTHONPATH: ../backup_manager
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/ccpc-locked-enrollment-fixture"
+          test ! -e "$root"
+          sudo install -d -o root -g root -m 0755 "$root"
+          sudo install -o root -g root -m 0444 /dev/null "$root/scheduler.lock"
+          printf 'fixture only\n' | sudo tee "$root/launcher.py" >/dev/null
+          sudo chown root:root "$root/launcher.py"
+          sudo chmod 0444 "$root/launcher.py"
+          CCPC_LOCKED_ENROLLMENT_FIXTURE="$root" python3 -B -m unittest -v test_locked_enrollment.LockedTests
       - name: Install isolated pinned RQ and Redis client
         run: |
           python3 -m venv "$RUNNER_TEMP/ccpc-rq"
