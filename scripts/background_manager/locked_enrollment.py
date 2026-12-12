@@ -105,7 +105,13 @@ def read_host_lock(source):
     """Read exact root-owned lock bundle without modifying or acquiring lock."""
     source=Path(source)
     c.need(source.is_absolute() and source.resolve()==source,'Unsafe lock source path')
-    dfd=os.open(source,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    return _read_bundle(source,str(source))
+
+
+def _read_bundle(path,source):
+    # Internal proc-root caller must independently authenticate the PID/mount.
+    path=Path(path)
+    dfd=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
     try:
         d=os.fstat(dfd)
         c.need(d.st_uid==d.st_gid==0 and stat.S_IMODE(d.st_mode)==0o755
@@ -126,12 +132,12 @@ def read_host_lock(source):
                 return [s.st_dev,s.st_ino],raw
         f,empty=read('scheduler.lock',0)
         launcher,raw=read('launcher.py',65536)
-        now=source.lstat()
+        now=path.lstat()
         c.need(not empty and raw and (now.st_dev,now.st_ino)==(d.st_dev,d.st_ino)
                and now.st_uid==now.st_gid==0 and stat.S_IMODE(now.st_mode)==0o755
                and sorted(os.listdir(dfd))==['launcher.py','scheduler.lock'],
                'Lock bundle changed')
-        return lock_policy(dict(source=str(source),directory=[d.st_dev,d.st_ino],
+        return lock_policy(dict(source=source,directory=[d.st_dev,d.st_ino],
                  file=f,launcher=launcher,launcher_sha256=hashlib.sha256(raw).hexdigest()))
     finally:
         os.close(dfd)

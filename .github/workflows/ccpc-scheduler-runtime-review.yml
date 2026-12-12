@@ -1,0 +1,69 @@
+name: CCPC scheduler runtime review
+on:
+  push:
+    branches: [review/production-background-processing-2026-12-11]
+    paths:
+      - .github/workflows/ccpc-scheduler-runtime-review.yml
+      - scripts/background_manager/scheduler_runtime_review.py
+      - scripts/background_manager/test_scheduler_runtime_review.py
+      - scripts/background_manager/scheduler_launcher_tail.py
+      - scripts/background_manager/scheduler_lock.py
+      - scripts/background_manager/locked_enrollment.py
+      - scripts/background_manager/contract.py
+permissions:
+  contents: read
+concurrency:
+  group: ccpc-scheduler-runtime-review
+  cancel-in-progress: false
+jobs:
+  runtime:
+    if: github.repository == 'ccpcerp/ccpc-frappe-deployment'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare exact hosted launcher bundle and synthetic scheduler image
+        working-directory: scripts/background_manager
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REF" = refs/heads/review/production-background-processing-2026-12-11
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          root="$RUNNER_TEMP/ccpc-runtime-lock"
+          build="$RUNNER_TEMP/ccpc-runtime-build"
+          test ! -e "$root" && test ! -e "$build"
+          mkdir -m 700 "$build"
+          cat scheduler_lock.py scheduler_launcher_tail.py > "$build/launcher.py"
+          python3 -m py_compile "$build/launcher.py"
+          sudo install -d -o root -g root -m 0755 "$root"
+          sudo install -o root -g root -m 0444 /dev/null "$root/scheduler.lock"
+          sudo install -o root -g root -m 0444 "$build/launcher.py" "$root/launcher.py"
+          sha256sum "$root/launcher.py"
+          cat > "$build/bench_helper.py" <<'PY'
+          import signal,sys,time
+          assert sys.argv[1:]==['frappe','schedule']
+          signal.signal(signal.SIGTERM,lambda *_: sys.exit(0))
+          print('RUNTIME-FIXTURE-READY',flush=True)
+          while True: time.sleep(.2)
+          PY
+          cat > "$build/Dockerfile" <<'DOCKER'
+          FROM python:3.14-slim
+          RUN mkdir -p /home/frappe/frappe-bench/env/bin /home/frappe/frappe-bench/sites /usr/local/lib/python3.14/site-packages/frappe/utils && ln -s /usr/local/bin/python /home/frappe/frappe-bench/env/bin/python
+          COPY bench_helper.py /usr/local/lib/python3.14/site-packages/frappe/utils/bench_helper.py
+          DOCKER
+          docker pull python:3.14-slim
+          docker image inspect python:3.14-slim --format '{{.Id}} {{json .RepoDigests}}'
+          docker build --network none --pull=false -t ccpc-runtime-fixture:ci "$build"
+          echo "CCPC_RUNTIME_LOCK=$root" >> "$GITHUB_ENV"
+          echo "CCPC_RUNTIME_IMAGE=$(docker image inspect ccpc-runtime-fixture:ci --format '{{.Id}}')" >> "$GITHUB_ENV"
+      - name: Inspect actual Docker PID, mount and kernel flock ownership
+        working-directory: scripts/background_manager
+        run: |
+          set -euo pipefail
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_REF,RUNNER_TEMP,CCPC_RUNTIME_LOCK,CCPC_RUNTIME_IMAGE env PYTHONPATH="$PWD/../backup_manager" /usr/bin/python3 -B -m unittest -v test_scheduler_runtime_review.RuntimeTests
+      - name: Record limits
+        if: always()
+        run: echo 'Actual Docker launcher and kernel lock ownership with synthetic scheduler module; no alternate-launch exclusion, real Frappe container or production authorization.' >> "$GITHUB_STEP_SUMMARY"
