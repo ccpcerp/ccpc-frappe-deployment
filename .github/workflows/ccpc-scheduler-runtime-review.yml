@@ -51,8 +51,9 @@ jobs:
           PY
           cat > "$build/Dockerfile" <<'DOCKER'
           FROM python:3.14-slim
-          RUN mkdir -p /home/frappe/frappe-bench/env/bin /home/frappe/frappe-bench/sites /usr/local/lib/python3.14/site-packages/frappe/utils && ln -s /usr/local/bin/python /home/frappe/frappe-bench/env/bin/python
+          RUN mkdir -p /home/frappe/frappe-bench/env/bin /home/frappe/frappe-bench/sites /usr/local/lib/python3.14/site-packages/frappe/utils && ln -s ../../../../../usr/local/bin/python /home/frappe/frappe-bench/env/bin/python
           COPY bench_helper.py /usr/local/lib/python3.14/site-packages/frappe/utils/bench_helper.py
+          ENTRYPOINT ["/home/frappe/frappe-bench/env/bin/python","-I","-B","/ccpc-scheduler/launcher.py"]
           DOCKER
           docker pull python:3.14-slim
           docker image inspect python:3.14-slim --format '{{.Id}} {{json .RepoDigests}}'

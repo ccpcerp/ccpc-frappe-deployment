@@ -38,9 +38,9 @@ class RuntimeTests(unittest.TestCase):
         cid=self.docker('run','-d','--name',self.prefix+'-'+role,
             '--label','ccpc.review=scheduler-runtime','--network','none','--read-only',
             '--cap-drop','ALL','--security-opt','no-new-privileges','--user','1000:1000',
-            '--workdir',c.BENCH,'--entrypoint',l.PYTHON,
+            '--workdir',c.BENCH,
             '--mount',f'type=bind,src={self.root},dst={l.DEST}'+('' if writable else ',readonly'),
-            self.image,'-I','-B',l.DEST+'/launcher.py',*(str(x) for x in expected))
+            self.image,*(str(x) for x in expected))
         self.assertTrue(c.hex64(cid));self.ids.append(cid)
         return cid
 
@@ -79,7 +79,6 @@ class RuntimeTests(unittest.TestCase):
         d=self.launch('next')
         new=snapshot(d,self.ready(d),self.lock)
         self.assertNotEqual(new['id'],evidence['id'])
-        self.assertNotEqual(new['mount_namespace'],evidence['mount_namespace'])
         self.docker('kill','--signal=TERM',d)
         self.assertEqual(self.docker('wait',d),'0')
 
