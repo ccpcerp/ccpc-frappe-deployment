@@ -1,0 +1,222 @@
+name: CCPC native background processing review
+on:
+  push:
+    branches: [review/production-background-processing-2026-12-11]
+    paths:
+      - .github/workflows/ccpc-native-background-review.yml
+      - scripts/background_manager/frappe_fixture.py
+      - scripts/background_manager/scheduler_lock.py
+      - scripts/background_manager/native_scheduler_fixture.py
+permissions:
+  contents: read
+concurrency:
+  group: ccpc-native-background-review
+  cancel-in-progress: false
+jobs:
+  native:
+    if: github.repository == 'ccpcerp/ccpc-frappe-deployment'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      BENCH_DIR: ${{ github.workspace }}/../ccpc-background-disposable-bench
+      CI_DB_ROOT_PASSWORD: ci-background-db-${{ github.run_id }}-${{ github.run_attempt }}
+      CI_ADMIN_PASSWORD: ci-background-admin-${{ github.run_id }}-${{ github.run_attempt }}
+
+    services:
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_ROOT_PASSWORD: ci-background-db-${{ github.run_id }}-${{ github.run_attempt }}
+        ports:
+          - "127.0.0.1:3306:3306"
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+      redis-cache:
+        image: redis:7-alpine
+        ports:
+          - "127.0.0.1:13000:6379"
+      redis-queue:
+        image: redis:7-alpine
+        ports:
+          - "127.0.0.1:11000:6379"
+      redis-test-queue:
+        image: redis:7-alpine
+        ports:
+          - "127.0.0.1:11001:6379"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact hosted scope
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REF" = refs/heads/review/production-background-processing-2026-12-11
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          test ! -e "$BENCH_DIR"
+      - name: Provision Frappe v16-compatible disposable runner
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Setup Node.js 24 for Frappe build dependencies
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Check installed runner prerequisites and install missing packages
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=()
+          for pkg in cron mariadb-client libmariadb-dev libmariadb-dev-compat pkg-config; do
+            if ! dpkg-query -W -f='${Status}\n' "$pkg" 2>/dev/null | grep -qx 'install ok installed'; then
+              missing+=("$pkg")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            printf 'Missing package: %s\n' "${missing[@]}"
+            echo "::group::Refresh APT indexes (bounded)"
+            sudo timeout --kill-after=15s 180s apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=30 -o APT::Update::Error-Mode=any update
+            echo "::endgroup::"
+            echo "::group::Install missing APT packages (bounded)"
+            sudo timeout --kill-after=15s 240s env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=30 install -y --no-install-recommends "${missing[@]}"
+            echo "::endgroup::"
+          else
+            echo "PASS: all required APT packages already installed"
+          fi
+          command -v mariadb
+          command -v pkg-config
+
+      - name: Verify Yarn and install bench CLI
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v yarn >/dev/null; then
+            timeout --kill-after=15s 120s npm install -g yarn@1.22.22 --fetch-retries=1 --fetch-timeout=30000
+          fi
+          yarn --version
+          timeout --kill-after=15s 180s python -m pip install --timeout 20 --retries 1 frappe-bench==5.31.1
+          bench --version
+
+      - name: Verify disposable MariaDB connectivity and collation
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          MYSQL_PWD="$CI_DB_ROOT_PASSWORD" timeout --kill-after=5s 30s mariadb --connect-timeout=10 --host=127.0.0.1 --user=root \
+            -e "SET GLOBAL character_set_server = 'utf8mb4'; SET GLOBAL collation_server = 'utf8mb4_unicode_ci'; SELECT VERSION();"
+
+      - name: Prepare clean pre-pinned source repositories before Bench or Yarn
+        shell: bash
+        run: |
+          set -euo pipefail
+          SOURCE_ROOT="$RUNNER_TEMP/ccpc-background-pinned-sources"
+          test ! -e "$SOURCE_ROOT"
+          mkdir -m 700 "$SOURCE_ROOT"
+
+          prepare_pin() {
+            local app="$1" remote="$2" sha="$3" ref="$4" source="$5"
+            local dir="$SOURCE_ROOT/$app"
+            git init --quiet "$dir"
+            git -C "$dir" remote add origin "$remote"
+            git -C "$dir" fetch --quiet --no-tags --depth=1 "$source" "$sha"
+            test "$(git -C "$dir" rev-parse FETCH_HEAD)" = "$sha"
+            git -C "$dir" switch --quiet --create "$ref" FETCH_HEAD
+            test "$(git -C "$dir" rev-parse HEAD)" = "$sha"
+            test -z "$(git -C "$dir" status --porcelain)"
+            test "$(git ls-remote --heads "file://$dir" "$ref" | cut -f1)" = "$sha"
+            echo "PASS: clean pre-pinned $app $sha ($ref)"
+          }
+
+          # These branch names exist only in disposable runner-local repositories.
+          prepare_pin frappe https://github.com/frappe/frappe.git 988e54f3c4c291e2077a83809663f123731abe76 version-16 https://github.com/frappe/frappe.git
+          prepare_pin erpnext https://github.com/frappe/erpnext.git 4048fb70e14d1843956fcdabb7c3cca75a1cbcdd version-16 https://github.com/frappe/erpnext.git
+
+      - name: Initialize Bench directly from exact pre-pinned source repositories
+        shell: bash
+        run: |
+          set -euo pipefail
+          SOURCE_ROOT="$RUNNER_TEMP/ccpc-background-pinned-sources"
+          test ! -e "$BENCH_DIR"
+          test "$(git -C "$SOURCE_ROOT/frappe" rev-parse HEAD)" = "988e54f3c4c291e2077a83809663f123731abe76"
+          test "$(git -C "$SOURCE_ROOT/erpnext" rev-parse HEAD)" = "4048fb70e14d1843956fcdabb7c3cca75a1cbcdd"
+
+          # Bench install_app can run Yarn even with --skip-assets.
+          # Clone the exact named local branch from the start; never switch
+          # an installed app's revision after Yarn has modified lockfiles.
+          bench init --frappe-path "file://$SOURCE_ROOT/frappe" --frappe-branch version-16 \
+            --skip-assets --skip-redis-config-generation --no-backups \
+            --python "$(command -v python)" "$BENCH_DIR"
+          cd "$BENCH_DIR"
+          test "$(git -C apps/frappe rev-parse HEAD)" = "988e54f3c4c291e2077a83809663f123731abe76"
+          bench set-config -g redis_cache redis://127.0.0.1:13000
+          bench set-config -g redis_queue redis://127.0.0.1:11000
+          bench set-config -g redis_socketio redis://127.0.0.1:11000
+          bench get-app --skip-assets --branch version-16 erpnext "file://$SOURCE_ROOT/erpnext"
+          test "$(git -C apps/erpnext rev-parse HEAD)" = "4048fb70e14d1843956fcdabb7c3cca75a1cbcdd"
+          bench setup requirements --dev
+          test "$(git -C apps/frappe rev-parse HEAD)" = "988e54f3c4c291e2077a83809663f123731abe76"
+          test "$(git -C apps/erpnext rev-parse HEAD)" = "4048fb70e14d1843956fcdabb7c3cca75a1cbcdd"
+          echo "PASS: both apps installed from exact pre-pinned source; no post-install checkout"
+
+      - name: Build assets only after both exact source pins are installed
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$BENCH_DIR"
+          test "$(git -C apps/frappe rev-parse HEAD)" = "988e54f3c4c291e2077a83809663f123731abe76"
+          test "$(git -C apps/erpnext rev-parse HEAD)" = "4048fb70e14d1843956fcdabb7c3cca75a1cbcdd"
+          bench build
+          test "$(git -C apps/frappe rev-parse HEAD)" = "988e54f3c4c291e2077a83809663f123731abe76"
+          test "$(git -C apps/erpnext rev-parse HEAD)" = "4048fb70e14d1843956fcdabb7c3cca75a1cbcdd"
+          # Only report generated tracked-file changes; never overwrite them.
+          git -C apps/frappe status --short
+          git -C apps/erpnext status --short
+          echo "PASS: independent disposable Frappe bench and exact source commit"
+
+      - name: Create disposable ERPNext site
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$BENCH_DIR"
+          export MYSQL_PWD="$CI_DB_ROOT_PASSWORD"
+          test "$(mariadb -h 127.0.0.1 -P 3306 -u root -Nse "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='ci_ccpc_background'")" = 0
+          test ! -e sites/ci-ccpc-background.localhost
+          bench new-site ci-ccpc-background.localhost --db-name ci_ccpc_background --db-type mariadb --db-host 127.0.0.1 --db-port 3306 --db-root-username root --db-root-password "$CI_DB_ROOT_PASSWORD" --admin-password "$CI_ADMIN_PASSWORD"
+          bench --site ci-ccpc-background.localhost install-app erpnext
+          bench set-config -g developer_mode 0
+          bench set-config -g scheduler_tick_interval 2
+          bench --site ci-ccpc-background.localhost set-config developer_mode 0
+          bench --site ci-ccpc-background.localhost set-config pause_scheduler 0
+          bench --site ci-ccpc-background.localhost set-config disable_scheduler 0
+          # Preserve the isolated installation backlog on the original Redis service.
+          # Only this fresh hosted fixture switches to the unused test queue.
+          bench set-config -g redis_queue redis://127.0.0.1:11001
+          bench set-config -g redis_socketio redis://127.0.0.1:11001
+      - name: Native asynchronous Data Import and scheduler singleton
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$BENCH_DIR/sites"
+          # Frappe CI mode enables test flags in background jobs. Exercise ordinary mode.
+          root="$RUNNER_TEMP/ccpc-native-singleton-root"
+          view="$RUNNER_TEMP/ccpc-native-singleton-view"
+          test ! -e "$root" && test ! -e "$view"
+          sudo install -d -o root -g root -m 0755 "$root" "$view"
+          sudo install -o root -g root -m 0444 /dev/null "$root/scheduler.lock"
+          sudo mount --bind "$root" "$view"
+          trap 'sudo umount "$view"' EXIT
+          sudo mount -o remount,bind,ro "$view"
+          export CCPC_NATIVE_LOCK_DIR="$view"
+          export CCPC_NATIVE_LOCK_ID="$(stat -c '%d %i' "$root" "$root/scheduler.lock" | xargs)"
+          env -u CI "$BENCH_DIR/env/bin/python" -B "$GITHUB_WORKSPACE/scripts/background_manager/frappe_fixture.py"
+      - name: Record exact scope
+        if: always()
+        run: |
+          echo "Disposable pinned Frappe/ERPNext, native UOM Data Import, same-bench and shared host-backed scheduler lock. No CCPC app, live data, deployment, production credentials or production container identity acceptance." >> "$GITHUB_STEP_SUMMARY"
