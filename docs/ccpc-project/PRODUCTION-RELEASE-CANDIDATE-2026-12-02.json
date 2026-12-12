@@ -1,0 +1,184 @@
+{
+  "status": "PRODUCTION_CANDIDATE_STAGED_AND_ISOLATED_SMOKE_PASS_NOT_APPROVED_FOR_DEPLOYMENT",
+  "scope": "CCPC initial operations; RMC deferred; preserve all companies",
+  "source": {
+    "frappe": {
+      "ref": "v16.33.1",
+      "sha": "988e54f3c4c291e2077a83809663f123731abe76"
+    },
+    "erpnext": {
+      "ref": "v16.34.2",
+      "sha": "4048fb70e14d1843956fcdabb7c3cca75a1cbcdd"
+    },
+    "ccpcerp": {
+      "ref": "release/withdrawal-department-phase1-2026-11-17",
+      "sha": "8b05ebe6d71e57eea7e4c401b93dc9ab57e417e2",
+      "tree": "fb9c15b4d4e746b0e9a8ba86451c4e3ca5aaf121"
+    }
+  },
+  "builder": {
+    "repository": "ccpcerp/ccpc-frappe-deployment",
+    "commit": "fd751ab7c39c252e469e1d59d6ebbb1408381061",
+    "containerfile": "images/custom/Containerfile",
+    "containerfile_git_blob": "523ad5f3a7a58c8c9da23ad822d3f3d8526e16d2",
+    "note": "Draft PR30 recipe only; not authorization to merge or use deployment scripts. Use generated candidate-only apps manifest, never original apps.json September ref.",
+    "python": "3.14.2",
+    "node": "24.13.0",
+    "debian": "bookworm",
+    "base_digest": "sha256:34bb71a7de6dbecc839d8d6f8aaff8c4bf67ce01634764eaf929cb64d3ae315e",
+    "bench_version": "5.31.0",
+    "candidate_recipe": {
+      "path": "docs/ccpc-project/build/Containerfile.phase1-20261202",
+      "commit": "581854984b2f9a5f824a4c209f28e0abdf017020",
+      "git_blob": "301a9e409fa07b8e62ca772da70132fd045cab06",
+      "note": "Bench-compatible HTTPS aliases with exact Git insteadOf mappings to staged bare mirrors; verify aliases via ls-remote before init. No SSH or credentials; preserve all source/overlay checks. Synthetic Git test PASS; full build pending."
+    },
+    "yarn_version": "1.22.22"
+  },
+  "erpnext_overlay": {
+    "patch": "resources/patches/erpnext-v16.34.2-ccpc.patch",
+    "git_blob": "5ad9f19adebb3df74cf17e1afd48e795f54ca46f",
+    "expected_patch_sha256": "b543d14453d4370c6ddaf53bee8f8b786bf9199d5ce33182eb80aa5080e85ba1",
+    "expected_state_sha256": "13bfff41433c9ac380b9ed632911674b9b87f7e7cb728388912ed50c79c63d0e",
+    "files": [
+      "banking/yarn.lock",
+      "erpnext/stock/doctype/item/item.json",
+      "erpnext/stock/doctype/item/item.py"
+    ],
+    "note": "Operator read-only DEVELOPMENT inspection on 2026-12-02 confirms combined state equals expected historical overlay SHA256. Build-time patch and output verification still required.",
+    "development_file_sha256": {
+      "banking/yarn.lock": "267d9f2306b991e414608760b78929512f4b98ac14be9880e28aac5eac958433",
+      "erpnext/stock/doctype/item/item.json": "df22435e3bc652d5cfa8a981e58ef1d1451128c2f3034a07d022f3957e455b38",
+      "erpnext/stock/doctype/item/item.py": "0a470e78a97cbee0d72700cb7348abc0f7edaffc98eb0aec49a1094e9b1dff5e"
+    }
+  },
+  "candidate_apps": [
+    {
+      "url": "https://github.com/frappe/erpnext.git",
+      "branch": "ccpc-pinned"
+    },
+    {
+      "url": "https://github.com/ccpcerp/ccpcerp.git",
+      "branch": "ccpc-pinned"
+    }
+  ],
+  "suggested_tag": "ccpcerp:phase1-8b05ebe-candidate",
+  "output_image_id": "sha256:734b2ab96ad594a270a5878bd1b5d4df63325bd5ef4c6066b834661dd925209c",
+  "build_authorized": false,
+  "deployment_authorized": false,
+  "requirements": [
+    "Preserve verified DEVELOPMENT source and overlay; recheck available capacity before approved build.",
+    "Separate protected build workspace, local Docker daemon, anonymous public source-only fetch; no SSH agent, credentials, production data or live volume mounts.",
+    "Resolve and record base image digest, Bench version and dependency resolution; do not claim reproducible build from source pins alone.",
+    "Owner approved one build only; no registry publish or deployment. Verify final sample source fingerprints, provenance labels and assets; dependency resolution and isolated runtime tests pending.",
+    "Offline private restoration with original encryption key and guest-only DB credentials; compare pre/post migration and validate unique Item names, Finance permissions, all-company master/ledger invariants, patches and workflow.",
+    "Preserve current production image and verified backup; independent cutover and rollback approval."
+  ],
+  "development_preflight": {
+    "date": "2026-12-02",
+    "source_parity": "PASS (operator evidence)",
+    "architecture": "x86_64",
+    "ram_available_gib": 23,
+    "root_disk_available_gib": 662,
+    "buildx": "0.30.1",
+    "note": "Frappe and CCPC clean, ERPNext three expected modified files; no server changes. Resource snapshot only, not a build guarantee."
+  },
+  "build_procedure": {
+    "path": "docs/ccpc-project/build/build-phase1-candidate-20261202.sh",
+    "commit": "f730a86f8e9beb2a4ae18f8754e312deebc01363",
+    "git_blob": "1e76e332d59d21c0c2c9305cd652c8bff837b986",
+    "scope": "Owner approved one corrected retry on DEVELOPMENT only; same immutable base, new private workspace, eligible existing cache, no live volumes, credentials, registry push or deployment. Preserve failed attempt; stop on failure, no blind retry.",
+    "status": "Corrected owner-approved retry completed successfully on DEVELOPMENT per operator terminal evidence. Exact source pins and base digest passed; 5 provenance labels, 8 Git blob checks, 4 runtime versions, ERPNext overlay, nonempty asset manifest and asset directories passed in isolated container; original DEVELOPMENT container identity/start time unchanged. Approval consumed. Preserve exact image; no rebuild needed. No restored production DB or migration test yet."
+  },
+  "build_evidence": {
+    "date": "2026-12-02",
+    "status": "PASS (operator terminal evidence)",
+    "workspace": "/home/gani/.ccpc-phase1-build-20261202-O5W4Rq9g",
+    "tag": "ccpcerp:phase1-8b05ebe-candidate",
+    "source_commits_pass": 3,
+    "provenance_labels_pass": 5,
+    "source_sample_blobs_pass": 8,
+    "runtime_version_checks_pass": 4,
+    "overlay": "PASS",
+    "compiled_asset_manifest": "PASS",
+    "development_container_identity_and_start_time": "unchanged",
+    "image_archive_verified": true,
+    "isolated_production_restore_verified": true,
+    "migration_verified": true
+  },
+  "image_archive": {
+    "status": "PASS: archived OCI platform chain and exact offline loaded config digest verified; isolated restore and migration acceptance PASS",
+    "date": "2026-12-02",
+    "format": "docker image save | gzip -1",
+    "docker_server": "29.1.3",
+    "store": "overlayfs io.containerd.snapshotter.v1",
+    "path": "/home/gani/ccpc-restore-labs/ccpc-prod-candidate-media-20261202-TOen4oZT/candidate-image.tar.gz",
+    "sha256": "67d1488126e878a996dcfb79cf237737c78fa8fa8750785ab3c8047a7ad8eebe",
+    "size_display": "869M",
+    "mode": "0600",
+    "index_digest": "sha256:734b2ab96ad594a270a5878bd1b5d4df63325bd5ef4c6066b834661dd925209c",
+    "linux_amd64_manifest": "sha256:300a05069f25a8ced16a338b6a6961287459098fb4f2917894b59541008e0b63",
+    "additional_unknown_platform_manifest": "sha256:ec7684873d8b1e3229c66e4398e0df51a149f884a1749733e9396a56e6cea9c6",
+    "legacy_manifest_config_digest": "sha256:be17f0ab26d5dd288a87e0a0d6eaf53d6a736e624195df8802f456f58e9705f3",
+    "note": "Docker containerd image store reports OCI index digest, classic store reports configuration digest. Verified archived blob chain and offline runtime identity. Preserve exact archive; no rebuild or re-export.",
+    "layer_count": 15,
+    "offline_load": {
+      "status": "PASS (operator evidence)",
+      "guest_serial": "CCPC-PROD-REHEARSAL-20261202",
+      "image_id": "sha256:be17f0ab26d5dd288a87e0a0d6eaf53d6a736e624195df8802f456f58e9705f3",
+      "architecture": "amd64",
+      "os": "linux",
+      "provenance_labels_pass": 5,
+      "media_both_sha256": "PASS",
+      "guest_docker_root": "/var/lib/ccpc-recovery-docker"
+    }
+  },
+  "isolated_native_restore": {
+    "status": "PASS: scoped independent restoration and post-migration acceptance (operator evidence)",
+    "guest_serial": "CCPC-PROD-REHEARSAL-20261202",
+    "site": "ccpc-restore-prod-20261202.localhost",
+    "database": "ccpc_restore_prod_20261202",
+    "restore_script_commit": "9975b4ea606805a4110d4041e912c4361e7cac3c",
+    "backup_components_verified": 4,
+    "native_restore_with_files": "PASS",
+    "original_encryption_key_preserved": "PASS",
+    "scheduler_disabled": "PASS",
+    "maintenance_mode": "PASS",
+    "migration_run": true,
+    "credential_decryption_verified": true,
+    "attachment_byte_comparison_verified": true
+  },
+  "isolated_migration_acceptance": {
+    "date": "2026-12-03",
+    "handoff_commit": "1b9ae79cc61dab6727894426d832dbf55c48159c",
+    "native_migrate": "PASS",
+    "selected_original_masters_preserved": 1171,
+    "selected_master_missing": 0,
+    "selected_field_differences": 0,
+    "party_account_mappings": 24,
+    "protected_finance_doctypes": 9,
+    "patches_not_skipped": 8,
+    "post_migration_attachment_and_credential_recovery": "PASS",
+    "scope": "Operator evidence; not full DB parity, named-user runtime authorization, full browser acceptance or live rollback proof. RMC onboarding deferred per existing CCPC-only approval."
+  },
+  "final_preparation": {
+    "status": "Step 6C-3 complete; exact candidate staged and verified; deployment not authorized",
+    "next": "Prepare and validate exact cutover/rollback procedure and fresh pre-cutover backup; separate approval before any live change."
+  },
+  "production_staging": {
+    "date": "2026-12-03",
+    "status": "PASS (operator evidence)",
+    "archive_path": "/home/ccpcadmin/.ccpc-candidate-20261203-avqMgoT1/candidate-image.tar.gz",
+    "archive_sha256": "67d1488126e878a996dcfb79cf237737c78fa8fa8750785ab3c8047a7ad8eebe",
+    "image_id": "sha256:734b2ab96ad594a270a5878bd1b5d4df63325bd5ef4c6066b834661dd925209c",
+    "platform": "linux/amd64",
+    "provenance_labels_pass": 5,
+    "source_sample_blobs_pass": 8,
+    "toolchain": "PASS",
+    "erpnext_overlay": "PASS",
+    "compiled_assets": "PASS",
+    "startup_prerequisites": "PASS",
+    "original_six_containers_unchanged": true,
+    "scope": "Network-none image-only smoke, no live database/volume access or actual service startup; deployment unauthorized."
+  }
+}
