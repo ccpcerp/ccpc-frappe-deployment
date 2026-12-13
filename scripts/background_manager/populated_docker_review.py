@@ -20,7 +20,7 @@ from frappe.utils.scheduler import toggle_scheduler,is_scheduler_inactive
 
 import contract as c
 import locked_enrollment as l
-from scheduler_runtime_review import snapshot
+from scheduler_runtime_review import snapshot,rooted_executable
 from queue_evidence import stable_evidence, FIELDS
 from frappe_fixture import guard,require,until,queue_ids,installation_inventory,SITE,UOMS,METHOD
 
@@ -220,7 +220,9 @@ def run():
                    'frappe.app:application']
         elif role=='websocket':
             require(command==['realtime'],'Wrong realtime fixture command')
-            args+=['--network-alias','websocket','--entrypoint','/usr/local/bin/node',
+            # Docker's init forwards TERM to the actual Node child rather
+            # than depending on default signal disposition in namespace PID1.
+            args+=['--init','--network-alias','websocket','--entrypoint','/usr/local/bin/node',
                    image,c.BENCH+'/apps/frappe/socketio.js']
         elif command is None:
             args+=['--mount',f'type=bind,src={bundle},dst={l.DEST},readonly',
@@ -235,8 +237,39 @@ def run():
         require(obj['Image']==image and obj['Config']['User']=='1000:1000'
                 and obj['State']['Running'] and not obj['HostConfig']['PortBindings'],
                 'New fixture identity mismatch')
+        require(bool(obj['HostConfig'].get('Init'))==(role=='websocket'),
+                'Unexpected fixture init wrapper')
         profiles[cid]=c.profile(obj)
         return cid
+    def realtime_process(cid):
+        obj=inspect(cid)
+        require(obj['State']['Running'] and not obj['State']['Paused']
+                and obj['HostConfig']['Init'] is True
+                and c.profile(obj)==profiles[cid], 'Realtime init identity differs')
+        pid=obj['State']['Pid']
+        require(type(pid) is int and pid>1,'Invalid realtime init host PID')
+        init=Path('/proc')/str(pid)
+        def fields(proc):
+            return dict(x.split(':',1) for x in (proc/'status').read_text().splitlines() if ':' in x)
+        require(fields(init)['NSpid'].split()[-1]=='1','Realtime init not namespace PID1')
+        args=(init/'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
+        expected=[b'/usr/local/bin/node',(c.BENCH+'/apps/frappe/socketio.js').encode()]
+        require(len(args)==4 and Path(os.fsdecode(args[0])).name=='docker-init'
+                and args[1:]==[b'--']+expected,'Unexpected init command')
+        children=(init/'task'/str(pid)/'children').read_text().split()
+        require(len(children)==1 and children[0].isdigit(),'Unexpected realtime child set')
+        child=Path('/proc')/children[0]
+        meta=fields(child)
+        require(meta['PPid'].strip()==str(pid) and meta['NSpid'].split()[-1]!='1'
+                and meta['Uid'].split()==['1000']*4 and meta['Gid'].split()==['1000']*4
+                and (child/'cmdline').read_bytes().rstrip(b'\0').split(b'\0')==expected,
+                'Actual Node child command or identity differs')
+        st=rooted_executable(child/'root','/usr/local/bin/node')
+        exe=(child/'exe').stat()
+        require((st.st_dev,st.st_ino)==(exe.st_dev,exe.st_ino),'Realtime Node executable differs')
+        ticks=int((child/'stat').read_text().rsplit(')',1)[1].split()[19])
+        require(ticks>0 and inspect(cid)['State']['Pid']==pid,'Realtime process changed during observation')
+        return (pid,int(children[0]),ticks,obj['State']['StartedAt'],obj['RestartCount'])
     def stop(cid):
         obj=inspect(cid)
         require(obj['State']['Running'] and c.profile(obj)==profiles[cid],'Stop identity drift')
@@ -444,7 +477,8 @@ socket.connect();
                 and network()==set(data.values())|{short,long,scheduler,backend,websocket}
                 and c.profile(inspect(websocket))==profiles[websocket],
                 'Actual realtime transport, subscriber or identity evidence differs')
-        print('PASS: actual Node24 Frappe realtime WebSocket transport, Redis subscription and unauthenticated namespace rejection',flush=True)
+        realtime_identity=realtime_process(websocket)
+        print('PASS: actual Node24 Frappe realtime WebSocket transport, Redis subscription and unauthenticated namespace rejection; exact init and Node child verified',flush=True)
         until(lambda:frappe.db.exists('Scheduled Job Log',{'scheduled_job_type':event.name,'status':'Complete'}),
               'Docker scheduled job did not complete')
         time.sleep(5)
@@ -452,8 +486,10 @@ socket.connect();
         require(locked()==proof and frappe.db.count('Scheduled Job Log',{'scheduled_job_type':event.name})==1,
                 'Docker scheduler identity or execution count changed')
         # No authenticated realtime clients were admitted. The Node entry
-        # point has no cooperative drain handler; record its actual TERM exit,
+        # point has no cooperative drain handler; init forwards TERM to Node.
+        # Record its actual TERM exit,
         # not a fabricated graceful-shutdown receipt.
+        require(realtime_process(websocket)==realtime_identity,'Realtime process changed before TERM')
         before=inspect(websocket)
         require(before['State']['Running'] and c.profile(before)==profiles[websocket],
                 'Realtime stop identity drift')
