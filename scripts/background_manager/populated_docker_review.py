@@ -101,7 +101,7 @@ def run():
     require(len(set(data.values()))==3,'Service identity collision')
     old=installation_inventory()
     conn=get_queue('default').connection
-    queues=tuple(get_queue(q).name for q in ('short','default','long'))
+    evidence_queues=tuple(get_queue(q).name for q in ('short','default','long'))
     require(conn.connection_pool.connection_kwargs['port']==11001,
             'Wrong dedicated queue endpoint')
     queue_run_id=conn.info('server')['run_id']
@@ -146,7 +146,9 @@ def run():
 
     def queue_state(label):
         require(conn.info('server')['run_id']==queue_run_id,'Dedicated Redis epoch changed')
-        counts,fingerprint=stable_evidence(conn,queues)
+        require(evidence_queues==tuple(get_queue(q).name for q in ('short','default','long')),
+                'Exact logical evidence queue names changed')
+        counts,fingerprint=stable_evidence(conn,evidence_queues)
         require(set(counts)==set(FIELDS) and c.hex64(fingerprint),
                 'Incomplete queue evidence')
         print('Queue evidence '+label+': '+json.dumps(counts,sort_keys=True)+
@@ -280,9 +282,9 @@ def run():
               and all(conn.hget(k,'pid')==b'1' for k in registered().values()),
               'Exact Docker worker registration missing')
         keys=registered()
-        for name,queues in [(b'short-worker',('short','default')),
+        for name,routing_queues in [(b'short-worker',('short','default')),
                             (b'long-worker',('long','default','short'))]:
-            expected=','.join(get_queue(q).name for q in queues).encode()
+            expected=','.join(get_queue(q).name for q in routing_queues).encode()
             require(conn.hget(keys[name],'queues')==expected,'Worker queue routing differs')
         until(lambda: frappe.db.get_value('Data Import',di.name,'status')=='Success',
               'Docker native import failed')
