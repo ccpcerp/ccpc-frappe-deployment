@@ -521,12 +521,20 @@ def run():
                   '; no target patch markers or historical execution',flush=True)
             # Hash JSON arrays of selected fields to preserve boundaries and
             # avoid logging code, SQL, or arbitrary multiline document content.
+            def functional_projection(table,fields,order,where=''):
+                return ('SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+
+                        '),256) FROM '+quoted(table)+where+' ORDER BY '+order)
             standard_projections=(
-                ('Page','SELECT SHA2(JSON_ARRAY(name,page_name,module,title,standard,system_page,restrict_to_domain,icon),256) FROM '+quoted('tabPage')+' ORDER BY BINARY name'),
-                ('Report','SELECT SHA2(JSON_ARRAY(name,report_name,ref_doctype,module,is_standard,report_type,disabled,prepared_report,add_total_row,add_translate_data,disable_prepared_report_automation,query,report_script,javascript,json,reference_report,letter_head,snapshot_report,timeout,documentation_url),256) FROM '+quoted('tabReport')+' ORDER BY BINARY name'),
-                ('Page/report role assignments','SELECT SHA2(JSON_ARRAY(parent,parenttype,parentfield,idx,role),256) FROM '+quoted('tabHas Role')+" WHERE parenttype IN ('Page','Report') ORDER BY BINARY parenttype,BINARY parent,idx"),
-                ('Report filters','SELECT SHA2(JSON_ARRAY(parent,parenttype,parentfield,idx,label,fieldname,fieldtype,options,mandatory,default),256) FROM '+quoted('tabReport Filter')+' ORDER BY BINARY parent,idx'),
-                ('Report doctype links','SELECT SHA2(JSON_ARRAY(parent,parenttype,parentfield,idx,link_doctype),256) FROM '+quoted('tabDoctype To Sync')+' ORDER BY BINARY parent,idx'))
+                ('Page',functional_projection('tabPage',
+                 ('name','page_name','module','title','standard','system_page','restrict_to_domain','icon','page_html'),'BINARY name')),
+                ('Report',functional_projection('tabReport',
+                 ('name','report_name','ref_doctype','module','is_standard','report_type','disabled','prepared_report','add_total_row','add_translate_data','disable_prepared_report_automation','query','report_script','javascript','json','reference_report','letter_head','snapshot_report','timeout'),'BINARY name')),
+                ('Page/report role assignments',functional_projection('tabHas Role',
+                 ('parent','parenttype','parentfield','idx','role'),'BINARY parenttype,BINARY parent,idx'," WHERE parenttype IN ('Page','Report')")),
+                ('Report filters',functional_projection('tabReport Filter',
+                 ('parent','parenttype','parentfield','idx','label','fieldname','fieldtype','options','mandatory','default','wildcard_filter'),'BINARY parent,idx')),
+                ('Report doctype links',functional_projection('tabDoctype To Sync',
+                 ('parent','parenttype','parentfield','idx','doc_type'),'BINARY parent,idx')))
             for label,query in standard_projections:
                 expected=sql(query,SOURCE)
                 actual=sql(query,TARGET)
