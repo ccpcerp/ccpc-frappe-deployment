@@ -3,8 +3,10 @@
 Reuse the previously reviewed systemd bounded checker, stop acknowledgment,
 transition guard and notify/watchdog loop. A separate immutable scope and
 one-use startup receipt bind this fixture to exact unit names and current boot.
-The checker observes a synthetic runtime file, never a live target. A real
-adapter and enrolled systemd dependencies remain release prerequisites.
+Schema 1 observes a synthetic runtime file. Schema 2 additionally requires
+exact real Docker scheduler evidence from a separate hosted fixture. It does
+not promote the synthetic enrollment to a real nine-service target or claim
+alternate launch exclusion. Production adapters remain release prerequisites.
 """
 import os
 from pathlib import Path
@@ -25,15 +27,27 @@ from capture_local import encode, syncdir
 def scope(root,pin):
     root=locked._hosted(root)
     value=read_json(root/'supervisor-scope.json')
-    c.need(type(value) is dict and set(value)=={
-        'schema','boot','root','unit','record','record_pin','parent','epoch'}
-        and type(value['schema']) is int and value['schema']==1
+    keys={'schema','boot','root','unit','record','record_pin','parent','epoch'}
+    c.need(type(value) is dict and type(value.get('schema')) is int
+        and value['schema'] in (1,2)
+        and set(value)==(keys | ({'scheduler_probe'} if value['schema']==2 else set()))
         and c.hex64(pin) and c.digest(value)==pin
         and value['root']==str(root) and value['boot']==kernel_boot_id()
         and re.fullmatch('ccpc-expanded-ci-[a-f0-9]{32}',value['unit'])
         and c.hex64(value['epoch']),'Invalid expanded supervisor scope')
     locked.validate(value['record'],value['record_pin'],value['parent'])
     private(root/'runs')
+    if value['schema']==2:
+        p=value['scheduler_probe']
+        c.need(type(p) is dict and set(p)=={'id','profile','lock','expected'}
+               and c.hex64(p['id']) and c.hex64(p['profile'])
+               and type(p['expected']) is dict
+               and p['expected'].get('id')==p['id']
+               and p['expected'].get('profile')==p['profile']
+               and p['expected'].get('exclusive') is True
+               and p['expected'].get('alternate_launch_excluded') is False,
+               'Invalid hosted scheduler probe')
+        locked.lock_policy(p['lock'])
     return value
 
 
@@ -54,6 +68,13 @@ def check(root,pin):
             o['running']=set(o['running'])
             o['endpoints']=set(o['endpoints'])
             return o
+        if value['schema']==2:
+            # Separate actual fixture predicate; never copy it into the synthetic
+            # nine-service record or assert alternate scheduler exclusion.
+            from scheduler_runtime_review import snapshot
+            p=value['scheduler_probe']
+            if snapshot(p['id'],p['profile'],p['lock'])!=p['expected']:
+                return False
         result=allowed(root/'runs',value['record'],value['record_pin'],
                        value['parent'],value['epoch'],observe)
         return (result is True and receipt(root,pin)==before
