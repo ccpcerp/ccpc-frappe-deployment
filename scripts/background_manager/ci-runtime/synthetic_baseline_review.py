@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import secrets
 import subprocess
+import tempfile
 import time
 
 SOURCE = 'ci_ccpc_background'
@@ -311,8 +312,8 @@ def run():
         need(result.returncode!=0 and any(
              re.search(r'ERROR '+str(code)+r' \(',result.stderr) for code in codes),message)
     root_private('CREATE USER '+identity+" IDENTIFIED BY '"+password+"';")
-    root_private('GRANT ALL PRIVILEGES ON '+quoted(TARGET)+'.* TO '+identity+';')
     try:
+        root_private('GRANT ALL PRIVILEGES ON '+quoted(TARGET)+'.* TO '+identity+';')
         result=ordinary('SELECT DATABASE(),CURRENT_USER(); SELECT COUNT(*) FROM '+quoted('tabCountry')+';')
         need(result.returncode==0 and result.stdout.splitlines()==[
              TARGET+'\t'+account+'@%',str(before['tabCountry'])],
@@ -347,6 +348,88 @@ def run():
         need(reference.read_bytes()==credential_ref.read_bytes() and counts(TARGET)==expanded
              and counts(SOURCE)==before,'Credential probe changed source or target data')
         print('PASS: fresh independent target MariaDB account; target-only grant/no grant option, wrong password/source/privileged metadata rejected, actual transactional write rolled back',flush=True)
+        # Native account initialization in a separate, private sites tree and
+        # fresh Redis instances. No source site configuration, Redis keys or
+        # credentials are copied. The existing target-only DB user is reused
+        # for this bounded rehearsal and revoked by the outer finally.
+        docker=['docker','--host','unix:///var/run/docker.sock']
+        image=subprocess.check_output(docker+['image','inspect','redis:7-alpine',
+            '--format','{{.Id}}'],text=True,timeout=10).strip()
+        need(re.fullmatch(r'sha256:[0-9a-f]{64}',image),'Unexpected Redis image identity')
+        redis_ids=[]
+        try:
+            endpoints=[]
+            for purpose in ('cache','queue'):
+                rid=subprocess.check_output(docker+['run','-d','--rm','--network','bridge',
+                    '--publish','127.0.0.1::6379','--label','ccpc.ci.baseline='+purpose,
+                    image,'redis-server','--save','','--appendonly','no'],
+                    text=True,timeout=20).strip()
+                need(re.fullmatch('[0-9a-f]{64}',rid),'Unexpected Redis container ID')
+                redis_ids.append(rid)
+                robj,=json.loads(subprocess.check_output(docker+['inspect',rid],timeout=10))
+                port,=robj['NetworkSettings']['Ports']['6379/tcp']
+                need(robj['Id']==rid and robj['Image']==image and port['HostIp']=='127.0.0.1'
+                     and robj['State']['Running'] and int(port['HostPort']) not in (11000,11001,13000),
+                     'Unexpected isolated Redis endpoint')
+                endpoints.append('redis://127.0.0.1:'+port['HostPort'])
+                for _ in range(20):
+                    ping=subprocess.run(docker+['exec',rid,'redis-cli','ping'],
+                        capture_output=True,text=True,timeout=5)
+                    if ping.returncode==0 and ping.stdout.strip()=='PONG':
+                        break
+                    time.sleep(.25)
+                else:
+                    raise RuntimeError('Isolated Redis readiness failed')
+                need(subprocess.check_output(docker+['exec',rid,'redis-cli','DBSIZE'],
+                    text=True,timeout=5).strip()=='0','Isolated Redis not empty')
+            need(len(set(endpoints))==2,'Redis endpoints overlap')
+            with tempfile.TemporaryDirectory(prefix='native-site-',dir=root) as temp:
+                sites=Path(temp)
+                target_site=sites/'ci-ccpc-baseline.localhost'
+                target_site.mkdir(mode=0o700)
+                (sites/'apps.txt').write_text('frappe\nerpnext\n')
+                for rel in ('public/files','private/files','private/backups','locks','logs'):
+                    (target_site/rel).mkdir(parents=True,exist_ok=True)
+                def write_config(path,data):
+                    with os.fdopen(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'w') as out:
+                        json.dump(data,out)
+                write_config(sites/'common_site_config.json',dict(
+                    redis_cache=endpoints[0],redis_queue=endpoints[1],
+                    redis_socketio=endpoints[1],developer_mode=0))
+                write_config(target_site/'site_config.json',dict(
+                    db_name=TARGET,db_user=account,db_password=password,db_type='mariadb',
+                    db_host='127.0.0.1',db_port=3306,developer_mode=0,
+                    pause_scheduler=1,disable_scheduler=1))
+                child_env={k:v for k,v in os.environ.items()
+                           if k not in ('CI','CI_DB_ROOT_PASSWORD','CI_ADMIN_PASSWORD','MYSQL_PWD')}
+                code="import json, secrets, sys, traceback\nimport frappe\nfrom frappe.utils.install import create_user_type, install_basic_docs\nfrom frappe.utils.password import update_password, check_password\n\ndef need(value, label):\n    if not value:\n        raise RuntimeError(label)\n\ndef run():\n    source_password=sys.stdin.readline().rstrip('\\n')\n    stage='connect'\n    try:\n        frappe.init('ci-ccpc-baseline.localhost', sites_path='.')\n        frappe.connect()\n        need(frappe.db.sql('SELECT DATABASE(),CURRENT_USER()')[0] ==\n             ('ci_ccpc_baseline_review','ci_ccpc_baseline_review@%'),'Wrong target')\n        need(frappe.db.count('User')==0 and frappe.db.count('Sessions')==0\n             and frappe.db.sql('SELECT COUNT(*) FROM '+chr(96)+'__Auth'+chr(96))[0][0]==0,\n             'Nonempty bootstrap target')\n        stage='pinned app registry'\n        frappe.db.set_global('installed_apps',json.dumps(['frappe','erpnext']))\n        frappe.db.commit()\n        need(frappe.get_installed_apps()==['frappe','erpnext'],'App registry mismatch')\n        # This is only the native account-creation subset of installation.\n        # Do not mark patches complete or claim that either app is installed.\n        frappe.flags.in_install='frappe'\n        stage='native user types'\n        create_user_type()\n        stage='native standard docs'\n        install_basic_docs()\n        stage='native Administrator roles'\n        frappe.get_doc('User','Administrator').add_roles(*frappe.get_all('Role',pluck='name'))\n        stage='fresh password'\n        fresh=secrets.token_hex(32)\n        need(fresh!=source_password,'Unexpected password collision')\n        update_password('Administrator',fresh)\n        frappe.db.commit()\n        frappe.flags.in_install=False\n        stage='credential and role checks'\n        need(set(frappe.get_all('User',pluck='name'))=={'Administrator','Guest'},\n             'Wrong user inventory')\n        need(set(frappe.get_all('User Type',pluck='name'))=={'System User','Website User'},\n             'Wrong user type inventory')\n        need(set(frappe.get_roles('Guest'))=={'Guest'}\n             and 'System Manager' in frappe.get_roles('Administrator'),\n             'Wrong native user roles')\n        auth=frappe.db.sql('SELECT doctype,name,fieldname,encrypted FROM '+chr(96)+'__Auth'+chr(96))\n        need(tuple(auth)==(('User','Administrator','password',0),),'Unexpected auth inventory')\n        need(check_password('Administrator',fresh)=='Administrator','Fresh password rejected')\n        for wrong in (source_password,secrets.token_hex(32)):\n            try:\n                check_password('Administrator',wrong)\n            except frappe.AuthenticationError:\n                pass\n            else:\n                raise RuntimeError('Old/wrong password accepted')\n        need(frappe.db.count('Sessions')==0 and frappe.db.count('Email Queue')==0,\n             'Unexpected session or email side effects')\n        frappe.db.commit()\n        print('CCPC_BOOTSTRAP_PASS',flush=True)\n    except Exception as exc:\n        frame=traceback.extract_tb(exc.__traceback__)[-1]\n        print('CCPC_BOOTSTRAP_STOP '+stage+' '+type(exc).__name__+' '+str(frame.lineno),flush=True)\n        sys.exit(1)\n    finally:\n        frappe.destroy()\nrun()\n"
+                result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',code],
+                    input=os.environ['CI_ADMIN_PASSWORD']+'\n',cwd=sites,env=child_env,
+                    text=True,capture_output=True,timeout=70)
+                # Do not forward arbitrary native stdout/stderr; emit only
+                # fixed PASS marker or bounded non-secret stage/class/line.
+                lines=[line for line in result.stdout.splitlines()
+                       if re.fullmatch(r'CCPC_BOOTSTRAP_PASS|CCPC_BOOTSTRAP_STOP [a-zA-Z0-9 /]+ [A-Za-z0-9_]+ [0-9]+',line)]
+                for line in lines:
+                    print(line,flush=True)
+                need(result.returncode==0 and lines==['CCPC_BOOTSTRAP_PASS'],
+                     'Native standard-account bootstrap failed')
+            need(counts(SOURCE)==before and layout(SOURCE)==original,
+                 'Native bootstrap changed original source metadata/counts')
+            need(sql('SELECT COUNT(*) FROM '+quoted('tabUser'),TARGET)=='2'
+                 and sql('SELECT COUNT(*) FROM '+quoted('__Auth'),TARGET)=='1'
+                 and sql('SELECT COUNT(*) FROM '+quoted('tabSessions'),TARGET)=='0',
+                 'Native bootstrap DB readback differs')
+            native_meta=root/'metadata-after-bootstrap.sql'
+            export(native_meta,['--no-create-info','--skip-extended-insert','--order-by-primary'],
+                   TARGET,METADATA)
+            need(meta.read_bytes()==native_meta.read_bytes(),
+                 'Native bootstrap changed restored application metadata')
+            print('PASS: actual native Administrator/Guest initialization, fresh password accepted, original/wrong password rejected; no copied auth/session data',flush=True)
+        finally:
+            for rid in reversed(redis_ids):
+                subprocess.run(docker+['rm','-f',rid],stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL,timeout=15,check=True)
     finally:
         # Only this exact newly created hosted account, never the source.
         root_private('DROP USER '+identity+';')
@@ -354,7 +437,7 @@ def run():
          'Fresh target-account cleanup failed')
     rejected(ordinary('SELECT 1;'),(1045,),'Removed account still authenticates')
     print('PASS: exact temporary target DB credential revoked and subsequent authentication denied',flush=True)
-    print('HOLD: metadata/reference clone and temporary DB credential only; no native app account bootstrap, full site restore or cache publication; no site config, auth/session/user/role assignment rows or Redis contents exported',flush=True)
+    print('HOLD: partial clone/native standard-account bootstrap only; no full site restore, HTTP login, patch acceptance or cache publication; no original site config, auth/session/user/role assignment rows or Redis contents exported',flush=True)
 
 
 if __name__ == '__main__':
