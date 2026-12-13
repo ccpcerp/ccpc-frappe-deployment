@@ -70,6 +70,8 @@ def assert_peer_terminated(conn):
 class ActualSupervisor(unittest.TestCase):
     def exercise(self,mode):
         scheduler=None
+        cooperative=mode in ('cooperative-loss','cooperative-pause')
+        actual=cooperative or mode=='actual-scheduler-loss'
         self.assertEqual(os.geteuid(),0)
         self.assertEqual(os.environ['RUNNER_ENVIRONMENT'],'github-hosted')
         f=ExpandedTests()
@@ -86,18 +88,28 @@ class ActualSupervisor(unittest.TestCase):
         write_private(root/'runtime-observation.json',encode(observed))
         v=dict(schema=1,boot=kernel_boot_id(),root=str(root),unit=unit,
                record=f.f.record,record_pin=f.f.pin,parent=f.f.parent,epoch=f.epoch)
-        if mode=='actual-scheduler-loss':
-            from test_scheduler_runtime_review import RuntimeTests
+        if actual:
+            from test_scheduler_runtime_review import RuntimeTests, ActualFrappeLauncher
             from scheduler_runtime_review import snapshot
-            scheduler=RuntimeTests()
-            self.addCleanup(scheduler.doCleanups)
-            scheduler.setUp()
-            cid=scheduler.launch('supervised')
-            profile=scheduler.ready(cid)
-            evidence=snapshot(cid,profile,scheduler.lock)
+            if cooperative:
+                import json
+                native=ActualFrappeLauncher()
+                self.addCleanup(native.doCleanups)
+                native.setUp()
+                scheduler=native.fixture
+                cid=scheduler.launch('supervised-native',native=True)
+                profile=c.profile(json.loads(scheduler.docker('inspect',cid))[0])
+                evidence=native.native_ready(cid,profile)
+            else:
+                scheduler=RuntimeTests()
+                self.addCleanup(scheduler.doCleanups)
+                scheduler.setUp()
+                cid=scheduler.launch('supervised')
+                profile=scheduler.ready(cid)
+                evidence=snapshot(cid,profile,scheduler.lock)
             self.assertTrue(evidence['exclusive'])
             self.assertFalse(evidence['alternate_launch_excluded'])
-            v.update(schema=2,scheduler_probe=dict(id=cid,profile=profile,
+            v.update(schema=3 if cooperative else 2,scheduler_probe=dict(id=cid,profile=profile,
                      lock=scheduler.lock,expected=evidence))
         pin=c.digest(v)
         write_private(root/'supervisor-scope.json',encode(v))
@@ -121,6 +133,7 @@ class ActualSupervisor(unittest.TestCase):
             a:dep['service']+'[Service]\n'+envlines+'ExecStartPre='+cmd+' check '+args+'\nExecStart=/usr/bin/python3 -B '+str(fixture)+' persistent-serve\nRestart=no\nKillMode=control-group\nTimeoutStopSec=2\nTimeoutStartSec=8\n'}
         created=[]
         client=None
+        paused=False
         def held():
             return closed(port) and all(run('systemctl','is-active',u,check=False).returncode!=0 for u in (s,a))
         try:
@@ -140,11 +153,15 @@ class ActualSupervisor(unittest.TestCase):
             client.sendall(challenge)
             self.assertEqual(read_exact(client,len(challenge)),challenge)
             self.assertTrue(check(root,pin))
-            if mode=='actual-scheduler-loss':
+            if actual:
                 # Do not alter any synthetic observation or journal marker.
                 unchanged=(root/'runtime-observation.json').read_bytes()
-                scheduler.docker('kill','--signal=TERM',cid)
-                self.assertEqual(scheduler.docker('wait',cid),'0')
+                if mode=='cooperative-pause':
+                    scheduler.docker('pause',cid)
+                    paused=True
+                else:
+                    scheduler.docker('kill','--signal=TERM',cid)
+                    self.assertEqual(scheduler.docker('wait',cid),'0')
             elif mode=='runtime':
                 observed['lock_view']['exclusive']=False
                 # Atomic replacement only of the disposable observation file.
@@ -166,17 +183,30 @@ class ActualSupervisor(unittest.TestCase):
                 raise AssertionError('Unknown fixture mode')
             wait(held)
             assert_peer_terminated(client)
-            if mode in ('runtime','journal','actual-scheduler-loss'):
+            if mode in ('runtime','journal') or actual:
                 wait(lambda:b'INGRESS STOP: exact units inactive; no pending jobs observed' in
                      run('journalctl','-u',g,'--no-pager','-o','cat').stdout)
-            if mode=='actual-scheduler-loss':
+            if cooperative:
+                from expanded_admission_review import read_json
+                from expanded_supervisor_review import receipt
+                revoked=root/'supervisor-revoked.json'
+                self.assertEqual(read_json(revoked),dict(scope=pin,gate=receipt(root,pin)))
+                latch=revoked.read_bytes()
+            if mode=='cooperative-pause':
+                scheduler.docker('unpause',cid)
+                paused=False
+                self.assertEqual(native.native_ready(cid,profile),evidence)
+                self.assertFalse(check(root,pin))
+                self.assertTrue(closed(port))
+                self.assertEqual((root/'runtime-observation.json').read_bytes(),unchanged)
+            elif actual:
                 # Even restarting the exact same container must not revive
                 # the old admission epoch. Observe new process and lock proof.
                 scheduler.docker('start',cid)
                 deadline=time.monotonic()+10
                 while True:
                     try:
-                        fresh=snapshot(cid,profile,scheduler.lock)
+                        fresh=snapshot(cid,profile,scheduler.lock,cooperative=cooperative)
                         break
                     except (RuntimeError,OSError,ValueError):
                         if time.monotonic()>=deadline:
@@ -194,6 +224,8 @@ class ActualSupervisor(unittest.TestCase):
             self.assertNotEqual(run('systemctl','start',a,check=False).returncode,0)
             self.assertTrue(closed(port))
             self.assertEqual((root/'supervisor-started.json').read_bytes(),before)
+            if cooperative:
+                self.assertEqual(revoked.read_bytes(),latch)
             print('PASS: actual expanded supervisor '+mode+' revokes listener and established TCP session; denies direct replay',flush=True)
         except BaseException:
             for u in (g,s,a):
@@ -202,6 +234,8 @@ class ActualSupervisor(unittest.TestCase):
                     print(run('journalctl','-u',u,'-n','15','--no-pager',check=False).stdout.decode()[-3000:],flush=True)
             raise
         finally:
+            if paused:
+                scheduler.docker('unpause',cid)
             if client is not None:
                 client.close()
             run('systemctl','stop',s,a,g,check=False)
@@ -221,6 +255,16 @@ class ActualSchedulerSupervisor(unittest.TestCase):
 
     def test_actual_scheduler_loss_and_same_id_restart(self):
         self.exercise('actual-scheduler-loss')
+
+
+class ActualCooperativeSupervisor(unittest.TestCase):
+    exercise=ActualSupervisor.exercise
+
+    def test_real_frappe_loss_and_restart(self):
+        self.exercise('cooperative-loss')
+
+    def test_real_frappe_pause_resume_latched(self):
+        self.exercise('cooperative-pause')
 
 
 if __name__=='__main__':

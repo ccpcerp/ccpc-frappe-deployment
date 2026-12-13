@@ -87,6 +87,12 @@ def snapshot(cid,profile_pin,lock,*,cooperative=False):
     need(Path(lock['source']).is_relative_to(base)
          and c.hex64(profile_pin),'Wrong review lock scope')
     l.lock_policy(lock)
+    if cooperative:
+        import hashlib
+        src=Path(__file__).resolve().parent
+        expected=(src/'scheduler_lock.py').read_bytes()+(src/'scheduler_cooperative_tail.py').read_bytes()
+        need(hashlib.sha256(expected).hexdigest()==lock['launcher_sha256'],
+             'Cooperative launcher source differs')
 
     def once():
         obj=inspect(cid)
@@ -114,6 +120,8 @@ def snapshot(cid,profile_pin,lock,*,cooperative=False):
         raw=bounded(proc/'stat').decode()
         tail=raw.rsplit(')',1)[1].split()
         need(tail[0] not in ('Z','X','x'),'Scheduler exited')
+        if cooperative:
+            need(tail[0] not in ('T','t'),'Cooperative scheduler stopped or traced')
         ticks=int(tail[19])
         need(ticks>0,'Invalid scheduler start epoch')
         fields=dict(x.split(':',1) for x in bounded(proc/'status').decode().splitlines() if ':' in x)
