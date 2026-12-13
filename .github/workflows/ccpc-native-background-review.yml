@@ -206,6 +206,13 @@ jobs:
           # Only this fresh hosted fixture switches to the unused test queue.
           bench set-config -g redis_queue redis://127.0.0.1:11001
           bench set-config -g redis_socketio redis://127.0.0.1:11001
+      - name: Rehearse synthetic schema and allowlisted reference-data restore
+        timeout-minutes: 5
+        env:
+          CCPC_CI_DB_ID: ${{ job.services.mariadb.id }}
+        run: |
+          set -euo pipefail
+          python -I -B "$GITHUB_WORKSPACE/scripts/background_manager/ci-runtime/synthetic_baseline_review.py"
       - name: Native asynchronous Data Import and scheduler singleton
         timeout-minutes: 5
         shell: bash
