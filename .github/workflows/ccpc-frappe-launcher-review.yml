@@ -7,7 +7,8 @@ on:
       - scripts/background_manager/scheduler_runtime_review.py
       - scripts/background_manager/test_scheduler_runtime_review.py
       - scripts/background_manager/scheduler_lock.py
-      - scripts/background_manager/scheduler_launcher_tail.py
+      - scripts/background_manager/scheduler_cooperative_tail.py
+      - scripts/background_manager/test_cooperative_scheduler.py
       - scripts/background_manager/locked_enrollment.py
       - scripts/background_manager/contract.py
 permissions:
@@ -43,7 +44,7 @@ jobs:
           mkdir "$build/frappe"
           git -C "$source" archive FETCH_HEAD | tar -x -C "$build/frappe"
           echo 'PASS: actual Frappe source 988e54f3c4c291e2077a83809663f123731abe76'
-          cat scheduler_lock.py scheduler_launcher_tail.py > "$build/launcher.py"
+          cat scheduler_lock.py scheduler_cooperative_tail.py > "$build/launcher.py"
           python3 -m py_compile "$build/launcher.py"
           sudo install -d -o root -g root -m 0755 "$root"
           sudo install -o root -g root -m 0444 /dev/null "$root/scheduler.lock"
@@ -62,6 +63,9 @@ jobs:
           DOCKER
           echo "CCPC_RUNTIME_LOCK=$root" >> "$GITHUB_ENV"
           echo "CCPC_FRAPPE_BUILD=$build" >> "$GITHUB_ENV"
+      - name: Cooperative pass boundary regression
+        working-directory: scripts/background_manager
+        run: python3 -B -m unittest -v test_cooperative_scheduler
       - name: Build disposable real pinned Frappe image
         timeout-minutes: 18
         run: |

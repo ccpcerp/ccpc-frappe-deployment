@@ -15,13 +15,15 @@ from scheduler_runtime_review import snapshot
 
 
 class RuntimeTests(unittest.TestCase):
+    tail_name='scheduler_launcher_tail.py'
+
     def setUp(self):
         self.assertEqual(os.geteuid(),0)
         self.root=Path(os.environ['CCPC_RUNTIME_LOCK'])
         self.assertEqual(self.root.parent,Path(os.environ['RUNNER_TEMP']))
         self.lock=l.read_host_lock(self.root)
         self.src=Path(__file__).resolve().parent
-        expect=(self.src/'scheduler_lock.py').read_bytes()+(self.src/'scheduler_launcher_tail.py').read_bytes()
+        expect=(self.src/'scheduler_lock.py').read_bytes()+(self.src/self.tail_name).read_bytes()
         self.assertEqual(hashlib.sha256(expect).hexdigest(),self.lock['launcher_sha256'])
         self.image=os.environ['CCPC_RUNTIME_IMAGE']
         self.assertTrue(self.image.startswith('sha256:'))
@@ -98,6 +100,7 @@ class ActualFrappeLauncher(unittest.TestCase):
     """Real pinned Frappe, empty bench, no DB, no network or business sites."""
     def setUp(self):
         self.fixture=RuntimeTests()
+        self.fixture.tail_name='scheduler_cooperative_tail.py'
         self.addCleanup(self.fixture.doCleanups)
         self.fixture.setUp()
 
@@ -110,7 +113,7 @@ class ActualFrappeLauncher(unittest.TestCase):
             if not obj['State']['Running']:
                 self.fail('Native scheduler exited: '+f.docker('logs',cid)[-3000:])
             try:
-                e=snapshot(cid,profile,f.lock)
+                e=snapshot(cid,profile,f.lock,cooperative=True)
                 proc=Path('/proc')/str(e['pid'])
                 target=proc/'root'/c.BENCH.lstrip('/')/'config/scheduler_process'
                 st=target.stat()
@@ -135,7 +138,7 @@ class ActualFrappeLauncher(unittest.TestCase):
                         or int(dev[1],16)!=os.minor(st.st_dev)
                         or int(dev[2])!=st.st_ino):
                     raise RuntimeError('Native bench flock inode differs')
-                self.assertEqual(snapshot(cid,profile,f.lock),e)
+                self.assertEqual(snapshot(cid,profile,f.lock,cooperative=True),e)
                 return e
             except (OSError,RuntimeError,ValueError) as exc:
                 last=exc
@@ -165,10 +168,17 @@ class ActualFrappeLauncher(unittest.TestCase):
         else:
             self.fail('Native PID1 did not exit after TERM; graceful stop compatibility unresolved')
         code=f.docker('wait',cid)
-        self.assertIn(code,('0','143'))
+        self.assertEqual(code,'0')
         with self.assertRaises(RuntimeError):
-            snapshot(cid,profile,f.lock)
-        print('PASS: real Frappe PID1 exits after TERM and old runtime evidence denied',flush=True)
+            snapshot(cid,profile,f.lock,cooperative=True)
+        # A fresh contender must acquire both locks after clean exit.
+        next_id=f.launch('native-next',native=True)
+        next_profile=c.profile(json.loads(f.docker('inspect',next_id))[0])
+        next_evidence=self.native_ready(next_id,next_profile)
+        self.assertNotEqual(next_evidence['id'],evidence['id'])
+        f.docker('kill','--signal=TERM',next_id)
+        self.assertEqual(f.docker('wait',next_id),'0')
+        print('PASS: cooperative Frappe PID1 clean TERM exit, stale evidence denial and fresh dual-lock acquisition',flush=True)
 
 
 if __name__=='__main__':

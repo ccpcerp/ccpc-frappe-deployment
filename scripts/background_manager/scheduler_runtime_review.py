@@ -76,7 +76,8 @@ def rooted_executable(root,path):
         os.close(dfd)
 
 
-def snapshot(cid,profile_pin,lock):
+def snapshot(cid,profile_pin,lock,*,cooperative=False):
+    need(type(cooperative) is bool,'Invalid launcher mode')
     need(os.environ.get('GITHUB_ACTIONS')=='true'
          and os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted'
          and os.environ.get('GITHUB_REPOSITORY')=='ccpcerp/ccpc-frappe-deployment'
@@ -121,7 +122,14 @@ def snapshot(cid,profile_pin,lock):
              'Unexpected scheduler PID namespace/user')
         root=proc/'root'
         actual=bounded(proc/'cmdline')
-        need(actual==b'\0'.join(x.encode() for x in ARGV)+b'\0','Scheduler exec arguments differ')
+        expected=(l.ENTRYPOINT+cfg['Cmd']) if cooperative else ARGV
+        need(actual==b'\0'.join(x.encode() for x in expected)+b'\0','Scheduler runtime arguments differ')
+        if cooperative:
+            term=1<<(15-1)
+            need(int(fields['SigCgt'].strip(),16)&term
+                 and not int(fields['SigBlk'].strip(),16)&term
+                 and not int(fields['SigIgn'].strip(),16)&term,
+                 'Cooperative SIGTERM handler unavailable')
         target=rooted_executable(root,l.PYTHON)
         exe=(proc/'exe').stat()
         need((target.st_dev,target.st_ino)==(exe.st_dev,exe.st_ino)
@@ -162,10 +170,37 @@ def snapshot(cid,profile_pin,lock):
         need(int(bounded(proc/'stat').decode().rsplit(')',1)[1].split()[19])==ticks
              and inspect(cid)['State']['StartedAt']==s['StartedAt'],
              'Scheduler changed during observation')
-        return dict(id=cid,pid=pid,start_ticks=ticks,started_at=s['StartedAt'],
+        result=dict(id=cid,pid=pid,start_ticks=ticks,started_at=s['StartedAt'],
                     mount_namespace=os.readlink(proc/'ns/mnt'),fd=int(fd.name),
                     lock_file=lock['file'],profile=profile_pin,
                     exclusive=True,alternate_launch_excluded=False)
+        if cooperative:
+            native=rooted_executable(root,c.BENCH+'/config/scheduler_process')
+            native_id=[native.st_dev,native.st_ino]
+            need(native_id!=lock['file'],'Native lock aliases shared lock')
+            native_fds=[]
+            for entry in fds:
+                try:
+                    st=entry.stat()
+                except FileNotFoundError:
+                    continue
+                if [st.st_dev,st.st_ino]==native_id:
+                    native_fds.append(entry)
+            need(len(native_fds)==1,'Native lock descriptor absent or duplicated')
+            nfd=native_fds[0]
+            nlocks=[x.split() for x in bounded(proc/'fdinfo'/nfd.name).decode().splitlines()
+                    if x.startswith('lock:')]
+            need(len(nlocks)==1 and len(nlocks[0])==9
+                 and nlocks[0][2:6]==['FLOCK','ADVISORY','WRITE',str(pid)]
+                 and nlocks[0][7:]==['0','EOF'],'Native kernel flock not owned')
+            nd=nlocks[0][6].split(':')
+            need(len(nd)==3 and int(nd[0],16)==os.major(native.st_dev)
+                 and int(nd[1],16)==os.minor(native.st_dev)
+                 and int(nd[2])==native.st_ino,'Native kernel flock inode differs')
+            need(inspect(cid)['State']['StartedAt']==s['StartedAt'],
+                 'Cooperative process epoch changed')
+            result.update(cooperative=True,native_lock=native_id,native_fd=int(nfd.name))
+        return result
 
     first=once()
     need(once()==first,'Scheduler runtime changed between observations')
