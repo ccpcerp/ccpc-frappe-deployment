@@ -69,6 +69,7 @@ def assert_peer_terminated(conn):
 
 class ActualSupervisor(unittest.TestCase):
     def exercise(self,mode):
+        scheduler=None
         self.assertEqual(os.geteuid(),0)
         self.assertEqual(os.environ['RUNNER_ENVIRONMENT'],'github-hosted')
         f=ExpandedTests()
@@ -85,6 +86,19 @@ class ActualSupervisor(unittest.TestCase):
         write_private(root/'runtime-observation.json',encode(observed))
         v=dict(schema=1,boot=kernel_boot_id(),root=str(root),unit=unit,
                record=f.f.record,record_pin=f.f.pin,parent=f.f.parent,epoch=f.epoch)
+        if mode=='actual-scheduler-loss':
+            from test_scheduler_runtime_review import RuntimeTests
+            from scheduler_runtime_review import snapshot
+            scheduler=RuntimeTests()
+            self.addCleanup(scheduler.doCleanups)
+            scheduler.setUp()
+            cid=scheduler.launch('supervised')
+            profile=scheduler.ready(cid)
+            evidence=snapshot(cid,profile,scheduler.lock)
+            self.assertTrue(evidence['exclusive'])
+            self.assertFalse(evidence['alternate_launch_excluded'])
+            v.update(schema=2,scheduler_probe=dict(id=cid,profile=profile,
+                     lock=scheduler.lock,expected=evidence))
         pin=c.digest(v)
         write_private(root/'supervisor-scope.json',encode(v))
         script=Path(__file__).with_name('expanded_supervisor_review.py').resolve()
@@ -126,7 +140,12 @@ class ActualSupervisor(unittest.TestCase):
             client.sendall(challenge)
             self.assertEqual(read_exact(client,len(challenge)),challenge)
             self.assertTrue(check(root,pin))
-            if mode=='runtime':
+            if mode=='actual-scheduler-loss':
+                # Do not alter any synthetic observation or journal marker.
+                unchanged=(root/'runtime-observation.json').read_bytes()
+                scheduler.docker('kill','--signal=TERM',cid)
+                self.assertEqual(scheduler.docker('wait',cid),'0')
+            elif mode=='runtime':
                 observed['lock_view']['exclusive']=False
                 # Atomic replacement only of the disposable observation file.
                 new=root/'next-observation.json'
@@ -147,9 +166,28 @@ class ActualSupervisor(unittest.TestCase):
                 raise AssertionError('Unknown fixture mode')
             wait(held)
             assert_peer_terminated(client)
-            if mode in ('runtime','journal'):
+            if mode in ('runtime','journal','actual-scheduler-loss'):
                 wait(lambda:b'INGRESS STOP: exact units inactive; no pending jobs observed' in
                      run('journalctl','-u',g,'--no-pager','-o','cat').stdout)
+            if mode=='actual-scheduler-loss':
+                # Even restarting the exact same container must not revive
+                # the old admission epoch. Observe new process and lock proof.
+                scheduler.docker('start',cid)
+                deadline=time.monotonic()+10
+                while True:
+                    try:
+                        fresh=snapshot(cid,profile,scheduler.lock)
+                        break
+                    except (RuntimeError,OSError,ValueError):
+                        if time.monotonic()>=deadline:
+                            raise
+                        time.sleep(.1)
+                self.assertEqual(fresh['id'],evidence['id'])
+                self.assertNotEqual(fresh['started_at'],evidence['started_at'])
+                self.assertTrue(fresh['exclusive'])
+                self.assertFalse(check(root,pin))
+                self.assertEqual((root/'runtime-observation.json').read_bytes(),unchanged)
+                self.assertTrue(closed(port))
             if mode=='watchdog':
                 self.assertEqual(run('systemctl','show',g,'-p','Result','--value').stdout.strip(),b'watchdog')
             self.assertNotEqual(run('systemctl','start',s,check=False).returncode,0)
@@ -175,6 +213,14 @@ class ActualSupervisor(unittest.TestCase):
     def test_supervisor_kill(self): self.exercise('kill')
     def test_watchdog_expiry(self): self.exercise('watchdog')
     def test_transition_guard_contention(self): self.exercise('contention')
+
+
+class ActualSchedulerSupervisor(unittest.TestCase):
+    # Explicitly selected only by the hosted Docker runtime workflow.
+    exercise=ActualSupervisor.exercise
+
+    def test_actual_scheduler_loss_and_same_id_restart(self):
+        self.exercise('actual-scheduler-loss')
 
 
 if __name__=='__main__':
