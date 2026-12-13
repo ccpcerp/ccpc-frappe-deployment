@@ -427,11 +427,37 @@ def run():
                 and obj['State']['ExitCode']==0 and obj['State']['StartedAt']==proof['started_at']
                 and c.profile(obj)==profiles[scheduler] and locked() is None,
                 'In-flight scheduler exit identity or stale lock evidence differs')
-        from filelock import FileLock
-        from scheduler_lock import claim
-        with FileLock(str(root/'config'/'scheduler_process')).acquire(timeout=0):
-            fd=claim(lock['source'],tuple(lock['directory']+lock['file']))
-            os.close(fd)
+        # claim() intentionally rejects the writable host view. Reacquire
+        # from an isolated, unprivileged read-only container mount instead;
+        # no scheduler, site, database connection or network in this probe.
+        require(l.read_host_lock(bundle)==lock,'Scheduler lock bundle drift after exit')
+        native_path=root/'config'/'scheduler_process'
+        st=native_path.stat()
+        require(not native_path.is_symlink() and [st.st_dev,st.st_ino]==proof['native_lock'],
+                'Native lock inode changed after exit')
+        reacquire_code=(
+            "import os,runpy,sys; from filelock import FileLock; "
+            "assert os.getuid()==os.getgid()==1000 and os.getpid()==1; "
+            "ns=runpy.run_path('/ccpc-scheduler/launcher.py',run_name='ccpc_lock_probe'); "
+            "fd=ns['claim']('/ccpc-scheduler',tuple(map(int,sys.argv[1:5]))); "
+            "p='/home/frappe/frappe-bench/config/scheduler_process'; "
+            "st=os.stat(p,follow_symlinks=False); "
+            "assert not os.path.islink(p) and (st.st_dev,st.st_ino)==tuple(map(int,sys.argv[5:])); "
+            "native=FileLock(p); native.acquire(timeout=0); "
+            "st=os.stat(p,follow_symlinks=False); "
+            "assert (st.st_dev,st.st_ino)==tuple(map(int,sys.argv[5:])); "
+            "native.release(); os.close(fd); print('EXACT-DUAL-LOCK-REACQUIRED',flush=True)")
+        result=docker('run','--rm','--name',prefix+'-lock-reacquire','--network','none',
+              '--read-only','--cap-drop','ALL','--security-opt','no-new-privileges',
+              '--user','1000:1000',
+              '--mount',f'type=bind,src={bundle},dst={l.DEST},readonly',
+              '--mount',f'type=bind,src={root/"config"},dst={c.BENCH}/config',
+              '--entrypoint',l.PYTHON,image,'-I','-B','-c',reacquire_code,
+              *map(str,lock['directory']+lock['file']+proof['native_lock']))
+        require(result=='EXACT-DUAL-LOCK-REACQUIRED' and l.read_host_lock(bundle)==lock,
+                'Independent dual lock reacquisition failed')
+        st=native_path.stat()
+        require([st.st_dev,st.st_ino]==proof['native_lock'],'Native lock inode changed during probe')
         until(lambda: frappe.db.exists('Scheduled Job Log',{'scheduled_job_type':inflight.name,'status':'Complete'})
               and conn.hget('rq:job:'+inflight_jid,'status')==b'finished',
               'Admitted in-flight scheduling pass did not finish its job')
