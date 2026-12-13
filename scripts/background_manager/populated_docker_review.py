@@ -26,6 +26,7 @@ from frappe_fixture import guard,require,until,queue_ids,installation_inventory,
 
 NEW=('CI-CCPC-DOCKER-A','CI-CCPC-DOCKER-B')
 EVENT='frappe.utils.nowdate'
+INFLIGHT_EVENT='frappe.utils.now'
 
 
 def docker(*args):
@@ -366,6 +367,77 @@ def run():
                 'Docker scheduler identity or execution count changed')
         stop(scheduler)
         require(locked() is None,'Old scheduler evidence accepted after stop')
+        # A second, distinct due job exercises the real native scheduling pass
+        # while its SELECT is blocked by a separate disposable DB session.
+        require(not frappe.db.exists('Scheduled Job Type',{'method':INFLIGHT_EVENT}),
+                'In-flight scheduler fixture already exists')
+        inflight=frappe.get_doc(dict(doctype='Scheduled Job Type',method=INFLIGHT_EVENT,
+              frequency='Yearly',last_execution='2000-01-01 00:00:00',stopped=0,create_log=1)).insert()
+        frappe.db.commit()
+        inflight_jid=create_job_id(inflight.rq_job_id)
+        require(not conn.exists('rq:job:'+inflight_jid),'Prior in-flight job exists')
+        require(not any(queue_ids().values()),'Unexpected pending job before scheduler lock')
+        # Separate site-scoped connection, not root. No changes to grants,
+        # global DB settings, native source or launcher. Close releases lock.
+        blocker=frappe.db.create_connection()
+        try:
+            blocker.autocommit(True)
+            with blocker.cursor() as cursor:
+                cursor.execute('SELECT DATABASE()')
+                require(cursor.fetchone()[0]=='ci_ccpc_background','Wrong blocker DB')
+                cursor.execute('SET SESSION lock_wait_timeout=5')
+                cursor.execute('LOCK TABLES `tabScheduled Job Type` WRITE')
+                try:
+                    scheduler=launch('scheduler-inflight')
+                    until(locked,'In-flight scheduler dual lock unavailable',timeout=10)
+                    proof=locked()
+                    obj=inspect(scheduler)
+                    network_info=obj['NetworkSettings']['Networks']
+                    require(len(network_info)==1,'Unexpected in-flight scheduler network')
+                    address=next(iter(network_info.values()))['IPAddress']
+                    require(address and network()==set(data.values())|{short,long,scheduler},
+                            'In-flight scheduler network identity differs')
+                    def blocked_query():
+                        cursor.execute('SHOW FULL PROCESSLIST')
+                        rows=[row for row in cursor.fetchall()
+                              if row[2].rsplit(':',1)[0]==address
+                              and row[3]=='ci_ccpc_background' and row[4]=='Query'
+                              and row[6] in ('Waiting for table metadata lock','Waiting for table level lock')
+                              and row[7] and row[7].lstrip().lower().startswith('select')
+                              and 'tabScheduled Job Type' in row[7]]
+                        require(len(rows)<=1,'Ambiguous scheduler blocked DB query')
+                        return rows[0][0] if rows else None
+                    until(blocked_query,'Actual scheduler SELECT did not block',timeout=12)
+                    query_id=blocked_query()
+                    require(query_id and locked()==proof and not conn.exists('rq:job:'+inflight_jid),
+                            'In-flight scheduler evidence changed before TERM')
+                    docker('kill','--signal=TERM',scheduler)
+                    time.sleep(1)
+                    require(blocked_query()==query_id and locked()==proof
+                            and not conn.exists('rq:job:'+inflight_jid),
+                            'Scheduler did not preserve active pass and both locks after TERM')
+                    print('PASS: actual native scheduler SELECT blocked in MariaDB; single TERM preserves query and both locks',flush=True)
+                finally:
+                    cursor.execute('UNLOCK TABLES')
+        finally:
+            blocker.close()
+        require(docker('wait',scheduler)=='0','In-flight scheduler did not exit cleanly')
+        obj=inspect(scheduler)
+        require(not obj['State']['Running'] and not obj['State']['OOMKilled']
+                and obj['State']['ExitCode']==0 and obj['State']['StartedAt']==proof['started_at']
+                and c.profile(obj)==profiles[scheduler] and locked() is None,
+                'In-flight scheduler exit identity or stale lock evidence differs')
+        from filelock import FileLock
+        from scheduler_lock import claim
+        with FileLock(str(root/'config'/'scheduler_process')).acquire(timeout=0):
+            fd=claim(lock['source'],tuple(lock['directory']+lock['file']))
+            os.close(fd)
+        until(lambda: frappe.db.exists('Scheduled Job Log',{'scheduled_job_type':inflight.name,'status':'Complete'})
+              and conn.hget('rq:job:'+inflight_jid,'status')==b'finished',
+              'Admitted in-flight scheduling pass did not finish its job')
+        require(frappe.db.count('Scheduled Job Log',{'scheduled_job_type':inflight.name})==1,
+                'In-flight scheduler job repeated')
+        print('PASS: actual admitted scheduler pass finished after DB release; one job completed, exit0, both locks reacquired',flush=True)
         toggle_scheduler(False)
         frappe.db.commit()
         frappe.clear_cache(doctype='System Settings')
@@ -383,6 +455,8 @@ def run():
         frappe.db.rollback()
         require(frappe.db.count('Scheduled Job Log',{'scheduled_job_type':event.name})==1
                 and frappe.db.count('Scheduled Job Log',{'scheduled_job_type':prior_name})==previous
+                and frappe.db.count('Scheduled Job Log',{'scheduled_job_type':inflight.name})==1
+                and frappe.db.count('Scheduled Job Log',{'scheduled_job_type':['not in',[event.name,prior_name,inflight.name]]})==0
                 and all(frappe.db.exists('UOM',n) for n in UOMS+NEW),
                 'Data or schedule log drift during Docker drain')
         require(installation_inventory()==old,'Original installation queue changed')
@@ -395,7 +469,7 @@ def run():
         require(queue_state('after-workers-recheck')==drained,
                 'Queue evidence changed after drain; no backup eligibility')
         print('PASS: real populated Docker queued job detected, all six conservative queue categories clear after drain; stable metadata evidence without payload reads or cleanup',flush=True)
-        print('PASS: actual populated Docker Frappe/ERPNext scheduler PID1, two worker PID1 registrations/routing, two native UOM imports, single new scheduled execution, clean TERM drain and installation queue preservation',flush=True)
+        print('PASS: actual populated Docker Frappe/ERPNext scheduler PID1, two worker PID1 registrations/routing, two native UOM imports, one execution per synthetic schedule, in-flight scheduler pass and worker TERM drain, installation queue preservation',flush=True)
     finally:
         for cid in reversed(ids):
             obj=inspect(cid)
