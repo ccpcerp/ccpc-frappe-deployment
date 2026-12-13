@@ -136,7 +136,17 @@ def run():
     need(before['tabUser']==2 and before['tabSessions']==0 and before['tabData Import']==0
          and before['tabScheduled Job Log']==0 and before['tabEmail Queue']==0,
          'Not a pristine installed synthetic database')
-    need(all(before[n]>0 for n in REFERENCE[:3]), 'Standard reference data missing')
+    # ERPNext's pinned setup/setup_wizard/operations/install_fixtures.py
+    # add_uom_data() runs during setup, not setup/install.py after_install.
+    # This site deliberately has not run the business setup wizard.
+    # Country and Currency are required populated reference fixtures; UOM
+    # and its conversions may both legitimately be empty at this stage.
+    reference_counts={n:before[n] for n in REFERENCE}
+    print('Fresh-install reference counts: '+json.dumps(reference_counts,sort_keys=True),flush=True)
+    need(before['tabCountry']>0 and before['tabCurrency']>0,
+         'Required Frappe geography/currency reference data missing')
+    need(before['tabUOM']>0 or before['tabUOM Conversion Factor']==0,
+         'Conversion records exist without UOM records')
     pattern = re.compile(r'password|passwd|secret|token|credential|api_key|private_key|session|oauth|encryption',re.I)
     candidates = sorted({(c[0],c[2]) for c in original[1] if pattern.search(c[2])})
     print('Synthetic baseline inventory: '+json.dumps({
@@ -147,6 +157,8 @@ def run():
             subprocess.run(dump+options+[db,*selected],stdout=out,env=env,timeout=60,check=True)
         need(0<path.stat().st_size<=MAX_BYTES,'Dump size outside review budget')
         path.chmod(0o600)
+    # The expected row counts, including zero-row tables, must survive
+    # restoration exactly. No reference rows will be synthesized here.
     schema, reference = root/'schema.sql', root/'reference.sql'
     export(schema,['--no-data'],SOURCE)
     export(reference,['--no-create-info','--skip-extended-insert','--order-by-primary'],
