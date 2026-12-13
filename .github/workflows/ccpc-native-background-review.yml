@@ -224,7 +224,8 @@ jobs:
           export CCPC_NATIVE_LOCK_DIR="$view"
           export CCPC_NATIVE_LOCK_ID="$(stat -c '%d %i' "$root" "$root/scheduler.lock" | xargs)"
           env -u CI "$BENCH_DIR/env/bin/python" -B "$GITHUB_WORKSPACE/scripts/background_manager/frappe_fixture.py"
-      - name: Build independent populated-site Docker runtime
+      - name: Resolve exact hosted runtime build inputs
+        id: runtime-inputs
         timeout-minutes: 15
         run: |
           set -euo pipefail
@@ -238,7 +239,8 @@ jobs:
           git -C "$source/frappe" archive HEAD | tar -x -C "$build/frappe"
           git -C "$source/erpnext" archive HEAD | tar -x -C "$build/erpnext"
           install -m 0644 "$GITHUB_WORKSPACE/scripts/background_manager/ci-runtime/Dockerfile" "$build/Dockerfile"
-          sha256sum "$build/Dockerfile"
+          install -m 0644 "$GITHUB_WORKSPACE/scripts/background_manager/ci-runtime/python-constraints.txt" "$build/python-constraints.txt"
+          sha256sum "$build/Dockerfile" "$build/python-constraints.txt"
           # Resolve each mutable tag exactly once. Use repository digests
           # for FROM and actual immutable image IDs for runtime containers.
           resolve_base() {
@@ -262,9 +264,12 @@ jobs:
           import hashlib,json,os,platform
           from pathlib import Path
           root=Path(os.environ['BUILD_ROOT'])
-          files=['Dockerfile','frappe/pyproject.toml','frappe/package.json','frappe/yarn.lock','erpnext/pyproject.toml']
+          files=['Dockerfile','python-constraints.txt','frappe/pyproject.toml','frappe/package.json','frappe/yarn.lock','erpnext/pyproject.toml']
           hashes={p:hashlib.sha256((root/p).read_bytes()).hexdigest() for p in files}
-          record=dict(schema=1,architecture=platform.machine(),
+          repo=Path(os.environ['GITHUB_WORKSPACE'])
+          for p in ('.github/workflows/ccpc-native-background-review.yml','scripts/background_manager/ci-runtime/python-inventory.json','scripts/background_manager/ci-runtime/image_cache.py'):
+              hashes[p]=hashlib.sha256((repo/p).read_bytes()).hexdigest()
+          record=dict(schema=2,architecture=platform.machine(),
                       frappe='988e54f3c4c291e2077a83809663f123731abe76',
                       erpnext='4048fb70e14d1843956fcdabb7c3cca75a1cbcdd',
                       bases={k:os.environ[k] for k in ('NODE_BASE','PYTHON_BASE','NGINX_BASE')},
@@ -273,14 +278,59 @@ jobs:
           (Path(os.environ['PROVENANCE'])/'inputs.json').write_bytes(raw)
           print('Runtime build input SHA256: '+hashlib.sha256(raw).hexdigest(),flush=True)
           PY
-          docker build --pull=false --build-arg NODE_BASE="$node_base" --build-arg PYTHON_BASE="$python_base" -t ccpc-populated-docker:ci "$build"
-          image="$(docker image inspect ccpc-populated-docker:ci --format '{{.Id}}')"
+          input_hash="$(sha256sum "$provenance/inputs.json" | cut -d' ' -f1)"
+          echo "key=ccpc-runtime-v2-$input_hash" >> "$GITHUB_OUTPUT"
+          echo "CCPC_NODE_BASE=$node_base" >> "$GITHUB_ENV"
+          echo "CCPC_PYTHON_BASE=$python_base" >> "$GITHUB_ENV"
+          echo "CCPC_RUNTIME_INPUT_HASH=$input_hash" >> "$GITHUB_ENV"
+      - name: Restore exact reviewed runtime image archive
+        id: runtime-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/ccpc-runtime-cache
+          key: ${{ steps.runtime-inputs.outputs.key }}
+      - name: Build or load verified runtime image
+        timeout-minutes: 20
+        env:
+          CACHE_HIT: ${{ steps.runtime-cache.outputs.cache-hit }}
+          MATCHED_KEY: ${{ steps.runtime-cache.outputs.cache-matched-key }}
+          REQUESTED_KEY: ${{ steps.runtime-inputs.outputs.key }}
+        run: |
+          set -euo pipefail
+          build="$RUNNER_TEMP/ccpc-populated-image"
+          provenance="$RUNNER_TEMP/ccpc-runtime-provenance"
+          cache="$RUNNER_TEMP/ccpc-runtime-cache"
+          export PROVENANCE="$provenance"
+          verifier="$GITHUB_WORKSPACE/scripts/background_manager/ci-runtime/image_cache.py"
+          if [[ "$CACHE_HIT" == true ]]; then
+            test "$MATCHED_KEY" = "$REQUESTED_KEY"
+            expected="$(python "$verifier" verify "$cache" "$CCPC_RUNTIME_INPUT_HASH")"
+            docker load --input "$cache/runtime.tar.gz"
+            image="$(docker image inspect ccpc-populated-docker:ci --format '{{.Id}}')"
+            test "$image" = "$expected"
+            echo "PASS: exact cached archive loaded, immutable image identity $image"
+          else
+            # No prefix or fallback cache may be used; fail closed if an
+            # unexpected partial restore populated the private cache path.
+            test -z "$MATCHED_KEY"
+            test ! -e "$cache"
+            docker build --pull=false --build-arg NODE_BASE="$CCPC_NODE_BASE" --build-arg PYTHON_BASE="$CCPC_PYTHON_BASE" --label "ccpc.ci.input-sha256=$CCPC_RUNTIME_INPUT_HASH" -t ccpc-populated-docker:ci "$build"
+            image="$(docker image inspect ccpc-populated-docker:ci --format '{{.Id}}')"
+            echo "Fresh runtime build $image"
+          fi
+          test "$(docker image inspect "$image" --format '{{index .Config.Labels "ccpc.ci.input-sha256"}}')" = "$CCPC_RUNTIME_INPUT_HASH"
+          # Confirm the final image uses the exact platform-specific Python base layers.
+          docker image inspect "$CCPC_PYTHON_BASE" "$image" | python -c 'import json,sys; a,b=json.load(sys.stdin); assert a["Architecture"]==b["Architecture"] and a["Os"]==b["Os"]=="linux"; x=a["RootFS"]["Layers"]; assert x and b["RootFS"]["Layers"][:len(x)]==x'
+
           echo "CCPC_POPULATED_IMAGE=$image" >> "$GITHUB_ENV"
           # Networkless inspection of the image only, before any site exists.
           # No environment dump, site mount, database, Redis or build cache.
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --entrypoint /home/frappe/frappe-bench/env/bin/python "$image" -I -B -c 'import importlib.metadata as m,json; print(json.dumps(sorted((d.metadata["Name"],d.version) for d in m.distributions()),separators=(",",":")))' > "$provenance/python-packages.json"
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --entrypoint /usr/local/bin/node "$image" -p 'process.version' > "$provenance/node-version.txt"
           printf '%s\n' "$image" > "$provenance/image-id.txt"
+          cmp "$GITHUB_WORKSPACE/scripts/background_manager/ci-runtime/python-inventory.json" "$provenance/python-packages.json"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --entrypoint /home/frappe/frappe-bench/env/bin/python "$image" -I -B -c 'import importlib.metadata as m,json; p=json.loads(m.distribution("gunicorn").read_text("direct_url.json")); assert p["url"]=="https://github.com/frappe/gunicorn" and p["vcs_info"]["commit_id"]=="54b59ca884c79dcf04d4882658a32bbaf17e999f"'
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --entrypoint /home/frappe/frappe-bench/env/bin/python "$image" -I -B -m pip check
           python - <<'PY'
           import hashlib,json,os
           from pathlib import Path
@@ -306,6 +356,27 @@ jobs:
           set -euo pipefail
           cd "$BENCH_DIR/sites"
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_REF,RUNNER_TEMP,BENCH_DIR,CCPC_POPULATED_IMAGE,CCPC_FRONTEND_IMAGE,CCPC_CI_DB_ID,CCPC_CI_CACHE_ID,CCPC_CI_QUEUE_ID env -u CI GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$BENCH_DIR/apps/frappe" GIT_CONFIG_KEY_1=safe.directory GIT_CONFIG_VALUE_1="$BENCH_DIR/apps/erpnext" PYTHONPATH="$GITHUB_WORKSPACE/scripts/background_manager:$GITHUB_WORKSPACE/scripts/backup_manager" "$BENCH_DIR/env/bin/python" -B "$GITHUB_WORKSPACE/scripts/background_manager/populated_docker_review.py"
+      - name: Prepare validated image-only cache after full lifecycle PASS
+        id: prepare-runtime-cache
+        if: success() && steps.runtime-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          cache="$RUNNER_TEMP/ccpc-runtime-cache"
+          test ! -e "$cache"
+          mkdir -m 700 "$cache"
+          # Only docker save of the immutable build image. Never commit or
+          # export a runtime container, volume, site, DB or Redis instance.
+          # Save by tag, not container or bare ID, after exact tag check.
+          test "$(docker image inspect ccpc-populated-docker:ci --format '{{.Id}}')" = "$CCPC_POPULATED_IMAGE"
+          docker image save ccpc-populated-docker:ci | gzip -1 > "$cache/runtime.tar.gz"
+          python "$GITHUB_WORKSPACE/scripts/background_manager/ci-runtime/image_cache.py" seal "$cache" "$CCPC_RUNTIME_INPUT_HASH" "$CCPC_POPULATED_IMAGE"
+      - name: Publish exact validated image archive to GitHub cache
+        if: success() && steps.runtime-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/ccpc-runtime-cache
+          key: ${{ steps.runtime-inputs.outputs.key }}
       - name: Record exact scope
         if: always()
         run: |

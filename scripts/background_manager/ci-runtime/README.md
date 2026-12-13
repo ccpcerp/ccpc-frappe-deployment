@@ -16,9 +16,21 @@ The next build stage resolves the Node, Python and nginx image tags to exact
 repository digests before use; records architecture, pinned source commits,
 Dockerfile and dependency-input hashes; and inventories resolved Python package
 versions and Node version from the built image in a networkless container.
-No site or Redis state enters this evidence. The inventory is not yet a fully
-resolved dependency lock or authorization for cross-run cache reuse. Review it
-before enabling reuse; no fallback to an unmatched cache.
+No site or Redis state enters this evidence. The exact version inventory from successful run 49068669297 is recorded in
+python-inventory.json; Python constraints pin ordinary runtime distributions.
+Frappe/ERPNext editable source pins and the Gunicorn fork commit are verified
+separately; this is a version lock, not a complete artifact-hash supply-chain
+lock (APT and Python build dependencies remain unresolved). The branch-only
+GitHub cache uses an exact key including base digests, architecture, source and
+input hashes, workflow and validation policy. No fallback key is accepted.
+Only an image archive and its bounded integrity manifest are saved after the
+complete nine-service lifecycle passes; no container commit or live state.
+Restore verifies archive bytes, exact image ID, input label, Python base layers,
+full resolved version inventory, Gunicorn source commit and pip check before
+running the fresh fixture. GitHub cache/authorized branch writers are trusted;
+the archive digest is not an independent signature. Cache miss rebuilds;
+corrupt or mismatched restore fails closed. Archive limit is 2 GiB compressed;
+retention and quota remain subject to GitHub. Seed and hit tests pending.
 
 
 - Versioned image and eventual nine-service topology definitions, shared
