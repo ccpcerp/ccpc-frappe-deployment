@@ -33,12 +33,16 @@ class RuntimeTests(unittest.TestCase):
         return subprocess.check_output(['docker','--host','unix:///var/run/docker.sock',*args],
                                        text=True,timeout=25).strip()
 
-    def launch(self,role,*,identity=None,writable=False):
+    def launch(self,role,*,identity=None,writable=False,native=False):
         expected=self.lock['directory']+self.lock['file'] if identity is None else identity
+        scratch=[]
+        if native:
+            for name in (c.BENCH+'/config',c.BENCH+'/logs','/tmp'):
+                scratch.extend(('--tmpfs',name+':rw,nosuid,nodev,noexec,uid=1000,gid=1000,mode=0700'))
         cid=self.docker('run','-d','--name',self.prefix+'-'+role,
             '--label','ccpc.review=scheduler-runtime','--network','none','--read-only',
             '--cap-drop','ALL','--security-opt','no-new-privileges','--user','1000:1000',
-            '--workdir',c.BENCH,
+            '--workdir',c.BENCH,*scratch,
             '--mount',f'type=bind,src={self.root},dst={l.DEST}'+('' if writable else ',readonly'),
             self.image,*(str(x) for x in expected))
         self.assertTrue(c.hex64(cid));self.ids.append(cid)
@@ -88,6 +92,83 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.docker('wait',a),'74')
         b=self.launch('writable',writable=True)
         self.assertEqual(self.docker('wait',b),'74')
+
+
+class ActualFrappeLauncher(unittest.TestCase):
+    """Real pinned Frappe, empty bench, no DB, no network or business sites."""
+    def setUp(self):
+        self.fixture=RuntimeTests()
+        self.addCleanup(self.fixture.doCleanups)
+        self.fixture.setUp()
+
+    def native_ready(self,cid,profile):
+        f=self.fixture
+        deadline=time.monotonic()+35
+        last=None
+        while time.monotonic()<deadline:
+            obj=json.loads(f.docker('inspect',cid))[0]
+            if not obj['State']['Running']:
+                self.fail('Native scheduler exited: '+f.docker('logs',cid)[-3000:])
+            try:
+                e=snapshot(cid,profile,f.lock)
+                proc=Path('/proc')/str(e['pid'])
+                target=proc/'root'/c.BENCH.lstrip('/')/'config/scheduler_process'
+                st=target.stat()
+                native=[]
+                for fd in (proc/'fd').iterdir():
+                    try:
+                        fst=fd.stat()
+                        if (fst.st_dev,fst.st_ino)==(st.st_dev,st.st_ino):
+                            native.append(fd)
+                    except FileNotFoundError:
+                        continue
+                if len(native)!=1:
+                    raise RuntimeError('Native bench lock descriptor absent')
+                lines=(proc/'fdinfo'/native[0].name).read_text().splitlines()
+                locks=[x.split() for x in lines if x.startswith('lock:')]
+                if (len(locks)!=1 or len(locks[0])!=9
+                        or locks[0][2:6]!=['FLOCK','ADVISORY','WRITE',str(e['pid'])]
+                        or locks[0][7:]!=['0','EOF']):
+                    raise RuntimeError('Native bench flock not owned')
+                dev=locks[0][6].split(':')
+                if (len(dev)!=3 or int(dev[0],16)!=os.major(st.st_dev)
+                        or int(dev[1],16)!=os.minor(st.st_dev)
+                        or int(dev[2])!=st.st_ino):
+                    raise RuntimeError('Native bench flock inode differs')
+                self.assertEqual(snapshot(cid,profile,f.lock),e)
+                return e
+            except (OSError,RuntimeError,ValueError) as exc:
+                last=exc
+                time.sleep(.2)
+        self.fail('Native scheduler not ready: '+str(last)+'; '+f.docker('logs',cid)[-3000:])
+
+    def test_actual_frappe_launcher(self):
+        f=self.fixture
+        cid=f.launch('native-frappe',native=True)
+        profile=c.profile(json.loads(f.docker('inspect',cid))[0])
+        evidence=self.native_ready(cid,profile)
+        self.assertTrue(evidence['exclusive'])
+        self.assertFalse(evidence['alternate_launch_excluded'])
+        contender=f.launch('native-contender',native=True)
+        self.assertEqual(f.docker('wait',contender),'73')
+        # Native tick interval is two seconds. Observe both locks over
+        # multiple intervals; empty bench cannot enqueue a business job.
+        time.sleep(6)
+        self.assertEqual(self.native_ready(cid,profile),evidence)
+        print('PASS: real pinned Frappe PID1 retains native bench and shared kernel locks across tick intervals; contender denied',flush=True)
+        f.docker('kill','--signal=TERM',cid)
+        end=time.monotonic()+10
+        while time.monotonic()<end:
+            if not json.loads(f.docker('inspect',cid))[0]['State']['Running']:
+                break
+            time.sleep(.2)
+        else:
+            self.fail('Native PID1 did not exit after TERM; graceful stop compatibility unresolved')
+        code=f.docker('wait',cid)
+        self.assertIn(code,('0','143'))
+        with self.assertRaises(RuntimeError):
+            snapshot(cid,profile,f.lock)
+        print('PASS: real Frappe PID1 exits after TERM and old runtime evidence denied',flush=True)
 
 
 if __name__=='__main__':
