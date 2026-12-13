@@ -10,7 +10,7 @@ DIRECTORY = '/ccpc-scheduler'
 BENCH = '/home/frappe/frappe-bench'
 
 
-def run_loop(native, stop_requested, wait):
+def run_loop(native, stop_requested, wait, *, busy_error=RuntimeError):
     """Mirror pinned Frappe's tick/lock/enqueue loop with a stop boundary.
 
     The final stop check is the pass admission decision. A pass admitted
@@ -24,7 +24,7 @@ def run_loop(native, stop_requested, wait):
     try:
         lock.acquire(blocking=False)
     except native.Timeout as exc:
-        raise Busy('Native bench scheduler lock already held') from exc
+        raise busy_error('Native bench scheduler lock already held') from exc
     try:
         while not stop_requested():
             wait(native.sleep_duration(tick))
@@ -63,7 +63,7 @@ def main():
                 if remaining<=0:
                     return
                 time.sleep(min(.1,remaining))
-        run_loop(native,lambda:stop,wait)
+        run_loop(native,lambda:stop,wait,busy_error=Busy)
     finally:
         # No further scheduling is possible on this exit path.
         os.close(fd)

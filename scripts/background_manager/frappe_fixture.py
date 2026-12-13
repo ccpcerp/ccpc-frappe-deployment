@@ -80,7 +80,7 @@ def process(bench, name, *args, shared=False):
         if shared:
             require(args == ('schedule',), 'Wrong shared fixture command')
             argv = [str(bench/'env/bin/python'), '-B',
-                    str(Path(__file__).with_name('native_scheduler_fixture.py'))]
+                    str(Path(__file__).with_name('native_scheduler_fixture.py')),'cooperative']
         p = subprocess.Popen(argv,
                               stdout=out, stderr=subprocess.STDOUT,
                               start_new_session=True)
@@ -261,11 +261,13 @@ def run():
             check_shared_held(scheduler)
             print('PASS: native scheduler retained shared descriptor across ticks; shared contender rejected',flush=True)
             scheduler.send_signal(signal.SIGTERM)
-            require(scheduler.wait(timeout=15) in (0,-signal.SIGTERM), 'Unexpected scheduler termination')
+            require(scheduler.wait(timeout=15)==0, 'Cooperative native scheduler did not exit cleanly')
         require(scheduler.poll() is not None, 'Scheduler still running')
+        with lock.acquire(timeout=0):
+            pass
         fd = claim(*shared_identity())
         os.close(fd)
-        print('PASS: shared lock reacquired after actual native scheduler exit',flush=True)
+        print('PASS: populated-site cooperative scheduler clean exit0; both native and shared locks reacquired',flush=True)
         toggle_scheduler(False)
         frappe.db.commit()
         frappe.clear_cache(doctype='System Settings')
@@ -277,6 +279,13 @@ def run():
         require(worker.wait(timeout=15)==0, 'Worker did not exit cleanly')
         require(not conn.smembers('rq:workers') and not any(queue_ids().values()),
                 'Unresolved worker or queue state')
+        frappe.db.rollback()
+        require(frappe.db.count('Scheduled Job Log',{'scheduled_job_type':event_name})==1
+                and frappe.db.count('Scheduled Job Log',{'scheduled_job_type':['!=',event_name]})==0,
+                'Unexpected scheduled execution during cooperative shutdown')
+        require(all(frappe.db.get_value('UOM',n,'uom_name')==n for n in UOMS),
+                'Imported UOM records lost during drain')
+        print('PASS: cooperative populated-site shutdown preserves imported records and single scheduled execution; worker drained',flush=True)
     require(installation_inventory() == original, 'Original installation queue changed')
     print('PASS: original installation queue list inventory preserved', flush=True)
     print('PASS: native worker/scheduler test complete; fixture held', flush=True)

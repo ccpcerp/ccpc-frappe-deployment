@@ -53,3 +53,19 @@ class CooperativeTests(unittest.TestCase):
     def test_idle_stop(self): self.exercise('idle')
     def test_inflight_pass_finishes_without_second_pass(self): self.exercise('inflight')
     def test_native_exception_propagates(self): self.exercise('failure')
+
+    def test_native_lock_contention_fails_before_any_pass(self):
+        from scheduler_lock import Busy
+        class Lock:
+            def acquire(self,blocking):
+                raise TimeoutError('fixture already owns native lock')
+            def release(self):
+                raise AssertionError('Must not release unowned lock')
+        def unexpected(*args):
+            raise AssertionError('Must not start a scheduling pass')
+        native=SimpleNamespace(get_scheduler_tick=lambda:2,set_niceness=lambda:None,
+                FileLock=lambda path:Lock(),_get_scheduler_lock_file=lambda:'fixture',
+                Timeout=TimeoutError,sleep_duration=unexpected,
+                enqueue_events_for_all_sites=unexpected)
+        with self.assertRaises(Busy):
+            run_loop(native,lambda:False,unexpected,busy_error=Busy)
