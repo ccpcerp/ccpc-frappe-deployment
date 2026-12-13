@@ -106,6 +106,44 @@ def run():
             'Wrong dedicated queue endpoint')
     queue_run_id=conn.info('server')['run_id']
 
+    def diagnose_synthetic_queue():
+        # CI-only diagnostics on the already verified disposable endpoint.
+        # Never read job data, result payloads, arbitrary strings or credentials.
+        require(conn.info('server')['run_id']==queue_run_id,
+                'Dedicated Redis epoch changed before diagnostics')
+        cursor=0
+        seen=set()
+        for _ in range(50):
+            cursor, part=conn.scan(cursor=cursor,count=100)
+            seen.update(part)
+            require(len(seen)<=1000,'Synthetic diagnostic key budget exceeded')
+            if cursor==0:
+                break
+        else:
+            raise RuntimeError('Incomplete synthetic diagnostic scan')
+        for key in sorted(seen):
+            typ=conn.type(key)
+            row=dict(key=key[:512].decode('ascii','backslashreplace'),
+                     type=typ.decode('ascii'),ttl=conn.ttl(key))
+            if key.startswith(b'rq:job:') and typ==b'hash':
+                for field in ('status','origin'):
+                    value=conn.hget(key,field)
+                    row[field]=None if value is None else value[:512].decode('ascii','backslashreplace')
+            elif key.startswith(b'rq:worker:') and typ==b'hash':
+                row['death_present']=bool(conn.hget(key,'death'))
+                row['current_job_present']=bool(conn.hget(key,'current_job'))
+            elif key.startswith(b'rq:finished:') and typ==b'zset':
+                count=conn.zcard(key)
+                row['finished_count']=count
+                row['finished_ids']=[v[:512].decode('ascii','backslashreplace')
+                                     for v in conn.zrange(key,0,99)]
+            elif key.startswith(b'rq:results:') and typ==b'stream':
+                row['result_count']=conn.xlen(key)
+                row['job_hash_exists']=bool(conn.exists(b'rq:job:'+key[len(b'rq:results:'):]))
+            print('Synthetic Redis diagnostic: '+json.dumps(row,sort_keys=True),flush=True)
+        require(conn.info('server')['run_id']==queue_run_id,
+                'Dedicated Redis epoch changed during diagnostics')
+
     def queue_state(label):
         require(conn.info('server')['run_id']==queue_run_id,'Dedicated Redis epoch changed')
         counts,fingerprint=stable_evidence(conn,queues)
@@ -289,6 +327,8 @@ def run():
         require(installation_inventory()==old,'Original installation queue changed')
         require(network()==set(data.values()),'Background endpoint still attached')
         drained=queue_state('after-workers')
+        if any(drained[0].values()):
+            diagnose_synthetic_queue()
         require(all(v==0 for v in drained[0].values()),
                 'Unresolved queue metadata after worker drain; preserve, no backup eligibility')
         require(queue_state('after-workers-recheck')==drained,
