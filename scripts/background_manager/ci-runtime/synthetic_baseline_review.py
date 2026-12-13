@@ -57,11 +57,17 @@ def run():
     root.mkdir(mode=0o700)
     env = dict(os.environ, MYSQL_PWD=os.environ['CI_DB_ROOT_PASSWORD'])
     conn = ['--no-defaults', '--protocol=tcp', '--host=127.0.0.1',
-            '--port=3306', '--user=root', '--connect-timeout=5']
-    cli = ['mariadb', *conn, '--batch', '--skip-column-names', '--raw']
+            '--port=3306', '--user=root']
+    # The Ubuntu runner's mariadb-dump rejects --connect-timeout;
+    # mariadb accepts it. Keep the subprocess deadlines on both clients.
+    cli = ['mariadb', *conn, '--connect-timeout=5', '--batch',
+           '--skip-column-names', '--raw']
     dump = ['mariadb-dump', *conn, '--skip-lock-tables', '--skip-add-locks',
             '--skip-comments', '--skip-dump-date', '--skip-triggers',
             '--skip-add-drop-table', '--hex-blob']
+    for client in ('mariadb','mariadb-dump'):
+        print('Hosted client: '+subprocess.check_output(
+            [client,'--no-defaults','--version'],text=True,timeout=5).strip(),flush=True)
     def sql(query, db=None):
         args = cli + (['--database='+db] if db else []) + ['-e', query]
         return subprocess.check_output(args, env=env, timeout=30, text=True).rstrip('\n')
@@ -160,9 +166,14 @@ def run():
     # The expected row counts, including zero-row tables, must survive
     # restoration exactly. No reference rows will be synthesized here.
     schema, reference = root/'schema.sql', root/'reference.sql'
-    export(schema,['--no-data'],SOURCE)
+    # Export only exact base tables. Sequence definitions are restored
+    # separately from SHOW CREATE SEQUENCE; do not rely on the runner's
+    # older dump client's handling of sequence objects/counter state.
+    export(schema,['--no-data'],SOURCE,names)
+    print('PASS: schema-only base-table export; bytes='+str(schema.stat().st_size),flush=True)
     export(reference,['--no-create-info','--skip-extended-insert','--order-by-primary'],
            SOURCE,REFERENCE)
+    print('PASS: exact reference-table export; bytes='+str(reference.stat().st_size),flush=True)
     # No --databases, USE or DROP. Explicit new target only. Private
     # runner-local files, never uploaded, committed or cached.
     sql('CREATE DATABASE '+TARGET+' CHARACTER SET '+charset+' COLLATE '+collation)
@@ -170,6 +181,17 @@ def run():
         with path.open('rb') as inp:
             subprocess.run(cli+['--database='+TARGET],stdin=inp,env=env,timeout=60,check=True,
                            stdout=subprocess.DEVNULL)
+    # The definition (not the current counter) is the only sequence
+    # metadata reused. Bind each reviewed name to its exact unqualified
+    # CREATE SEQUENCE statement; reject multi-statement or foreign DDL.
+    for name,definition in source_sequences.items():
+        reported,separator,ddl=definition.partition('\t')
+        need(separator and reported==name and
+             ddl.startswith('CREATE SEQUENCE '+quoted(name)+' ') and
+             ';' not in ddl and '\n' not in ddl and '\r' not in ddl,
+             'Unexpected native sequence definition format')
+        sql(ddl,TARGET)
+    print('PASS: schema/reference import and exact native sequence definitions applied',flush=True)
     restored = layout(TARGET)
     for kind,actual,prior in zip(('objects','columns','indexes'),restored,original):
         if actual!=prior:
