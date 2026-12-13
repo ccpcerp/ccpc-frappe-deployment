@@ -8,7 +8,18 @@ containers, credentials, site data and queues must remain disposable. Do not
 cache or publish a container snapshot, sites directory, database, Redis
 payloads or configuration containing credentials.
 
-## Planned reusable platform
+## Verified platform and planned reuse
+
+The initial nine-service synthetic lifecycle passed at review commit
+9afda6b99b55d8cc92a905ab74a6f13c34edbba4 (run 49068008125).
+The next build stage resolves the Node, Python and nginx image tags to exact
+repository digests before use; records architecture, pinned source commits,
+Dockerfile and dependency-input hashes; and inventories resolved Python package
+versions and Node version from the built image in a networkless container.
+No site or Redis state enters this evidence. The inventory is not yet a fully
+resolved dependency lock or authorization for cross-run cache reuse. Review it
+before enabling reuse; no fallback to an unmatched cache.
+
 
 - Versioned image and eventual nine-service topology definitions, shared
   test fixtures and independently authenticated runtime observations.

@@ -239,15 +239,63 @@ jobs:
           git -C "$source/erpnext" archive HEAD | tar -x -C "$build/erpnext"
           install -m 0644 "$GITHUB_WORKSPACE/scripts/background_manager/ci-runtime/Dockerfile" "$build/Dockerfile"
           sha256sum "$build/Dockerfile"
-          docker pull nginx:stable-bookworm
-          docker image inspect nginx:stable-bookworm --format '{{.Id}} {{json .RepoDigests}}'
-          echo "CCPC_FRONTEND_IMAGE=$(docker image inspect nginx:stable-bookworm --format '{{.Id}}')" >> "$GITHUB_ENV"
-          docker pull node:24-bookworm-slim
-          docker image inspect node:24-bookworm-slim --format '{{.Id}} {{json .RepoDigests}}'
-          docker pull python:3.14-slim
-          docker image inspect python:3.14-slim --format '{{.Id}} {{json .RepoDigests}}'
-          docker build --pull=false -t ccpc-populated-docker:ci "$build"
-          echo "CCPC_POPULATED_IMAGE=$(docker image inspect ccpc-populated-docker:ci --format '{{.Id}}')" >> "$GITHUB_ENV"
+          # Resolve each mutable tag exactly once. Use repository digests
+          # for FROM and actual immutable image IDs for runtime containers.
+          resolve_base() {
+            local tag="$1" repo="$2" digest
+            docker pull "$tag" >&2
+            digest="$(docker image inspect "$tag" --format '{{range .RepoDigests}}{{println .}}{{end}}' | grep -E "^(${repo}|docker.io/library/${repo})@sha256:[0-9a-f]{64}$")"
+            test "$(printf '%s\n' "$digest" | wc -l)" -eq 1
+            test "$(docker image inspect "$digest" --format '{{.Id}}')" = "$(docker image inspect "$tag" --format '{{.Id}}')"
+            printf '%s\n' "$digest"
+          }
+          nginx_base="$(resolve_base nginx:stable-bookworm nginx)"
+          node_base="$(resolve_base node:24-bookworm-slim node)"
+          python_base="$(resolve_base python:3.14-slim python)"
+          echo "CCPC_FRONTEND_IMAGE=$(docker image inspect "$nginx_base" --format '{{.Id}}')" >> "$GITHUB_ENV"
+          provenance="$RUNNER_TEMP/ccpc-runtime-provenance"
+          test ! -e "$provenance"
+          mkdir -m 700 "$provenance"
+          export NODE_BASE="$node_base" PYTHON_BASE="$python_base" NGINX_BASE="$nginx_base"
+          export BUILD_ROOT="$build" PROVENANCE="$provenance"
+          python - <<'PY'
+          import hashlib,json,os,platform
+          from pathlib import Path
+          root=Path(os.environ['BUILD_ROOT'])
+          files=['Dockerfile','frappe/pyproject.toml','frappe/package.json','frappe/yarn.lock','erpnext/pyproject.toml']
+          hashes={p:hashlib.sha256((root/p).read_bytes()).hexdigest() for p in files}
+          record=dict(schema=1,architecture=platform.machine(),
+                      frappe='988e54f3c4c291e2077a83809663f123731abe76',
+                      erpnext='4048fb70e14d1843956fcdabb7c3cca75a1cbcdd',
+                      bases={k:os.environ[k] for k in ('NODE_BASE','PYTHON_BASE','NGINX_BASE')},
+                      source_inputs=hashes)
+          raw=json.dumps(record,sort_keys=True,separators=(',',':')).encode()
+          (Path(os.environ['PROVENANCE'])/'inputs.json').write_bytes(raw)
+          print('Runtime build input SHA256: '+hashlib.sha256(raw).hexdigest(),flush=True)
+          PY
+          docker build --pull=false --build-arg NODE_BASE="$node_base" --build-arg PYTHON_BASE="$python_base" -t ccpc-populated-docker:ci "$build"
+          image="$(docker image inspect ccpc-populated-docker:ci --format '{{.Id}}')"
+          echo "CCPC_POPULATED_IMAGE=$image" >> "$GITHUB_ENV"
+          # Networkless inspection of the image only, before any site exists.
+          # No environment dump, site mount, database, Redis or build cache.
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --entrypoint /home/frappe/frappe-bench/env/bin/python "$image" -I -B -c 'import importlib.metadata as m,json; print(json.dumps(sorted((d.metadata["Name"],d.version) for d in m.distributions()),separators=(",",":")))' > "$provenance/python-packages.json"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --entrypoint /usr/local/bin/node "$image" -p 'process.version' > "$provenance/node-version.txt"
+          printf '%s\n' "$image" > "$provenance/image-id.txt"
+          python - <<'PY'
+          import hashlib,json,os
+          from pathlib import Path
+          root=Path(os.environ['PROVENANCE'])
+          packages=json.loads((root/'python-packages.json').read_text())
+          assert len(packages)>100 and len({p[0].lower() for p in packages})==len(packages)
+          assert any(p[0].lower()=='filelock' and p[1]=='3.20.4' for p in packages)
+          assert any(p[0].lower()=='rq' and p[1]=='2.6.1' for p in packages)
+          assert (root/'node-version.txt').read_text().strip().startswith('v24.')
+          for path in sorted(root.iterdir()):
+              print(path.name+' SHA256 '+hashlib.sha256(path.read_bytes()).hexdigest())
+          # Versions only, for subsequent review of an explicit dependency lock.
+          print('Resolved Python package inventory: '+json.dumps(packages,separators=(',',':')))
+          print('Resolved runtime inputs: '+(root/'inputs.json').read_text())
+          PY
       - name: Actual populated Docker scheduler and worker lifecycle
         timeout-minutes: 6
         env:

@@ -1,10 +1,12 @@
 # CCPC hosted integration runtime only; build context contains only pinned app source archives.
-FROM node:24-bookworm-slim AS realtime-deps
+ARG NODE_BASE
+ARG PYTHON_BASE
+FROM ${NODE_BASE} AS realtime-deps
 RUN apt-get -o Acquire::Retries=1 update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /build/frappe
 COPY frappe/package.json frappe/yarn.lock ./
 RUN test "$(yarn --version)" = 1.22.22 && yarn install --frozen-lockfile --ignore-scripts --ignore-optional --non-interactive --network-timeout 60000 && node -e 'require("socket.io"); require("socket.io-client"); require("@redis/client"); require("cookie")'
-FROM python:3.14-slim
+FROM ${PYTHON_BASE}
 RUN apt-get -o Acquire::Retries=1 update && apt-get install -y --no-install-recommends git gcc pkg-config default-libmysqlclient-dev libcairo2 libpango-1.0-0 libpangoft2-1.0-0 && rm -rf /var/lib/apt/lists/*
 RUN groupadd -g 1000 frappe && useradd -m -u 1000 -g 1000 frappe
 WORKDIR /home/frappe/frappe-bench
