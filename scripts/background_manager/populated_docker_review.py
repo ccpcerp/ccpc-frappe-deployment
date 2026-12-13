@@ -479,6 +479,34 @@ http {
         logs=frappe.get_all('Data Import Log',filters={'data_import':di.name},fields=['success','docname'])
         require(len(logs)==2 and all(x.success for x in logs)
                 and {x.docname for x in logs}==set(NEW),'Wrong Docker import logs')
+        # Native user creation runs its ordinary after-commit Contact jobs.
+        # Workers are already available; no bypass of hooks, role validation
+        # or queued operations. The addresses are reserved synthetic identities.
+        names=('ci-realtime-a@example.com','ci-realtime-b@example.com')
+        require(not any(frappe.db.exists('User',name) for name in names)
+                and frappe.db.get_value('Role','Stock User','desk_access')==1,
+                'Unexpected named-user baseline or missing Stock User role')
+        email_count=frappe.db.count('Email Queue')
+        named_accounts={}
+        for index,name in enumerate(names):
+            account=frappe.get_doc(dict(doctype='User',email=name,
+                first_name='CI Realtime '+str(index+1),enabled=1,
+                user_type='System User',send_welcome_email=0,
+                roles=[dict(role='Stock User')])).insert()
+            require(account.name==name and account.user_type=='System User'
+                    and 'Stock User' in frappe.get_roles(name)
+                    and 'System Manager' not in frappe.get_roles(name),
+                    'Unexpected native named-user role')
+            named_accounts[name]=secrets.token_urlsafe(32)
+            update_password(name,named_accounts[name])
+        frappe.db.commit()
+        until(lambda: all(frappe.db.exists('Contact',{'user':name}) for name in names)
+              and not any(queue_ids().values()) and registered()==keys
+              and all(conn.hget(k,'state')==b'idle' for k in keys.values()),
+              'Native named-user Contact jobs not completed')
+        require(frappe.db.count('Email Queue')==email_count,
+                'Unexpected synthetic user email queue change')
+        print('PASS: two native non-administrator Stock User identities and their queued Contact jobs; no email queue growth',flush=True)
         backend=launch('backend',['http'])
         subscribers=conn.pubsub_numsub('events')[0][1]
         require(subscribers==0,'Unexpected prior realtime subscriber')
@@ -628,99 +656,131 @@ print('NGINX-PROXY-STATIC-PROTECTED-PASS',flush=True)
         authenticated_probe="""const {io}=require('/home/frappe/frappe-bench/apps/frappe/node_modules/socket.io-client');
 const readline=require('node:readline');
 const assert=require('node:assert/strict');
-const site=process.argv[1];
-let stage='input',socket;
-const deadline=setTimeout(()=>{console.error('Realtime probe timeout: '+stage);process.exit(3)},22000);
-async function main(){
-    assert.equal(site,'ci-ccpc-background.localhost');
-    const {password,nonce}=JSON.parse(await new Promise(resolve=>{
-        const input=readline.createInterface({input:process.stdin,terminal:false});
-        input.once('line',line=>{input.close();resolve(line)});
-    }));
-    const base='http://'+site;
+const site=process.argv[1],base='http://'+site;
+let stage='input';
+const clients=[];
+const deadline=setTimeout(()=>{console.error('Realtime probe timeout: '+stage);process.exit(3)},35000);
+async function request(path,options={}){
+    return fetch(base+path,{...options,signal:AbortSignal.timeout(5000)});
+}
+async function login(user,password){
     stage='login';
-    const login=await fetch(base+'/api/method/login',{
+    const res=await request('/api/method/login',{
         method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
-        body:new URLSearchParams({usr:'Administrator',pwd:password}),
-        signal:AbortSignal.timeout(5000)});
-    assert.equal(login.status,200);
-    const sid=login.headers.getSetCookie().find(x=>x.startsWith('sid='));
+        body:new URLSearchParams({usr:user,pwd:password})});
+    assert.equal(res.status,200);
+    const sid=res.headers.getSetCookie().find(x=>x.startsWith('sid='));
     assert(sid && !sid.startsWith('sid=Guest;'));
     const cookie=sid.split(';',1)[0];
     stage='identity';
-    const identity=await fetch(base+'/api/method/frappe.auth.get_logged_user',{
-        headers:{Cookie:cookie},signal:AbortSignal.timeout(5000)});
+    const identity=await request('/api/method/frappe.auth.get_logged_user',{headers:{Cookie:cookie}});
     assert.equal(identity.status,200);
-    assert.equal((await identity.json()).message,'Administrator');
-    stage='socket';
-    socket=io(base+'/'+site,{
+    assert.equal((await identity.json()).message,user);
+    const socket=io(base+'/'+site,{
         transports:['websocket'],reconnection:false,timeout:5000,autoConnect:false,
         extraHeaders:{Host:site,Origin:base,Cookie:cookie}});
     const events=[];
     socket.on('ccpc_ci_realtime',message=>events.push(message));
+    const entry={user,cookie,socket,events};
+    clients.push(entry);
+    return entry;
+}
+async function connect(entry){
+    const {socket}=entry;
     await new Promise((resolve,reject)=>{
         socket.once('connect',resolve);
         socket.once('connect_error',()=>reject(new Error('namespace')));
         socket.connect();
     });
     assert.equal(socket.io.engine.transport.name,'websocket');
-    stage='pong';
     await new Promise(resolve=>{socket.once('pong',resolve);socket.emit('ping')});
+}
+async function main(){
+    assert.equal(site,'ci-ccpc-background.localhost');
+    const {users,nonce}=JSON.parse(await new Promise(resolve=>{
+        const input=readline.createInterface({input:process.stdin,terminal:false});
+        input.once('line',line=>{input.close();resolve(line)});
+    }));
+    const ids=Object.keys(users);
+    assert(ids.length===1 && ids[0]==='Administrator' ||
+        ids.length===2 && ids[0]==='ci-realtime-a@example.com' && ids[1]==='ci-realtime-b@example.com');
+    for(const user of ids) await login(user,users[user]);
+    assert.equal(new Set(clients.map(c=>c.cookie)).size,ids.length);
+    stage='socket-and-pong';
+    await Promise.all(clients.map(connect));
+    assert(clients.every(c=>c.socket.connected));
     stage='delivery';
     console.log('AUTHENTICATED-READY');
     const until=Date.now()+5000;
-    while(events.length===0 && Date.now()<until) await new Promise(r=>setTimeout(r,25));
+    while(clients.some(c=>c.events.length===0) && Date.now()<until)
+        await new Promise(r=>setTimeout(r,25));
     await new Promise(r=>setTimeout(r,800));
-    assert.deepEqual(events,[{nonce,recipient:'Administrator'}]);
+    for(const {user,events,socket} of clients){
+        assert(socket.connected);
+        assert.deepEqual(events,[{nonce,recipient:user}]);
+    }
     stage='disconnect';
-    socket.close();
-    assert(!socket.connected);
+    for(const {socket} of clients){socket.close();assert(!socket.connected);}
     stage='logout';
-    const logout=await fetch(base+'/api/method/logout',{method:'POST',headers:{Cookie:cookie},
-        signal:AbortSignal.timeout(5000)});
-    assert.equal(logout.status,200);
+    for(const {cookie} of clients){
+        const logout=await request('/api/method/logout',{method:'POST',headers:{Cookie:cookie}});
+        assert.equal(logout.status,200);
+    }
     stage='session-invalidated';
-    const after=await fetch(base+'/api/method/frappe.auth.get_logged_user',{
-        headers:{Cookie:cookie},signal:AbortSignal.timeout(5000)});
-    if(after.ok) assert.notEqual((await after.json()).message,'Administrator');
+    for(const {cookie} of clients){
+        const after=await request('/api/method/frappe.auth.get_logged_user',{headers:{Cookie:cookie}});
+        assert([401,403].includes(after.status));
+    }
+    const health=await request('/api/method/frappe.ping');
+    assert.equal(health.status,200);
+    assert.equal((await health.json()).message,'pong');
     clearTimeout(deadline);
     console.log('AUTHENTICATED-DELIVERY-PASS');
 }
-main().catch(()=>{if(socket)socket.close();clearTimeout(deadline);
+main().catch(()=>{for(const {socket} of clients)socket.close();clearTimeout(deadline);
     console.error('Realtime probe failed: '+stage);process.exit(2)});
 """
-        nonce=uuid.uuid4().hex
-        probe_id=docker('create','-i','--name',prefix+'-authenticated-probe','--network',net,
-                        '--read-only','--cap-drop','ALL','--security-opt','no-new-privileges',
-                        '--user','1000:1000','--entrypoint','/usr/local/bin/node',image,
-                        '-e',authenticated_probe,SITE)
-        require(c.hex64(probe_id),'Wrong authenticated probe ID')
-        ids.append(probe_id)
-        proc=subprocess.Popen(['docker','--host','unix:///var/run/docker.sock','start','-ai',probe_id],
-                              stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
-                              text=True)
-        try:
-            proc.stdin.write(json.dumps(dict(password=password,nonce=nonce))+'\n')
-            proc.stdin.close()
-            proc.stdin=None
-            require(select.select([proc.stdout],[],[],15)[0],'Authenticated client readiness timeout')
-            require(proc.stdout.readline().strip()=='AUTHENTICATED-READY',
-                    'Authenticated client did not establish identity and pong')
-            publish_realtime('ccpc_ci_realtime',dict(nonce=nonce,recipient='unrelated'),
-                             user='ccpc-nonrecipient@example.invalid')
-            publish_realtime('ccpc_ci_realtime',dict(nonce=nonce,recipient='Administrator'),
-                             user='Administrator')
-            output,errors=proc.communicate(timeout=15)
-            require(proc.returncode==0 and output.strip()=='AUTHENTICATED-DELIVERY-PASS',
-                    'Authenticated event delivery/disconnect/logout failed')
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait(timeout=5)
-        require(inspect(probe_id)['State']['ExitCode']==0
-                and network()==set(data.values())|{short,long,scheduler,backend,websocket,frontend},
-                'Authenticated probe exit or topology differs')
+        def verify_authenticated(accounts,tag):
+            nonce=uuid.uuid4().hex
+            probe_id=docker('create','-i','--name',prefix+'-authenticated-'+tag,'--network',net,
+                            '--read-only','--cap-drop','ALL','--security-opt','no-new-privileges',
+                            '--user','1000:1000','--entrypoint','/usr/local/bin/node',image,
+                            '-e',authenticated_probe,SITE)
+            require(c.hex64(probe_id),'Wrong authenticated probe ID')
+            ids.append(probe_id)
+            proc=subprocess.Popen(['docker','--host','unix:///var/run/docker.sock','start','-ai',probe_id],
+                                  stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                                  text=True)
+            try:
+                proc.stdin.write(json.dumps(dict(users=accounts,nonce=nonce))+'\n')
+                proc.stdin.close()
+                proc.stdin=None
+                require(select.select([proc.stdout],[],[],22)[0],'Authenticated client readiness timeout')
+                require(proc.stdout.readline().strip()=='AUTHENTICATED-READY',
+                        'Authenticated clients did not establish identity and pong')
+                publish_realtime('ccpc_ci_realtime',dict(nonce=nonce,recipient='unrelated'),
+                                 user='ccpc-nonrecipient@example.invalid')
+                for name in accounts:
+                    publish_realtime('ccpc_ci_realtime',dict(nonce=nonce,recipient=name),user=name)
+                output,errors=proc.communicate(timeout=20)
+                require(proc.returncode==0 and output.strip()=='AUTHENTICATED-DELIVERY-PASS',
+                        'Authenticated event delivery/disconnect/logout failed')
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+            require(inspect(probe_id)['State']['ExitCode']==0
+                    and network()==set(data.values())|{short,long,scheduler,backend,websocket,frontend},
+                    'Authenticated probe exit or topology differs')
+            frappe.db.rollback()
+            require(not frappe.db.count('Sessions',{'user':['in',list(accounts)]}),
+                    'Native authenticated session remains after logout')
+        verify_authenticated({'Administrator':password},'admin')
         print('PASS: native Administrator cookie login, internal realtime callback, WebSocket pong, exact user-room event, unrelated-room non-delivery, disconnect and logout',flush=True)
+        verify_authenticated(named_accounts,'pair')
+        require(frappe.db.count('Email Queue')==email_count,
+                'Unexpected email queue change during authenticated probes')
+        print('PASS: simultaneous authenticated non-admin Stock User sessions; exact bidirectional recipient isolation, unrelated-room non-delivery, native logout and DB session absence',flush=True)
         realtime_identity=realtime_process(websocket)
         print('PASS: actual Node24 Frappe realtime WebSocket transport, Redis subscription and unauthenticated namespace rejection; exact init and Node child verified',flush=True)
         until(lambda:frappe.db.exists('Scheduled Job Log',{'scheduled_job_type':event.name,'status':'Complete'}),
@@ -730,7 +790,7 @@ main().catch(()=>{if(socket)socket.close();clearTimeout(deadline);
         require(locked()==proof and frappe.db.count('Scheduled Job Log',{'scheduled_job_type':event.name})==1,
                 'Docker scheduler identity or execution count changed')
         # Stop ingress first with nginx's documented graceful QUIT, not
-        # a forced kill. The authenticated probe disconnected and logged out.
+        # a forced kill. Both authenticated probes disconnected and logged out.
         before_front=inspect(frontend)
         require(before_front['State']['Running'] and c.profile(before_front)==profiles[frontend],
                 'Frontend stop identity drift')
