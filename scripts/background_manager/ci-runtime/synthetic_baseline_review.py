@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import subprocess
 import time
 
@@ -281,7 +282,79 @@ def run():
     print('PASS: expanded exact native metadata and reference restore; allowed_tables=%d; metadata_rows=%d; total_rows=%d; metadata_sha256=%s; elapsed=%.2fs' %
           (len(allowed),sum(expanded[n] for n in METADATA),sum(expanded.values()),
            hashlib.sha256(meta.read_bytes()).hexdigest(),time.monotonic()-started),flush=True)
-    print('HOLD: metadata/reference clone only; no full site restore or cache publication; no site config, auth/session/user/role assignment rows or Redis contents exported',flush=True)
+    # A separate ordinary DB login is required before native app bootstrap.
+    # Never copy the source DB user/password, grant global rights, or
+    # persist the generated password in a file, argv, log or cache.
+    account=TARGET
+    need(sql("SELECT COUNT(*) FROM mysql.user WHERE User='"+account+"'")=='0',
+         'Synthetic target account already exists')
+    need(any(t[0]=='tabCountry' and t[2]=='InnoDB' for t in original[0]),
+         'Country probe requires transactional engine')
+    password=secrets.token_hex(32)
+    wrong=secrets.token_hex(32)
+    need(password!=wrong,'Unexpected credential collision')
+    identity="'"+account+"'@'%'"
+    def root_private(statement):
+        # Input may contain a freshly generated secret; never echo SQL,
+        # stderr, or a CalledProcessError containing its arguments.
+        result=subprocess.run(cli,input=statement,text=True,env=env,
+                              stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=15)
+        need(result.returncode==0,'Private target-account SQL failed')
+    def ordinary(statement, secret=password, db=TARGET):
+        args=['mariadb','--no-defaults','--protocol=tcp','--host=127.0.0.1',
+              '--port=3306','--user='+account,'--connect-timeout=5',
+              '--batch','--skip-column-names','--raw','--database='+db]
+        return subprocess.run(args,input=statement,text=True,
+                              env=dict(env,MYSQL_PWD=secret),stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE,timeout=15)
+    def rejected(result,codes,message):
+        need(result.returncode!=0 and any(
+             re.search(r'ERROR '+str(code)+r' \(',result.stderr) for code in codes),message)
+    root_private('CREATE USER '+identity+" IDENTIFIED BY '"+password+"';")
+    root_private('GRANT ALL PRIVILEGES ON '+quoted(TARGET)+'.* TO '+identity+';')
+    try:
+        result=ordinary('SELECT DATABASE(),CURRENT_USER(); SELECT COUNT(*) FROM '+quoted('tabCountry')+';')
+        need(result.returncode==0 and result.stdout.splitlines()==[
+             TARGET+'\t'+account+'@%',str(before['tabCountry'])],
+             'Ordinary target account identity or reference read differs')
+        rejected(ordinary('SELECT 1;',secret=wrong),(1045,),
+                 'Wrong target password was not rejected')
+        rejected(ordinary('SELECT COUNT(*) FROM '+quoted(SOURCE)+'.'+quoted('tabCountry')+';'),
+                 (1044,1142),'Target account could read source or denial was unexpected')
+        rejected(ordinary('SELECT COUNT(*) FROM mysql.user;'),
+                 (1044,1142),'Target account could read privileged server metadata')
+        grantee="''"+account+"''@''%''"
+        # SQL literal for information_schema's quoted GRANTEE string.
+        clause=" WHERE GRANTEE='"+grantee+"'"
+        need(sql('SELECT COUNT(*) FROM information_schema.USER_PRIVILEGES'+clause+
+                 " AND PRIVILEGE_TYPE<>'USAGE'")=='0',
+             'Unexpected global privilege')
+        scopes=rows('SELECT DISTINCT TABLE_SCHEMA,IS_GRANTABLE FROM information_schema.SCHEMA_PRIVILEGES'+
+                    clause+' ORDER BY TABLE_SCHEMA,IS_GRANTABLE')
+        need(scopes==[(TARGET,'NO')],'Unexpected database grant scope or grant option')
+        marker='CCPC CI rollback probe '+secrets.token_hex(8)
+        table=quoted('tabCountry')
+        result=ordinary('START TRANSACTION; UPDATE '+table+
+                        " SET country_name='"+marker+"' ORDER BY name LIMIT 1;"+
+                        ' SELECT ROW_COUNT(); SELECT COUNT(*) FROM '+table+
+                        " WHERE country_name='"+marker+"'; ROLLBACK; SELECT COUNT(*) FROM "+
+                        table+" WHERE country_name='"+marker+"';")
+        need(result.returncode==0 and result.stdout.splitlines()==['1','1','0'],
+             'Target-account rollback verification failed')
+        credential_ref=root/'reference-after-credential.sql'
+        export(credential_ref,['--no-create-info','--skip-extended-insert','--order-by-primary'],
+               TARGET,REFERENCE)
+        need(reference.read_bytes()==credential_ref.read_bytes() and counts(TARGET)==expanded
+             and counts(SOURCE)==before,'Credential probe changed source or target data')
+        print('PASS: fresh independent target MariaDB account; target-only grant/no grant option, wrong password/source/privileged metadata rejected, actual transactional write rolled back',flush=True)
+    finally:
+        # Only this exact newly created hosted account, never the source.
+        root_private('DROP USER '+identity+';')
+    need(sql("SELECT COUNT(*) FROM mysql.user WHERE User='"+account+"'")=='0',
+         'Fresh target-account cleanup failed')
+    rejected(ordinary('SELECT 1;'),(1045,),'Removed account still authenticates')
+    print('PASS: exact temporary target DB credential revoked and subsequent authentication denied',flush=True)
+    print('HOLD: metadata/reference clone and temporary DB credential only; no native app account bootstrap, full site restore or cache publication; no site config, auth/session/user/role assignment rows or Redis contents exported',flush=True)
 
 
 if __name__ == '__main__':
