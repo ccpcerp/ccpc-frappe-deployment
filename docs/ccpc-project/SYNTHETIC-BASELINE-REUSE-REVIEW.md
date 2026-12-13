@@ -1,0 +1,137 @@
+# Hosted synthetic baseline reuse review
+
+Status: **review design only; not a cache contract or deployment procedure.**  
+Scope: GitHub-hosted disposable Phase 3 review, no DEVELOPMENT/PRODUCTION or production data.
+
+## Actual evidence
+
+- Source inventory: deployment PR47 commit 6707c5df6bc69c3b4af2e19545a4d1af8c472bc4, [native run 49078012577](https://github.com/ccpcerp/ccpc-frappe-deployment/actions/runs/49078012577), job 150966965637.
+- Exact Frappe 988e54f3c4c291e2077a83809663f123731abe76 and ERPNext 4048fb70e14d1843956fcdabb7c3cca75a1cbcdd; pre-wizard site.
+- Actual 737 base tables, 5 native sequence definitions, 76 nonempty base tables, 21162 total rows in the observed source. Counts are observed at one run, not universal expected constants.
+- Current accepted rehearsal restores 13 tables (11 populated and 2 empty), 16,251 rows, without copying source auth/users/sessions. Actual separate DB credential isolation, denied cross-source/server reads, rollback and revocation PASS. Full nine-service lifecycle PASS on the original fixture, not on a fully restored site.
+- Native standard-account bootstrap at 77acc508ff210b1aa2a01b8387e81daaa1e98afd is pending actual acceptance on native49078390999. Do not treat the reconstructed app registry as proof of installed app/patch completeness.
+
+## Disposition rule
+
+Every observed nonempty table is assigned exactly one review category below. Categories are **not** authorization to export data. All nonallowlisted tables remain excluded until individually approved in code review and tested. New or changed populated-table inventory must be investigated before any reusable database cache contract is enabled. Empty tables remain schema-only unless a specific reviewed policy changes. Do not copy Redis, source site configuration, source credentials, session rows or live business data. No database cache publication yet.
+
+## Exact runner-local restoration already verified
+
+Current 13-table rehearsal only. Full cache publication is still prohibited. The two empty UOM tables are included in the allowlist but not in the populated-table count.
+
+| Table | Observed rows |
+|---|---:|
+| `tabCountry` | 250 |
+| `tabCurrency` | 149 |
+| `tabDocField` | 13641 |
+| `tabDocPerm` | 1114 |
+| `tabDocType` | 810 |
+| `tabDocType Action` | 5 |
+| `tabDocType Link` | 100 |
+| `tabDocType State` | 20 |
+| `tabLanguage` | 82 |
+| `tabModule Def` | 32 |
+| `tabRole` | 48 |
+
+Subtotal: 11 populated tables, 16251 rows.
+
+## Reconstruct fresh identities and their dependent records
+
+Do not transfer source rows. Use reviewed native initialization functions, verify exact identity/role relationships and new credentials, and explicitly review side effects. Has Role includes role-profile children as well as user assignments; reconstruct parent-specific relationships, never bulk-copy.
+
+| Table | Observed rows |
+|---|---:|
+| `__Auth` | 1 |
+| `tabHas Role` | 677 |
+| `tabNotification Settings` | 2 |
+| `tabRole Profile` | 5 |
+| `tabUser` | 2 |
+| `tabUser Type` | 2 |
+| `tabWorkflow Action Master` | 3 |
+| `tabWorkflow State` | 3 |
+
+Subtotal: 8 populated tables, 695 rows.
+
+## Reconstruct or exclude sensitive/mixed state
+
+No bulk export or import. Explicit field/key review and native reconstruction are required if needed. Deleted Document may contain serialized documents; File and Letter Head require separate attachment/path handling. DefaultValue and Singles can mix application defaults, user settings, credentials or integration config. Patch Log must never be marked complete merely to make a test pass. Installed Application must be independently derived from pinned source and actual install/patch verification.
+
+| Table | Observed rows |
+|---|---:|
+| `tabCurrency Exchange Settings Details` | 1 |
+| `tabCurrency Exchange Settings Result` | 1 |
+| `tabDefaultValue` | 84 |
+| `tabDeleted Document` | 11 |
+| `tabDoctype To Sync` | 6 |
+| `tabFile` | 2 |
+| `tabInstalled Application` | 2 |
+| `tabLetter Head` | 2 |
+| `tabNotification` | 4 |
+| `tabNotification Recipient` | 5 |
+| `tabPatch Log` | 771 |
+| `tabPegged Currency Details` | 6 |
+| `tabScheduled Job Type` | 82 |
+| `tabSession Default` | 1 |
+| `tabSingles` | 997 |
+
+Subtotal: 15 populated tables, 1975 rows.
+
+## Pinned standard application fixtures — separate review required
+
+Candidate only. Prefer native regeneration from the exact pinned apps, including setup/install hooks, fixture sync and verified customizations. No table is approved for reuse merely because its fresh-install rows look standard. Review code, query text, URLs, template data, permission links, hooks and field defaults; verify exact selected rows against pinned source and expected install-generated data. Do not copy arbitrary custom records.
+
+| Table | Observed rows |
+|---|---:|
+| `tabCustom Field` | 12 |
+| `tabDashboard` | 9 |
+| `tabDashboard Chart` | 49 |
+| `tabDashboard Chart Field` | 2 |
+| `tabDashboard Chart Link` | 44 |
+| `tabDashboard Chart Source` | 3 |
+| `tabDesktop Icon` | 36 |
+| `tabDomain` | 2 |
+| `tabForm Tour` | 2 |
+| `tabForm Tour Step` | 2 |
+| `tabIncoterm` | 11 |
+| `tabModule Onboarding` | 9 |
+| `tabNavbar Item` | 8 |
+| `tabNotification Type` | 5 |
+| `tabNumber Card` | 50 |
+| `tabNumber Card Link` | 30 |
+| `tabOnboarding Permission` | 23 |
+| `tabOnboarding Step` | 48 |
+| `tabOnboarding Step Map` | 54 |
+| `tabOperation` | 1 |
+| `tabPage` | 15 |
+| `tabPermission Type` | 1 |
+| `tabPortal Menu Item` | 13 |
+| `tabPrint Format` | 43 |
+| `tabPrint Style` | 4 |
+| `tabProperty Setter` | 181 |
+| `tabReport` | 193 |
+| `tabReport Filter` | 1 |
+| `tabRepost Allowed Types` | 5 |
+| `tabSuccess Action` | 6 |
+| `tabWeb Form` | 6 |
+| `tabWeb Form Field` | 40 |
+| `tabWeb Template` | 23 |
+| `tabWeb Template Field` | 153 |
+| `tabWebsite Theme` | 1 |
+| `tabWorkspace` | 19 |
+| `tabWorkspace Chart` | 13 |
+| `tabWorkspace Link` | 473 |
+| `tabWorkspace Number Card` | 31 |
+| `tabWorkspace Shortcut` | 15 |
+| `tabWorkspace Sidebar` | 32 |
+| `tabWorkspace Sidebar Item` | 573 |
+
+Subtotal: 42 populated tables, 2241 rows.
+
+## Remaining acceptance gates
+
+1. Verify actual native account bootstrap with separate target DB user, Redis and site root; prove correct new password and rejected original/wrong password. Require source schema/count preservation and source data integrity for relevant metadata. Verify cleanup and absence of sessions or unexpected queue/email side effects.
+2. Establish supported initialization of standard app fixtures, mixed defaults, installed-app registry and patch state. Compare against a separately installed synthetic oracle; verify exact standard role/permission semantics and no credential data carried into the candidate. Do not mark pending patches complete to force a pass. Verify native scheduler and workers can operate on the independently reconstructed site.
+3. Verify actual HTTP authentication/logout and native private-file/permission boundaries on the restored target, with distinct sessions and fresh credentials. Run full import, duplicate prevention, scheduler and worker drain, Redis evidence and restoration lifecycle on that target, not just on the original fresh site.
+4. Only after complete restored-site acceptance, design a versioned exact-key cache manifest with reviewed source identity, architecture, MariaDB/image inputs, policy version, schema and content hashes, size/type/path checks and fresh-run credential generation. Restrict publication to verified hosted branches and successful tests. No credentials, source config or Redis payloads in cache. A checksum is not a signature; repository/cache writers remain trust boundary. Prove fresh-run cache hit and full acceptance; measure end-to-end savings against fresh installation, including restore verification. If the safe reconstruction is slower or less reliable, retain native fresh install instead.
+5. Production compatibility, independent writer exclusion, backup and recovery and recurring maintenance require separate acceptance. No merge or live operations authorized by this review.
+
