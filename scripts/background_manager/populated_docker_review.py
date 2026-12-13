@@ -3,8 +3,9 @@
 The native fixture must have completed first. Use its isolated service IDs
 and copy only the synthetic site to a private runner directory. No Docker
 socket, host network, live application data or secrets inside the app image.
-This is an eight-service slice, not a nine-service capture adapter.
+Nine-service synthetic topology review; not a production capture adapter.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -183,6 +184,59 @@ def run():
     require(di.payload_count==2 and di.status=='Pending','Wrong Docker import preview')
     # Do not admit a job until a container has proved access to the exact site.
     prepare_site(bench,root)
+    # Copy one actual built Frappe asset from the exact native bench, not
+    # the whole native asset tree (which contains app symlinks).
+    asset_source=bench/'apps'/'frappe'/'frappe'/'public'/'dist'/'js'
+    assets=sorted(asset_source.glob('desk.bundle.*.js'))
+    require(len(assets)==1 and assets[0].is_file() and not assets[0].is_symlink()
+            and assets[0].resolve().parent==asset_source.resolve(),
+            'Ambiguous built Frappe desk asset')
+    asset=assets[0]
+    require(0<asset.stat().st_size<=4*1024*1024,'Unexpected asset size')
+    asset_dir=root/'sites'/'assets'/'frappe'/'dist'/'js'
+    asset_dir.mkdir(parents=True)
+    asset_copy=asset_dir/asset.name
+    shutil.copyfile(asset,asset_copy)
+    asset_hash=hashlib.sha256(asset_copy.read_bytes()).hexdigest()
+    require(asset_hash==hashlib.sha256(asset.read_bytes()).hexdigest(),'Copied asset differs')
+    for path in (root/'sites'/'assets',*(root/'sites'/'assets').rglob('*')):
+        os.chown(path,1000,1000)
+        path.chmod(0o755 if path.is_dir() else 0o444)
+    frontend_image=os.environ['CCPC_FRONTEND_IMAGE']
+    require(frontend_image.startswith('sha256:') and c.hex64(frontend_image[7:]),
+            'Wrong frontend image pin')
+    repo=Path(__file__).resolve().parents[2]
+    nginx_root=root/'nginx'
+    nginx_root.mkdir(mode=0o755)
+    template=(repo/'resources/core/nginx/nginx-template.conf').read_text()
+    values={'BACKEND':'backend:8000','SOCKETIO':'websocket:9000',
+            'FRAPPE_SITE_NAME_HEADER':SITE,'UPSTREAM_REAL_IP_ADDRESS':'127.0.0.1',
+            'UPSTREAM_REAL_IP_HEADER':'X-Forwarded-For','UPSTREAM_REAL_IP_RECURSIVE':'off',
+            'PROXY_READ_TIMEOUT':'30','CLIENT_MAX_BODY_SIZE':'10m'}
+    for key,value in values.items():
+        require('${'+key+'}' in template,'Expected nginx placeholder absent')
+        template=template.replace('${'+key+'}',value)
+    require('${' not in template,'Unresolved nginx template placeholder')
+    (nginx_root/'site.conf').write_text(template)
+    shutil.copyfile(repo/'resources/core/nginx/security_headers.conf',nginx_root/'security_headers.conf')
+    (nginx_root/'nginx.conf').write_text("""worker_processes 1;
+pid /tmp/nginx.pid;
+error_log /dev/stderr notice;
+events { worker_connections 128; }
+http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    access_log /dev/stdout;
+    client_body_temp_path /tmp/client;
+    proxy_temp_path /tmp/proxy;
+    fastcgi_temp_path /tmp/fastcgi;
+    uwsgi_temp_path /tmp/uwsgi;
+    scgi_temp_path /tmp/scgi;
+    include /etc/nginx/conf.d/default.conf;
+}
+""")
+    for path in nginx_root.iterdir():
+        path.chmod(0o444)
     bundle=root/'lock'
     bundle.mkdir(mode=0o755)
     bundle.chmod(0o755)
@@ -210,9 +264,28 @@ def run():
               '--read-only','--cap-drop','ALL','--security-opt','no-new-privileges',
               '--user','1000:1000','--workdir',c.BENCH if command is None else c.BENCH+'/sites',
               '--tmpfs','/tmp:rw,nosuid,nodev,noexec,uid=1000,gid=1000,mode=0700']
-        for name in ('sites','config','logs'):
-            args+=['--mount',f'type=bind,src={root/name},dst={c.BENCH}/{name}']
-        if role=='backend':
+        selected_image=image
+        if role=='frontend':
+            require(command==['nginx'],'Wrong frontend fixture command')
+            selected_image=frontend_image
+            # Never mount site configs or credentials into nginx. Read-only
+            # static and private file directories support protected routing.
+            for part in ('assets',SITE+'/public',SITE+'/private'):
+                source=root/'sites'/part
+                require(source.is_dir() and not source.is_symlink(),'Wrong frontend mount source')
+                args+=['--mount',f'type=bind,src={source},dst={c.BENCH}/sites/{part},readonly']
+            for name,dest in (('nginx.conf','/etc/nginx/nginx.conf'),
+                              ('site.conf','/etc/nginx/conf.d/default.conf'),
+                              ('security_headers.conf','/etc/nginx/snippets/security_headers.conf')):
+                args+=['--mount',f'type=bind,src={nginx_root/name},dst={dest},readonly']
+            args+=['--network-alias','frontend','--entrypoint','/usr/sbin/nginx',
+                   selected_image,'-g','daemon off;']
+        else:
+            for name in ('sites','config','logs'):
+                args+=['--mount',f'type=bind,src={root/name},dst={c.BENCH}/{name}']
+        if role=='frontend':
+            pass
+        elif role=='backend':
             require(command==['http'],'Wrong backend fixture command')
             args+=['--network-alias','backend','--entrypoint',c.BENCH+'/env/bin/gunicorn',
                    image,'--bind','0.0.0.0:8000','--workers','1','--threads','2',
@@ -234,7 +307,7 @@ def run():
         ids.append(cid)
         docker('start',cid)
         obj=inspect(cid)
-        require(obj['Image']==image and obj['Config']['User']=='1000:1000'
+        require(obj['Image']==selected_image and obj['Config']['User']=='1000:1000'
                 and obj['State']['Running'] and not obj['HostConfig']['PortBindings'],
                 'New fixture identity mismatch')
         require(bool(obj['HostConfig'].get('Init'))==(role=='websocket'),
@@ -398,6 +471,7 @@ def run():
         websocket=launch('websocket',['realtime'])
         until(lambda:conn.pubsub_numsub('events')[0][1]==subscribers+1,
               'Actual realtime Redis subscription missing',timeout=15)
+        frontend=launch('frontend',['nginx'])
         scheduler=launch('scheduler')
         def locked():
             try:
@@ -406,8 +480,8 @@ def run():
                 return None
         until(locked,'Actual populated Docker scheduler dual lock unavailable')
         proof=locked()
-        require(proof and network()==set(data.values())|{short,long,scheduler,backend,websocket},
-                'Unexpected eight-service network membership')
+        require(proof and network()==set(data.values())|{short,long,scheduler,backend,websocket,frontend},
+                'Unexpected nine-service network membership')
         # Separate network client, no site mount, no credentials or published
         # application ports. Use only the synthetic site's known private File.
         require(di.import_file.startswith('/private/files/'),'Unexpected private fixture URL')
@@ -443,10 +517,10 @@ print('HTTP-PING-AND-PRIVATE-FILE-DENIAL',flush=True)
                      '--user','1000:1000','--entrypoint',l.PYTHON,image,'-I','-B','-c',backend_probe,
                      SITE,di.import_file)
         require(reply=='HTTP-PING-AND-PRIVATE-FILE-DENIAL' and
-                network()==set(data.values())|{short,long,scheduler,backend,websocket},
-                'Backend HTTP or eight-service topology evidence differs')
+                network()==set(data.values())|{short,long,scheduler,backend,websocket,frontend},
+                'Backend HTTP or nine-service topology evidence differs')
         require(c.profile(inspect(backend))==profiles[backend],'Backend identity changed')
-        print('PASS: eight concurrent actual Docker services; Gunicorn Frappe ping and guest private File denial',flush=True)
+        print('PASS: nine concurrent actual Docker services; Gunicorn Frappe ping and guest private File denial',flush=True)
         # Real WebSocket transport and dynamic site namespace middleware.
         # No login, socket secret creation, room join or queue payload read.
         realtime_probe="""const {io}=require('/home/frappe/frappe-bench/apps/frappe/node_modules/socket.io-client');
@@ -474,9 +548,60 @@ socket.connect();
                      '-e',realtime_probe,SITE)
         require(reply=='WEBSOCKET-TRANSPORT-AND-NAMESPACE-DENIAL'
                 and conn.pubsub_numsub('events')[0][1]==subscribers+1
-                and network()==set(data.values())|{short,long,scheduler,backend,websocket}
+                and network()==set(data.values())|{short,long,scheduler,backend,websocket,frontend}
                 and c.profile(inspect(websocket))==profiles[websocket],
                 'Actual realtime transport, subscriber or identity evidence differs')
+        # Probe the repository nginx template over real HTTP. The proxy
+        # must supply its own exact site header and keep private routes closed.
+        proxy_probe="""import hashlib,http.client,json,sys,time
+site,path,asset,expected=sys.argv[1:]
+assert site=='ci-ccpc-background.localhost'
+headers={'Host':site,'X-Frappe-Site-Name':'wrong-ci-site.localhost','Accept':'application/json'}
+def get(path):
+    c=http.client.HTTPConnection('frontend',8080,timeout=4)
+    try:
+        c.request('GET',path,headers=headers)
+        r=c.getresponse()
+        data=r.read(4*1024*1024+1)
+        assert len(data)<=4*1024*1024
+        return r.status,data,r.getheader('X-Content-Type-Options')
+    finally:
+        c.close()
+deadline=time.monotonic()+15
+while True:
+    try:
+        code,data,header=get('/api/method/frappe.ping')
+        if code!=502: break
+    except (OSError,http.client.HTTPException):
+        if time.monotonic()>=deadline: raise
+    if time.monotonic()>=deadline: raise RuntimeError('Frontend readiness timeout')
+    time.sleep(.2)
+assert code==200 and json.loads(data)=={'message':'pong'} and header=='nosniff','Proxy ping/site/header failed'
+code,data,header=get('/assets/frappe/dist/js/'+asset)
+assert code==200 and hashlib.sha256(data).hexdigest()==expected and header=='nosniff','Built asset differs'
+code,data,_=get(path)
+assert code==403 and b'CI-CCPC-DOCKER-A' not in data and b'CI-CCPC-DOCKER-B' not in data,'Guest file denial failed'
+code,data,_=get('/protected'+path)
+assert code==404 and b'CI-CCPC-DOCKER-A' not in data and b'CI-CCPC-DOCKER-B' not in data,'Internal path exposed'
+print('NGINX-PROXY-STATIC-PROTECTED-PASS',flush=True)
+"""
+        reply=docker('run','--rm','--name',prefix+'-frontend-probe','--network',net,
+                     '--read-only','--cap-drop','ALL','--security-opt','no-new-privileges',
+                     '--user','1000:1000','--entrypoint',l.PYTHON,image,'-I','-B','-c',proxy_probe,
+                     SITE,di.import_file,asset.name,asset_hash)
+        require(reply=='NGINX-PROXY-STATIC-PROTECTED-PASS','Frontend HTTP evidence differs')
+        # Same real transport and middleware denial, now THROUGH nginx.
+        proxy_realtime=realtime_probe.replace('http://websocket:9000/','http://frontend:8080/')
+        require(proxy_realtime!=realtime_probe,'Proxy transport target not substituted')
+        reply=docker('run','--rm','--name',prefix+'-frontend-realtime-probe','--network',net,
+                     '--read-only','--cap-drop','ALL','--security-opt','no-new-privileges',
+                     '--user','1000:1000','--entrypoint','/usr/local/bin/node',image,
+                     '-e',proxy_realtime,SITE)
+        require(reply=='WEBSOCKET-TRANSPORT-AND-NAMESPACE-DENIAL'
+                and network()==set(data.values())|{short,long,scheduler,backend,websocket,frontend}
+                and c.profile(inspect(frontend))==profiles[frontend],
+                'Frontend realtime or nine-service membership evidence differs')
+        print('PASS: actual nginx repository template HTTP routing, exact built asset, guest/private/internal denial and WebSocket upgrade',flush=True)
         realtime_identity=realtime_process(websocket)
         print('PASS: actual Node24 Frappe realtime WebSocket transport, Redis subscription and unauthenticated namespace rejection; exact init and Node child verified',flush=True)
         until(lambda:frappe.db.exists('Scheduled Job Log',{'scheduled_job_type':event.name,'status':'Complete'}),
@@ -485,6 +610,22 @@ socket.connect();
         frappe.db.rollback()
         require(locked()==proof and frappe.db.count('Scheduled Job Log',{'scheduled_job_type':event.name})==1,
                 'Docker scheduler identity or execution count changed')
+        # Stop ingress first with nginx's documented graceful QUIT, not
+        # a forced kill. This is a fixture with no admitted active clients.
+        before_front=inspect(frontend)
+        require(before_front['State']['Running'] and c.profile(before_front)==profiles[frontend],
+                'Frontend stop identity drift')
+        docker('kill','--signal=QUIT',frontend)
+        require(docker('wait',frontend)=='0','Frontend did not exit cleanly')
+        after_front=inspect(frontend)
+        require(not after_front['State']['Running'] and not after_front['State']['OOMKilled']
+                and after_front['State']['ExitCode']==0
+                and after_front['State']['StartedAt']==before_front['State']['StartedAt']
+                and after_front['RestartCount']==before_front['RestartCount']
+                and c.profile(after_front)==profiles[frontend]
+                and network()==set(data.values())|{short,long,scheduler,backend,websocket},
+                'Frontend shutdown identity or endpoint differs')
+        print('PASS: actual nginx QUIT exit0 and frontend endpoint removed before realtime/backend drain',flush=True)
         # No authenticated realtime clients were admitted. The Node entry
         # point has no cooperative drain handler; init forwards TERM to Node.
         # Record its actual TERM exit,

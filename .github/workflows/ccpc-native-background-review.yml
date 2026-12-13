@@ -12,6 +12,7 @@ on:
       - scripts/background_manager/ci-runtime/**
       - scripts/background_manager/scheduler_runtime_review.py
       - scripts/background_manager/queue_evidence.py
+      - resources/core/nginx/**
 permissions:
   contents: read
 concurrency:
@@ -238,6 +239,9 @@ jobs:
           git -C "$source/erpnext" archive HEAD | tar -x -C "$build/erpnext"
           install -m 0644 "$GITHUB_WORKSPACE/scripts/background_manager/ci-runtime/Dockerfile" "$build/Dockerfile"
           sha256sum "$build/Dockerfile"
+          docker pull nginx:stable-bookworm
+          docker image inspect nginx:stable-bookworm --format '{{.Id}} {{json .RepoDigests}}'
+          echo "CCPC_FRONTEND_IMAGE=$(docker image inspect nginx:stable-bookworm --format '{{.Id}}')" >> "$GITHUB_ENV"
           docker pull node:24-bookworm-slim
           docker image inspect node:24-bookworm-slim --format '{{.Id}} {{json .RepoDigests}}'
           docker pull python:3.14-slim
@@ -253,8 +257,8 @@ jobs:
         run: |
           set -euo pipefail
           cd "$BENCH_DIR/sites"
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_REF,RUNNER_TEMP,BENCH_DIR,CCPC_POPULATED_IMAGE,CCPC_CI_DB_ID,CCPC_CI_CACHE_ID,CCPC_CI_QUEUE_ID env -u CI GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$BENCH_DIR/apps/frappe" GIT_CONFIG_KEY_1=safe.directory GIT_CONFIG_VALUE_1="$BENCH_DIR/apps/erpnext" PYTHONPATH="$GITHUB_WORKSPACE/scripts/background_manager:$GITHUB_WORKSPACE/scripts/backup_manager" "$BENCH_DIR/env/bin/python" -B "$GITHUB_WORKSPACE/scripts/background_manager/populated_docker_review.py"
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_REF,RUNNER_TEMP,BENCH_DIR,CCPC_POPULATED_IMAGE,CCPC_FRONTEND_IMAGE,CCPC_CI_DB_ID,CCPC_CI_CACHE_ID,CCPC_CI_QUEUE_ID env -u CI GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$BENCH_DIR/apps/frappe" GIT_CONFIG_KEY_1=safe.directory GIT_CONFIG_VALUE_1="$BENCH_DIR/apps/erpnext" PYTHONPATH="$GITHUB_WORKSPACE/scripts/background_manager:$GITHUB_WORKSPACE/scripts/backup_manager" "$BENCH_DIR/env/bin/python" -B "$GITHUB_WORKSPACE/scripts/background_manager/populated_docker_review.py"
       - name: Record exact scope
         if: always()
         run: |
-          echo "Disposable pinned Frappe/ERPNext, native UOM Data Import, same-bench and shared host-backed scheduler lock. Additional Docker stage uses actual pinned Frappe/ERPNext scheduler, workers, Gunicorn backend and Node24 realtime, disposable populated DB/Redis services and copied synthetic site; no authenticated realtime session or frontend; six-category conservative Redis metadata gate, no payload reads or cleanup; no complete nine-service topology, producer fence, CCPC app, live data, deployment, production credentials or production container identity acceptance." >> "$GITHUB_STEP_SUMMARY"
+          echo "Disposable pinned Frappe/ERPNext, native UOM Data Import, same-bench and shared host-backed scheduler lock. Additional Docker stage uses actual pinned Frappe/ERPNext scheduler, workers, Gunicorn backend, Node24 realtime and nginx frontend using the repository template, disposable populated DB/Redis services and copied synthetic site; one actual built asset and guest protected routing; no authenticated realtime session; six-category conservative Redis metadata gate, no payload reads or cleanup; no full asset-tree or production ingress parity, producer fence, CCPC app, live data, deployment, production credentials or production container identity acceptance." >> "$GITHUB_STEP_SUMMARY"
