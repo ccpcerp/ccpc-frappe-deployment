@@ -1,0 +1,263 @@
+"""Hosted populated Docker runtime review, only the disposable CI site.
+
+The native fixture must have completed first. Use its isolated service IDs
+and copy only the synthetic site to a private runner directory. No Docker
+socket, host network, live application data or secrets inside the app image.
+This is a background-service slice, not a nine-service capture adapter.
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import time
+import uuid
+
+import frappe
+from frappe.core.doctype.data_import.data_import import form_start_import
+from frappe.utils.background_jobs import get_queue,create_job_id
+from frappe.utils.scheduler import toggle_scheduler,is_scheduler_inactive
+
+import contract as c
+import locked_enrollment as l
+from scheduler_runtime_review import snapshot
+from frappe_fixture import guard,require,until,queue_ids,installation_inventory,SITE,UOMS,METHOD
+
+NEW=('CI-CCPC-DOCKER-A','CI-CCPC-DOCKER-B')
+EVENT='frappe.utils.nowdate'
+
+
+def docker(*args):
+    return subprocess.check_output(['docker','--host','unix:///var/run/docker.sock',*args],
+                                   text=True,timeout=30).strip()
+
+
+def inspect(cid):
+    require(c.hex64(cid),'Wrong container ID')
+    objects=json.loads(docker('inspect','--type','container',cid))
+    require(len(objects)==1 and objects[0]['Id']==cid,'Container identity differs')
+    return objects[0]
+
+
+def write_json(path,value):
+    path.write_text(json.dumps(value,indent=2)+'\n')
+
+
+def prepare_site(bench,root):
+    sites=root/'sites'
+    sites.mkdir(mode=0o700)
+    src=bench/'sites'/SITE
+    require(not src.is_symlink() and all(not p.is_symlink() for p in src.rglob('*')),
+            'Unexpected synthetic site link')
+    shutil.copytree(src,sites/SITE)
+    for name in ('apps.txt','apps.json','common_site_config.json'):
+        p=bench/'sites'/name
+        if p.exists():
+            require(p.is_file() and not p.is_symlink(),'Unexpected site metadata')
+            shutil.copyfile(p,sites/name)
+    cfg=sites/SITE/'site_config.json'
+    value=json.loads(cfg.read_text())
+    require(value['db_name']=='ci_ccpc_background' and value['db_host']=='127.0.0.1',
+            'Wrong disposable database')
+    value.update(db_host='db',db_port=3306)
+    write_json(cfg,value)
+    common=sites/'common_site_config.json'
+    value=json.loads(common.read_text())
+    from frappe.utils import get_bench_id
+    # Native RQ queue names include the bench ID; a different container path
+    # must not silently select a different logical queue namespace.
+    value['bench_id']=get_bench_id()
+    value.update(redis_cache='redis://cache:6379',redis_queue='redis://queue:6379',
+                 redis_socketio='redis://queue:6379',scheduler_tick_interval=2,
+                 background_process_niceness=0)
+    write_json(common,value)
+    for name in ('config','logs'):
+        (root/name).mkdir(mode=0o700)
+    for p in (sites,*sites.rglob('*'),root/'config',root/'logs'):
+        os.chown(p,1000,1000)
+    cfg.chmod(0o600)
+    common.chmod(0o600)
+
+
+def run():
+    bench=guard()
+    require(os.geteuid()==0,'Hosted root inspection required')
+    root=Path(os.environ['RUNNER_TEMP']).resolve()/'ccpc-populated-docker'
+    require(not root.exists(),'Prior fixture directory')
+    root.mkdir(mode=0o700)
+    image=os.environ['CCPC_POPULATED_IMAGE']
+    require(image.startswith('sha256:') and c.hex64(image[7:]),'Wrong image pin')
+    data={}
+    for alias,key,port,host in (
+            ('db','CCPC_CI_DB_ID','3306/tcp','3306'),
+            ('cache','CCPC_CI_CACHE_ID','6379/tcp','13000'),
+            ('queue','CCPC_CI_QUEUE_ID','6379/tcp','11001')):
+        obj=inspect(os.environ[key])
+        require(obj['State']['Running'] is True and not obj['State']['Paused']
+                and obj['NetworkSettings']['Ports'][port]==[dict(HostIp='127.0.0.1',HostPort=host)],
+                'Wrong hosted service endpoint')
+        data[alias]=obj['Id']
+    require(len(set(data.values()))==3,'Service identity collision')
+    old=installation_inventory()
+    conn=get_queue('default').connection
+    require(is_scheduler_inactive() and not conn.smembers('rq:workers')
+            and not any(queue_ids().values())
+            and all(frappe.db.exists('UOM',n) for n in UOMS)
+            and not any(frappe.db.exists('UOM',n) for n in NEW),
+            'Native predecessor not held or fixture reused')
+    previous=frappe.db.count('Scheduled Job Log',{'scheduled_job_type':METHOD})
+    require(previous==1,'Prior native scheduled execution missing')
+    frappe.db.sql("UPDATE `tabScheduled Job Type` SET stopped=1")
+    require(not frappe.db.exists('Scheduled Job Type',{'method':EVENT}),'Fixture event exists')
+    event=frappe.get_doc(dict(doctype='Scheduled Job Type',method=EVENT,
+          frequency='Yearly',last_execution='2000-01-01 00:00:00',stopped=0,create_log=1)).insert()
+    di=frappe.get_doc(dict(doctype='Data Import',reference_doctype='UOM',
+                          import_type='Insert New Records',mute_emails=1)).insert()
+    attachment=frappe.get_doc(dict(doctype='File',file_name='ccpc-ci-docker-uom.csv',
+                  content=('UOM Name\n'+'\n'.join(NEW)+'\n').encode(),
+                  is_private=1,attached_to_doctype='Data Import',attached_to_name=di.name)).insert()
+    di.import_file=attachment.file_url
+    di.save()
+    frappe.db.commit()
+    require(di.payload_count==2 and di.status=='Pending','Wrong Docker import preview')
+    toggle_scheduler(True)
+    frappe.db.commit()
+    frappe.clear_cache(doctype='System Settings')
+    require(form_start_import(di.name) is True,'Docker import did not enqueue')
+    frappe.db.commit()
+    jid=create_job_id('data_import||'+di.name)
+    require(queue_ids()=={'short':[],'default':[jid],'long':[]},'Unexpected import queue')
+    require(form_start_import(di.name) is False,'Duplicate Docker import accepted')
+    require(queue_ids()['default']==[jid],'Duplicate import queue changed')
+    prepare_site(bench,root)
+    bundle=root/'lock'
+    bundle.mkdir(mode=0o755)
+    bundle.chmod(0o755)
+    src=Path(__file__).resolve().parent
+    for name,raw in [('scheduler.lock',b''),('launcher.py',(src/'scheduler_lock.py').read_bytes()+
+                    (src/'scheduler_cooperative_tail.py').read_bytes())]:
+        p=bundle/name
+        with p.open('xb') as out: out.write(raw)
+        p.chmod(0o444)
+    lock=l.read_host_lock(bundle)
+    prefix='ccpc-runtime-ci-'+uuid.uuid4().hex
+    net=docker('network','create','--internal','--driver','bridge',prefix)
+    require(c.hex64(net),'Wrong fixture network ID')
+    attached=[]
+    ids=[]
+    profiles={}
+    def network():
+        obj=json.loads(docker('network','inspect',net))[0]
+        require(obj['Id']==net and obj['Internal'] is True and obj['Driver']=='bridge',
+                'Wrong internal network')
+        return set(obj['Containers'] or {})
+    def launch(role,command=None):
+        args=['create','--name',prefix+'-'+role,'--hostname',role,
+              '--label','ccpc.review=scheduler-runtime','--network',net,
+              '--read-only','--cap-drop','ALL','--security-opt','no-new-privileges',
+              '--user','1000:1000','--workdir',c.BENCH if command is None else c.BENCH+'/sites',
+              '--tmpfs','/tmp:rw,nosuid,nodev,noexec,uid=1000,gid=1000,mode=0700']
+        for name in ('sites','config','logs'):
+            args+=['--mount',f'type=bind,src={root/name},dst={c.BENCH}/{name}']
+        if command is None:
+            args+=['--mount',f'type=bind,src={bundle},dst={l.DEST},readonly',
+                   image,*map(str,lock['directory']+lock['file'])]
+        else:
+            args+=['--entrypoint',l.PYTHON,image,'-I','-B','-m','frappe.utils.bench_helper','frappe',*command]
+        cid=docker(*args)
+        require(c.hex64(cid),'Wrong new fixture ID')
+        ids.append(cid)
+        docker('start',cid)
+        obj=inspect(cid)
+        require(obj['Image']==image and obj['Config']['User']=='1000:1000'
+                and obj['State']['Running'] and not obj['HostConfig']['PortBindings'],
+                'New fixture identity mismatch')
+        profiles[cid]=c.profile(obj)
+        return cid
+    def stop(cid):
+        obj=inspect(cid)
+        require(obj['State']['Running'] and c.profile(obj)==profiles[cid],'Stop identity drift')
+        docker('kill','--signal=TERM',cid)
+        require(docker('wait',cid)=='0','Fixture did not exit cleanly')
+        obj=inspect(cid)
+        require(not obj['State']['Running'] and not obj['State']['OOMKilled']
+                and obj['State']['ExitCode']==0,'Clean stop not observed')
+    def registered():
+        keys=conn.smembers('rq:workers')
+        return {conn.hget(k,'hostname'):k for k in keys}
+    try:
+        require(not network(),'New network not empty')
+        for alias,cid in data.items():
+            docker('network','connect','--alias',alias,net,cid)
+            attached.append(cid)
+        require(network()==set(data.values()),'Unexpected data network members')
+        short=launch('short-worker',['worker','--queue','short,default'])
+        long=launch('long-worker',['worker','--queue','long,default,short'])
+        until(lambda: set(registered())=={b'short-worker',b'long-worker'}
+              and all(conn.hget(k,'pid')==b'1' for k in registered().values()),
+              'Exact Docker worker registration missing')
+        keys=registered()
+        for name,queues in [(b'short-worker',('short','default')),
+                            (b'long-worker',('long','default','short'))]:
+            expected=','.join(get_queue(q).name for q in queues).encode()
+            require(conn.hget(keys[name],'queues')==expected,'Worker queue routing differs')
+        until(lambda: frappe.db.get_value('Data Import',di.name,'status')=='Success',
+              'Docker native import failed')
+        require(all(frappe.db.get_value('UOM',n,'uom_name')==n for n in NEW),
+                'Missing actual Docker imported UOM rows')
+        logs=frappe.get_all('Data Import Log',filters={'data_import':di.name},fields=['success','docname'])
+        require(len(logs)==2 and all(x.success for x in logs)
+                and {x.docname for x in logs}==set(NEW),'Wrong Docker import logs')
+        scheduler=launch('scheduler')
+        def locked():
+            try:
+                return snapshot(scheduler,profiles[scheduler],lock,cooperative=True)
+            except (RuntimeError,OSError,ValueError):
+                return None
+        until(locked,'Actual populated Docker scheduler dual lock unavailable')
+        proof=locked()
+        require(proof and network()==set(data.values())|{short,long,scheduler},
+                'Unexpected app network membership')
+        until(lambda:frappe.db.exists('Scheduled Job Log',{'scheduled_job_type':event.name,'status':'Complete'}),
+              'Docker scheduled job did not complete')
+        time.sleep(5)
+        frappe.db.rollback()
+        require(locked()==proof and frappe.db.count('Scheduled Job Log',{'scheduled_job_type':event.name})==1,
+                'Docker scheduler identity or execution count changed')
+        stop(scheduler)
+        require(locked() is None,'Old scheduler evidence accepted after stop')
+        toggle_scheduler(False)
+        frappe.db.commit()
+        frappe.clear_cache(doctype='System Settings')
+        require(is_scheduler_inactive(),'Scheduler hold not restored')
+        until(lambda: registered()==keys and all(conn.hget(k,'state')==b'idle' for k in keys.values()),
+              'Docker workers not idle')
+        stop(short)
+        stop(long)
+        require(not conn.smembers('rq:workers') and not any(queue_ids().values()),
+                'Unresolved registered workers or queue lists')
+        frappe.db.rollback()
+        require(frappe.db.count('Scheduled Job Log',{'scheduled_job_type':event.name})==1
+                and frappe.db.count('Scheduled Job Log',{'scheduled_job_type':METHOD})==previous
+                and all(frappe.db.exists('UOM',n) for n in UOMS+NEW),
+                'Data or schedule log drift during Docker drain')
+        require(installation_inventory()==old,'Original installation queue changed')
+        require(network()==set(data.values()),'Background endpoint still attached')
+        print('PASS: actual populated Docker Frappe/ERPNext scheduler PID1, two worker PID1 registrations/routing, two native UOM imports, single new scheduled execution, clean TERM drain and installation queue preservation',flush=True)
+    finally:
+        for cid in reversed(ids):
+            obj=inspect(cid)
+            if obj['State']['Running'] or obj['State']['ExitCode']!=0:
+                print('Fixture role '+obj['Name']+' state '+obj['State']['Status'],flush=True)
+                print(docker('logs','--tail','20',cid)[-3000:],flush=True)
+            docker('rm','-f',cid)
+        for cid in reversed(attached):
+            docker('network','disconnect',net,cid)
+        docker('network','rm',net)
+
+
+if __name__=='__main__':
+    try:
+        run()
+    finally:
+        frappe.destroy()
