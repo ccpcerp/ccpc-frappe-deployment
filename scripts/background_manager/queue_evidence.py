@@ -142,7 +142,7 @@ def snapshot(client, queues, *, review_socket_secret=False):
             # Exact pinned Frappe realtime infrastructure metadata only.
             # Never read/hash the secret itself. Default callers still block.
             length,ttl=client.strlen(key),client.ttl(key)
-            row.extend([length,ttl])
+            row.extend([length,ttl==-1])
             if length!=32 or ttl!=-1:
                 counts['unknown'] += 1
         else:

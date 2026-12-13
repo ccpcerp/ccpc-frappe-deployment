@@ -626,14 +626,17 @@ print('NGINX-PROXY-STATIC-PROTECTED-PASS',flush=True)
                 and conn.strlen('socketio_auth_secret')==32
                 and conn.ttl('socketio_auth_secret')==-1,'Native socket metadata differs')
         authenticated_probe="""const {io}=require('/home/frappe/frappe-bench/apps/frappe/node_modules/socket.io-client');
-const fs=require('node:fs');
+const readline=require('node:readline');
 const assert=require('node:assert/strict');
 const site=process.argv[1];
 let stage='input',socket;
 const deadline=setTimeout(()=>{console.error('Realtime probe timeout: '+stage);process.exit(3)},22000);
 async function main(){
     assert.equal(site,'ci-ccpc-background.localhost');
-    const {password,nonce}=JSON.parse(fs.readFileSync(0,'utf8'));
+    const {password,nonce}=JSON.parse(await new Promise(resolve=>{
+        const input=readline.createInterface({input:process.stdin,terminal:false});
+        input.once('line',line=>{input.close();resolve(line)});
+    }));
     const base='http://'+site;
     stage='login';
     const login=await fetch(base+'/api/method/login',{
@@ -673,7 +676,7 @@ async function main(){
     socket.close();
     assert(!socket.connected);
     stage='logout';
-    const logout=await fetch(base+'/api/method/logout',{headers:{Cookie:cookie},
+    const logout=await fetch(base+'/api/method/logout',{method:'POST',headers:{Cookie:cookie},
         signal:AbortSignal.timeout(5000)});
     assert.equal(logout.status,200);
     stage='session-invalidated';
@@ -697,7 +700,7 @@ main().catch(()=>{if(socket)socket.close();clearTimeout(deadline);
                               stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                               text=True)
         try:
-            proc.stdin.write(json.dumps(dict(password=password,nonce=nonce)))
+            proc.stdin.write(json.dumps(dict(password=password,nonce=nonce))+'\n')
             proc.stdin.close()
             proc.stdin=None
             require(select.select([proc.stdout],[],[],15)[0],'Authenticated client readiness timeout')
