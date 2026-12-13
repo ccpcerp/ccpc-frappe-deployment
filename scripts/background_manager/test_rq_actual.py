@@ -114,6 +114,30 @@ class ActualRQ(unittest.TestCase):
                               send_and_release, quiet, timeout=timeout, interval=.02)
         return run, calls, quiet
 
+    def test_auth_secret_review_metadata_default_blocks(self):
+        from queue_evidence import stable_evidence
+        c=self.redis
+        names=tuple(self.queues[q].name for q in ('short','default','long'))
+        key='socketio_auth_secret'
+        self.assertFalse(c.exists(key))
+        self.addCleanup(c.delete,key)  # exact test-created non-job key only
+        baseline,_=stable_evidence(c,names)
+        c.set(key,'a'*32,nx=True)
+        strict,_=stable_evidence(c,names)
+        reviewed,_=stable_evidence(c,names,review_socket_secret=True)
+        self.assertEqual(strict['unknown'],baseline['unknown']+1)
+        self.assertEqual(reviewed,baseline)
+        c.expire(key,120)
+        self.assertEqual(stable_evidence(c,names,review_socket_secret=True)[0]['unknown'],
+                         baseline['unknown']+1)
+        c.set(key,'short')
+        self.assertEqual(stable_evidence(c,names,review_socket_secret=True)[0]['unknown'],
+                         baseline['unknown']+1)
+        c.delete(key)
+        c.hset(key,'wrong','type')
+        self.assertEqual(stable_evidence(c,names,review_socket_secret=True)[0]['unknown'],
+                         baseline['unknown']+1)
+
     def test_warm_drain_and_routing_failed_history(self):
         # First worker has short/default only; long job must remain queued.
         long_job = self.enqueue('long', 'simple_job', str(self.root / 'long'))

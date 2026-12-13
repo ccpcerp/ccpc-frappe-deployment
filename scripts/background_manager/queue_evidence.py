@@ -20,7 +20,8 @@ def need(ok, msg):
         raise RuntimeError(msg)
 
 
-def snapshot(client, queues):
+def snapshot(client, queues, *, review_socket_secret=False):
+    need(type(review_socket_secret) is bool, 'Explicit review metadata policy required')
     need(type(queues) is tuple and len(queues) == len(set(queues)) == 3
          and all(type(q) is str and q and len(q) <= 256 for q in queues),
          'Expected three exact queue names')
@@ -136,6 +137,14 @@ def snapshot(client, queues):
         elif key in {b'rq:clean_registries:'+q for q in qs} and typ == b'string':
             # Benign RQ registry maintenance lease, not job data.
             pass
+        elif (review_socket_secret and key == b'socketio_auth_secret'
+              and typ == b'string'):
+            # Exact pinned Frappe realtime infrastructure metadata only.
+            # Never read/hash the secret itself. Default callers still block.
+            length,ttl=client.strlen(key),client.ttl(key)
+            row.extend([length,ttl])
+            if length!=32 or ttl!=-1:
+                counts['unknown'] += 1
         else:
             # Includes dependency sets, groups, suspension, scheduler locks,
             # intermediate first_seen markers, foreign queues and wrong types.
@@ -150,8 +159,8 @@ def snapshot(client, queues):
     return counts, fingerprint
 
 
-def stable_evidence(client, queues):
-    first = snapshot(client,queues)
-    second = snapshot(client,queues)
+def stable_evidence(client, queues, *, review_socket_secret=False):
+    first = snapshot(client,queues,review_socket_secret=review_socket_secret)
+    second = snapshot(client,queues,review_socket_secret=review_socket_secret)
     need(first == second,'Queue metadata changed between observations')
     return second

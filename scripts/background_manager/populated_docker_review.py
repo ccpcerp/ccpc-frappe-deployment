@@ -10,6 +10,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import secrets
+import select
 import subprocess
 import time
 import uuid
@@ -146,11 +148,11 @@ def run():
         require(conn.info('server')['run_id']==queue_run_id,
                 'Dedicated Redis epoch changed during diagnostics')
 
-    def queue_state(label):
+    def queue_state(label, *, review_socket_secret=False):
         require(conn.info('server')['run_id']==queue_run_id,'Dedicated Redis epoch changed')
         require(evidence_queues==tuple(get_queue(q).name for q in ('short','default','long')),
                 'Exact logical evidence queue names changed')
-        counts,fingerprint=stable_evidence(conn,evidence_queues)
+        counts,fingerprint=stable_evidence(conn,evidence_queues,review_socket_secret=review_socket_secret)
         require(set(counts)==set(FIELDS) and c.hex64(fingerprint),
                 'Incomplete queue evidence')
         print('Queue evidence '+label+': '+json.dumps(counts,sort_keys=True)+
@@ -182,6 +184,12 @@ def run():
     di.save()
     frappe.db.commit()
     require(di.payload_count==2 and di.status=='Pending','Wrong Docker import preview')
+    # Change only the disposable Administrator password; never export it or
+    # pass it in Docker argv/env. Actual login will use a private stdin pipe.
+    from frappe.utils.password import update_password
+    password=secrets.token_urlsafe(32)
+    update_password('Administrator',password)
+    frappe.db.commit()
     # Do not admit a job until a container has proved access to the exact site.
     prepare_site(bench,root)
     # Copy one actual built Frappe asset from the exact native bench, not
@@ -217,6 +225,10 @@ def run():
         require('${'+key+'}' in template,'Expected nginx placeholder absent')
         template=template.replace('${'+key+'}',value)
     require('${' not in template,'Unresolved nginx template placeholder')
+    # Native realtime uses the proxy-rewritten Origin for its HTTP callback.
+    # Add port 80 only to this disposable, unexposed nginx configuration.
+    require(template.count('listen 8080;')==1,'Unexpected fixture listener')
+    template=template.replace('listen 8080;','listen 8080;\n\tlisten 80;')
     (nginx_root/'site.conf').write_text(template)
     shutil.copyfile(repo/'resources/core/nginx/security_headers.conf',nginx_root/'security_headers.conf')
     (nginx_root/'nginx.conf').write_text("""worker_processes 1;
@@ -278,7 +290,9 @@ http {
                               ('site.conf','/etc/nginx/conf.d/default.conf'),
                               ('security_headers.conf','/etc/nginx/snippets/security_headers.conf')):
                 args+=['--mount',f'type=bind,src={nginx_root/name},dst={dest},readonly']
-            args+=['--network-alias','frontend','--entrypoint','/usr/sbin/nginx',
+            args+=['--network-alias','frontend','--network-alias',SITE,
+                   '--sysctl','net.ipv4.ip_unprivileged_port_start=0',
+                   '--entrypoint','/usr/sbin/nginx',
                    selected_image,'-g','daemon off;']
         else:
             for name in ('sites','config','logs'):
@@ -602,6 +616,108 @@ print('NGINX-PROXY-STATIC-PROTECTED-PASS',flush=True)
                 and c.profile(inspect(frontend))==profiles[frontend],
                 'Frontend realtime or nine-service membership evidence differs')
         print('PASS: actual nginx repository template HTTP routing, exact built asset, guest/private/internal denial and WebSocket upgrade',flush=True)
+        # Authenticate through real nginx, native login and Node callback.
+        # The native persistent socket secret is infrastructure metadata, not
+        # a queue job; do not read/log it or delete it to obtain a green gate.
+        require(not conn.exists('socketio_auth_secret'),'Unexpected prior socket secret')
+        from frappe.realtime import get_socketio_secret,publish_realtime
+        get_socketio_secret()
+        require(conn.type('socketio_auth_secret')==b'string'
+                and conn.strlen('socketio_auth_secret')==32
+                and conn.ttl('socketio_auth_secret')==-1,'Native socket metadata differs')
+        authenticated_probe="""const {io}=require('/home/frappe/frappe-bench/apps/frappe/node_modules/socket.io-client');
+const fs=require('node:fs');
+const assert=require('node:assert/strict');
+const site=process.argv[1];
+let stage='input',socket;
+const deadline=setTimeout(()=>{console.error('Realtime probe timeout: '+stage);process.exit(3)},22000);
+async function main(){
+    assert.equal(site,'ci-ccpc-background.localhost');
+    const {password,nonce}=JSON.parse(fs.readFileSync(0,'utf8'));
+    const base='http://'+site;
+    stage='login';
+    const login=await fetch(base+'/api/method/login',{
+        method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+        body:new URLSearchParams({usr:'Administrator',pwd:password}),
+        signal:AbortSignal.timeout(5000)});
+    assert.equal(login.status,200);
+    const sid=login.headers.getSetCookie().find(x=>x.startsWith('sid='));
+    assert(sid && !sid.startsWith('sid=Guest;'));
+    const cookie=sid.split(';',1)[0];
+    stage='identity';
+    const identity=await fetch(base+'/api/method/frappe.auth.get_logged_user',{
+        headers:{Cookie:cookie},signal:AbortSignal.timeout(5000)});
+    assert.equal(identity.status,200);
+    assert.equal((await identity.json()).message,'Administrator');
+    stage='socket';
+    socket=io(base+'/'+site,{
+        transports:['websocket'],reconnection:false,timeout:5000,autoConnect:false,
+        extraHeaders:{Host:site,Origin:base,Cookie:cookie}});
+    const events=[];
+    socket.on('ccpc_ci_realtime',message=>events.push(message));
+    await new Promise((resolve,reject)=>{
+        socket.once('connect',resolve);
+        socket.once('connect_error',()=>reject(new Error('namespace')));
+        socket.connect();
+    });
+    assert.equal(socket.io.engine.transport.name,'websocket');
+    stage='pong';
+    await new Promise(resolve=>{socket.once('pong',resolve);socket.emit('ping')});
+    stage='delivery';
+    console.log('AUTHENTICATED-READY');
+    const until=Date.now()+5000;
+    while(events.length===0 && Date.now()<until) await new Promise(r=>setTimeout(r,25));
+    await new Promise(r=>setTimeout(r,800));
+    assert.deepEqual(events,[{nonce,recipient:'Administrator'}]);
+    stage='disconnect';
+    socket.close();
+    assert(!socket.connected);
+    stage='logout';
+    const logout=await fetch(base+'/api/method/logout',{headers:{Cookie:cookie},
+        signal:AbortSignal.timeout(5000)});
+    assert.equal(logout.status,200);
+    stage='session-invalidated';
+    const after=await fetch(base+'/api/method/frappe.auth.get_logged_user',{
+        headers:{Cookie:cookie},signal:AbortSignal.timeout(5000)});
+    if(after.ok) assert.notEqual((await after.json()).message,'Administrator');
+    clearTimeout(deadline);
+    console.log('AUTHENTICATED-DELIVERY-PASS');
+}
+main().catch(()=>{if(socket)socket.close();clearTimeout(deadline);
+    console.error('Realtime probe failed: '+stage);process.exit(2)});
+"""
+        nonce=uuid.uuid4().hex
+        probe_id=docker('create','-i','--name',prefix+'-authenticated-probe','--network',net,
+                        '--read-only','--cap-drop','ALL','--security-opt','no-new-privileges',
+                        '--user','1000:1000','--entrypoint','/usr/local/bin/node',image,
+                        '-e',authenticated_probe,SITE)
+        require(c.hex64(probe_id),'Wrong authenticated probe ID')
+        ids.append(probe_id)
+        proc=subprocess.Popen(['docker','--host','unix:///var/run/docker.sock','start','-ai',probe_id],
+                              stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                              text=True)
+        try:
+            proc.stdin.write(json.dumps(dict(password=password,nonce=nonce)))
+            proc.stdin.close()
+            proc.stdin=None
+            require(select.select([proc.stdout],[],[],15)[0],'Authenticated client readiness timeout')
+            require(proc.stdout.readline().strip()=='AUTHENTICATED-READY',
+                    'Authenticated client did not establish identity and pong')
+            publish_realtime('ccpc_ci_realtime',dict(nonce=nonce,recipient='unrelated'),
+                             user='ccpc-nonrecipient@example.invalid')
+            publish_realtime('ccpc_ci_realtime',dict(nonce=nonce,recipient='Administrator'),
+                             user='Administrator')
+            output,errors=proc.communicate(timeout=15)
+            require(proc.returncode==0 and output.strip()=='AUTHENTICATED-DELIVERY-PASS',
+                    'Authenticated event delivery/disconnect/logout failed')
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+        require(inspect(probe_id)['State']['ExitCode']==0
+                and network()==set(data.values())|{short,long,scheduler,backend,websocket,frontend},
+                'Authenticated probe exit or topology differs')
+        print('PASS: native Administrator cookie login, internal realtime callback, WebSocket pong, exact user-room event, unrelated-room non-delivery, disconnect and logout',flush=True)
         realtime_identity=realtime_process(websocket)
         print('PASS: actual Node24 Frappe realtime WebSocket transport, Redis subscription and unauthenticated namespace rejection; exact init and Node child verified',flush=True)
         until(lambda:frappe.db.exists('Scheduled Job Log',{'scheduled_job_type':event.name,'status':'Complete'}),
@@ -611,7 +727,7 @@ print('NGINX-PROXY-STATIC-PROTECTED-PASS',flush=True)
         require(locked()==proof and frappe.db.count('Scheduled Job Log',{'scheduled_job_type':event.name})==1,
                 'Docker scheduler identity or execution count changed')
         # Stop ingress first with nginx's documented graceful QUIT, not
-        # a forced kill. This is a fixture with no admitted active clients.
+        # a forced kill. The authenticated probe disconnected and logged out.
         before_front=inspect(frontend)
         require(before_front['State']['Running'] and c.profile(before_front)==profiles[frontend],
                 'Frontend stop identity drift')
@@ -626,7 +742,7 @@ print('NGINX-PROXY-STATIC-PROTECTED-PASS',flush=True)
                 and network()==set(data.values())|{short,long,scheduler,backend,websocket},
                 'Frontend shutdown identity or endpoint differs')
         print('PASS: actual nginx QUIT exit0 and frontend endpoint removed before realtime/backend drain',flush=True)
-        # No authenticated realtime clients were admitted. The Node entry
+        # The authenticated client disconnected before shutdown. The Node entry
         # point has no cooperative drain handler; init forwards TERM to Node.
         # Record its actual TERM exit,
         # not a fabricated graceful-shutdown receipt.
@@ -647,7 +763,7 @@ print('NGINX-PROXY-STATIC-PROTECTED-PASS',flush=True)
               'Realtime subscription remains after stop',timeout=10)
         require(network()==set(data.values())|{short,long,scheduler,backend},
                 'Realtime endpoint remains after stop')
-        print('PASS: actual realtime TERM exit '+code+' and Redis subscriber removed; no authenticated clients admitted',flush=True)
+        print('PASS: actual realtime TERM exit '+code+' and Redis subscriber removed; authenticated client disconnected earlier',flush=True)
         stop(backend)
         require(network()==set(data.values())|{short,long,scheduler},
                 'Backend endpoint remains after stop')
@@ -775,14 +891,19 @@ print('NGINX-PROXY-STATIC-PROTECTED-PASS',flush=True)
                 'Data or schedule log drift during Docker drain')
         require(installation_inventory()==old,'Original installation queue changed')
         require(network()==set(data.values()),'Background endpoint still attached')
-        drained=queue_state('after-workers')
+        # Preserve strict default evidence and show exactly the one native
+        # infrastructure key remains blocked by the unmodified default policy.
+        strict=queue_state('after-workers-strict')
+        require(strict[0]['unknown']==1 and not any(strict[0][k] for k in FIELDS if k!='unknown'),
+                'Unexpected strict metadata state; preserve all keys')
+        drained=queue_state('after-workers',review_socket_secret=True)
         if any(drained[0].values()):
             diagnose_synthetic_queue()
         require(all(v==0 for v in drained[0].values()),
                 'Unresolved queue metadata after worker drain; preserve, no backup eligibility')
-        require(queue_state('after-workers-recheck')==drained,
+        require(queue_state('after-workers-recheck',review_socket_secret=True)==drained,
                 'Queue evidence changed after drain; no backup eligibility')
-        print('PASS: real populated Docker queued job detected, all six conservative queue categories clear after drain; stable metadata evidence without payload reads or cleanup',flush=True)
+        print('PASS: real populated Docker queued job detected, all six review queue categories clear after drain with exact native socket metadata; default still blocks; stable evidence without payload reads or cleanup',flush=True)
         print('PASS: actual populated Docker Frappe/ERPNext scheduler PID1, two worker PID1 registrations/routing, two native UOM imports, one execution per synthetic schedule, in-flight scheduler pass and worker TERM drain, installation queue preservation',flush=True)
     finally:
         for cid in reversed(ids):
