@@ -10,6 +10,13 @@ on:
       - scripts/background_manager/scheduler_lock.py
       - scripts/background_manager/locked_enrollment.py
       - scripts/background_manager/contract.py
+      - scripts/background_manager/expanded_supervisor_review.py
+      - scripts/background_manager/test_expanded_supervisor_actual.py
+      - scripts/background_manager/expanded_admission_review.py
+      - scripts/background_manager/expanded_capture_review.py
+      - scripts/background_manager/test_expanded_capture_review.py
+      - scripts/backup_manager/admission_review.py
+      - scripts/backup_manager/hold_resume.py
 permissions:
   contents: read
 concurrency:
@@ -65,6 +72,12 @@ jobs:
         run: |
           set -euo pipefail
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_REF,RUNNER_TEMP,CCPC_RUNTIME_LOCK,CCPC_RUNTIME_IMAGE env PYTHONPATH="$PWD/../backup_manager" /usr/bin/python3 -B -m unittest -v test_scheduler_runtime_review.RuntimeTests
+      - name: Actual scheduler loss revokes systemd ingress and persistent session
+        working-directory: scripts/background_manager
+        run: |
+          set -euo pipefail
+          test "$(ps -p 1 -o comm=)" = systemd
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_REF,RUNNER_TEMP,CCPC_RUNTIME_LOCK,CCPC_RUNTIME_IMAGE env PYTHONPATH="$PWD/../backup_manager" /usr/bin/python3 -B -m unittest -v test_expanded_supervisor_actual.ActualSchedulerSupervisor
       - name: Record limits
         if: always()
-        run: echo 'Actual Docker launcher and kernel lock ownership with synthetic scheduler module; no alternate-launch exclusion, real Frappe container or production authorization.' >> "$GITHUB_STEP_SUMMARY"
+        run: echo 'Actual Docker launcher, kernel lock ownership, scheduler-loss systemd revocation and same-ID restart denial. Synthetic scheduler module and separate synthetic nine-service record; no alternate-launch exclusion, real Frappe container or production authorization.' >> "$GITHUB_STEP_SUMMARY"
