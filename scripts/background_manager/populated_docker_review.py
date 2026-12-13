@@ -126,15 +126,7 @@ def run():
     di.save()
     frappe.db.commit()
     require(di.payload_count==2 and di.status=='Pending','Wrong Docker import preview')
-    toggle_scheduler(True)
-    frappe.db.commit()
-    frappe.clear_cache(doctype='System Settings')
-    require(form_start_import(di.name) is True,'Docker import did not enqueue')
-    frappe.db.commit()
-    jid=create_job_id('data_import||'+di.name)
-    require(queue_ids()=={'short':[],'default':[jid],'long':[]},'Unexpected import queue')
-    require(form_start_import(di.name) is False,'Duplicate Docker import accepted')
-    require(queue_ids()['default']==[jid],'Duplicate import queue changed')
+    # Do not admit a job until a container has proved access to the exact site.
     prepare_site(bench,root)
     bundle=root/'lock'
     bundle.mkdir(mode=0o755)
@@ -197,6 +189,35 @@ def run():
             docker('network','connect','--alias',alias,net,cid)
             attached.append(cid)
         require(network()==set(data.values()),'Unexpected data network members')
+        # Short-lived, read-only DB/queue identity probe; no worker or job
+        # execution. The app uses its ordinary site-scoped account, not root.
+        probe_code=(
+            "import frappe; from frappe.utils.background_jobs import get_queue; "
+            "frappe.init(site='ci-ccpc-background.localhost',sites_path='.'); "
+            "frappe.connect(); "
+            "assert frappe.db.sql('SELECT DATABASE()')[0][0]=='ci_ccpc_background'; "
+            "assert set(frappe.get_installed_apps())=={'frappe','erpnext'}; "
+            "assert get_queue('default').connection.ping(); "
+            "print('QUEUE='+get_queue('default').name); frappe.destroy()")
+        proof=docker('run','--rm','--name',prefix+'-preflight','--network',net,
+              '--read-only','--cap-drop','ALL','--security-opt','no-new-privileges',
+              '--user','1000:1000','--workdir',c.BENCH+'/sites',
+              '--tmpfs','/tmp:rw,nosuid,nodev,noexec,uid=1000,gid=1000,mode=0700',
+              '--mount',f'type=bind,src={root/"sites"},dst={c.BENCH}/sites',
+              '--mount',f'type=bind,src={root/"logs"},dst={c.BENCH}/logs',
+              '--entrypoint',l.PYTHON,image,'-I','-B','-c',probe_code)
+        require(proof.splitlines()[-1]=='QUEUE='+get_queue('default').name
+                and network()==set(data.values()),'Container site or queue identity differs')
+        print('PASS: populated Docker ordinary site account, exact database and logical queue preflight',flush=True)
+        toggle_scheduler(True)
+        frappe.db.commit()
+        frappe.clear_cache(doctype='System Settings')
+        require(form_start_import(di.name) is True,'Docker import did not enqueue')
+        frappe.db.commit()
+        jid=create_job_id('data_import||'+di.name)
+        require(queue_ids()=={'short':[],'default':[jid],'long':[]},'Unexpected import queue')
+        require(form_start_import(di.name) is False,'Duplicate Docker import accepted')
+        require(queue_ids()['default']==[jid],'Duplicate import queue changed')
         short=launch('short-worker',['worker','--queue','short,default'])
         long=launch('long-worker',['worker','--queue','long,default,short'])
         until(lambda: set(registered())=={b'short-worker',b'long-worker'}

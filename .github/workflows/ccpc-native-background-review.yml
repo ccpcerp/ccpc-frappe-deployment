@@ -191,7 +191,9 @@ jobs:
           export MYSQL_PWD="$CI_DB_ROOT_PASSWORD"
           test "$(mariadb -h 127.0.0.1 -P 3306 -u root -Nse "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='ci_ccpc_background'")" = 0
           test ! -e sites/ci-ccpc-background.localhost
-          bench new-site ci-ccpc-background.localhost --db-name ci_ccpc_background --db-type mariadb --db-host 127.0.0.1 --db-port 3306 --db-root-username root --db-root-password "$CI_DB_ROOT_PASSWORD" --admin-password "$CI_ADMIN_PASSWORD"
+          # Only this fresh hosted synthetic database: workers connect from a second
+          # internal bridge with dynamic source addresses. Do not apply to live sites.
+          bench new-site ci-ccpc-background.localhost --db-name ci_ccpc_background --db-type mariadb --db-host 127.0.0.1 --db-port 3306 --mariadb-user-host-login-scope="%" --db-root-username root --db-root-password "$CI_DB_ROOT_PASSWORD" --admin-password "$CI_ADMIN_PASSWORD"
           bench --site ci-ccpc-background.localhost install-app erpnext
           bench set-config -g developer_mode 0
           bench set-config -g scheduler_tick_interval 2
