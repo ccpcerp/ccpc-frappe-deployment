@@ -15,7 +15,7 @@ import uuid
 
 import frappe
 from frappe.core.doctype.data_import.data_import import form_start_import
-from frappe.utils.background_jobs import get_queue,create_job_id
+from frappe.utils.background_jobs import get_queue,create_job_id,enqueue
 from frappe.utils.scheduler import toggle_scheduler,is_scheduler_inactive
 
 import contract as c
@@ -234,6 +234,61 @@ def run():
         obj=inspect(cid)
         require(not obj['State']['Running'] and not obj['State']['OOMKilled']
                 and obj['State']['ExitCode']==0,'Clean stop not observed')
+    def warm_stop(cid,key,queue):
+        # Only the synthetic CI producer below is admitted; no live-site adapter.
+        require(is_scheduler_inactive() and not any(queue_ids().values()),
+                'Unexpected producer or pending job before warm stop')
+        before=inspect(cid)
+        require(before['State']['Running'] and c.profile(before)==profiles[cid]
+                and conn.sismember('rq:workers',key)
+                and conn.hget(key,'pid')==b'1' and conn.hget(key,'state')==b'idle'
+                and not conn.hexists(key,'shutdown_requested_date'),
+                'Wrong warm-stop worker identity or state')
+        epoch=before['State']['StartedAt']
+        restart=before['RestartCount']
+        name=get_queue(queue).name
+        local_id='ccpc-ci-warm-drain-'+queue
+        jid=create_job_id(local_id)
+        job_key='rq:job:'+jid
+        require(not conn.exists(job_key),'Prior synthetic warm-drain job')
+        started=time.monotonic()
+        job=enqueue('frappe.utils.background_jobs.test_job',queue=queue,
+                    job_id=local_id,timeout=45,s=12)
+        require(job.id==jid,'Wrong synthetic job identity')
+        def busy():
+            obj=inspect(cid)
+            require(obj['State']['Running'] and obj['State']['StartedAt']==epoch
+                    and obj['RestartCount']==restart and c.profile(obj)==profiles[cid],
+                    'Warm-stop container epoch or profile changed')
+            return (conn.hget(job_key,'status')==b'started'
+                    and conn.hget(job_key,'origin')==name.encode()
+                    and conn.hget(key,'state')==b'busy'
+                    and conn.hget(key,'current_job')==jid.encode()
+                    and conn.sismember('rq:workers',key)
+                    and conn.zcard('rq:wip:'+name)==1)
+        until(busy,'Exact synthetic job did not become busy',timeout=10)
+        require(not conn.hexists(key,'shutdown_requested_date'),
+                'Prior shutdown request exists; no second TERM')
+        docker('kill','--signal=TERM',cid)  # single warm signal; never retry
+        until(lambda:conn.hexists(key,'shutdown_requested_date'),
+              'Busy worker did not acknowledge warm shutdown',timeout=5)
+        time.sleep(1)
+        require(busy(),'Worker did not remain busy after warm acknowledgement')
+        require(docker('wait',cid)=='0','Warm worker did not exit cleanly')
+        after=inspect(cid)
+        require(not after['State']['Running'] and not after['State']['OOMKilled']
+                and after['State']['ExitCode']==0 and after['State']['StartedAt']==epoch
+                and after['RestartCount']==restart and c.profile(after)==profiles[cid],
+                'Warm worker final identity or exit differs')
+        require(time.monotonic()-started>=12 and conn.hget(job_key,'status')==b'finished'
+                and conn.zscore('rq:finished:'+name,jid) is not None
+                and conn.zcard('rq:wip:'+name)==0
+                and not conn.sismember('rq:workers',key)
+                and conn.hexists(key,'death') and not conn.hget(key,'current_job')
+                and not any(queue_ids().values()),
+                'Warm job completion, registry or worker evidence unresolved')
+        print('PASS: actual Docker '+queue+' worker busy, single TERM acknowledged, '+
+              'job continued and finished, same-epoch exit0, no pending execution',flush=True)
     def registered():
         keys=conn.smembers('rq:workers')
         return {conn.hget(k,'hostname'):k for k in keys}
@@ -317,8 +372,12 @@ def run():
         require(is_scheduler_inactive(),'Scheduler hold not restored')
         until(lambda: registered()==keys and all(conn.hget(k,'state')==b'idle' for k in keys.values()),
               'Docker workers not idle')
-        stop(short)
-        stop(long)
+        # Long queue is exclusive to long worker. After it exits, only the
+        # short worker can consume the short-queue synthetic job.
+        warm_stop(long,keys[b'long-worker'],'long')
+        require(registered()=={b'short-worker':keys[b'short-worker']},
+                'Unexpected surviving worker after long warm stop')
+        warm_stop(short,keys[b'short-worker'],'short')
         require(not conn.smembers('rq:workers') and not any(queue_ids().values()),
                 'Unresolved registered workers or queue lists')
         frappe.db.rollback()
