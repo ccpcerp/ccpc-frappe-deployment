@@ -3,7 +3,7 @@
 The native fixture must have completed first. Use its isolated service IDs
 and copy only the synthetic site to a private runner directory. No Docker
 socket, host network, live application data or secrets inside the app image.
-This is a seven-service slice, not a nine-service capture adapter.
+This is an eight-service slice, not a nine-service capture adapter.
 """
 import json
 import os
@@ -218,6 +218,10 @@ def run():
                    image,'--bind','0.0.0.0:8000','--workers','1','--threads','2',
                    '--timeout','30','--graceful-timeout','15','--worker-tmp-dir','/tmp',
                    'frappe.app:application']
+        elif role=='websocket':
+            require(command==['realtime'],'Wrong realtime fixture command')
+            args+=['--network-alias','websocket','--entrypoint','/usr/local/bin/node',
+                   image,c.BENCH+'/apps/frappe/socketio.js']
         elif command is None:
             args+=['--mount',f'type=bind,src={bundle},dst={l.DEST},readonly',
                    image,*map(str,lock['directory']+lock['file'])]
@@ -356,6 +360,11 @@ def run():
         require(len(logs)==2 and all(x.success for x in logs)
                 and {x.docname for x in logs}==set(NEW),'Wrong Docker import logs')
         backend=launch('backend',['http'])
+        subscribers=conn.pubsub_numsub('events')[0][1]
+        require(subscribers==0,'Unexpected prior realtime subscriber')
+        websocket=launch('websocket',['realtime'])
+        until(lambda:conn.pubsub_numsub('events')[0][1]==subscribers+1,
+              'Actual realtime Redis subscription missing',timeout=15)
         scheduler=launch('scheduler')
         def locked():
             try:
@@ -364,8 +373,8 @@ def run():
                 return None
         until(locked,'Actual populated Docker scheduler dual lock unavailable')
         proof=locked()
-        require(proof and network()==set(data.values())|{short,long,scheduler,backend},
-                'Unexpected seven-service network membership')
+        require(proof and network()==set(data.values())|{short,long,scheduler,backend,websocket},
+                'Unexpected eight-service network membership')
         # Separate network client, no site mount, no credentials or published
         # application ports. Use only the synthetic site's known private File.
         require(di.import_file.startswith('/private/files/'),'Unexpected private fixture URL')
@@ -401,16 +410,67 @@ print('HTTP-PING-AND-PRIVATE-FILE-DENIAL',flush=True)
                      '--user','1000:1000','--entrypoint',l.PYTHON,image,'-I','-B','-c',backend_probe,
                      SITE,di.import_file)
         require(reply=='HTTP-PING-AND-PRIVATE-FILE-DENIAL' and
-                network()==set(data.values())|{short,long,scheduler,backend},
-                'Backend HTTP or seven-service topology evidence differs')
+                network()==set(data.values())|{short,long,scheduler,backend,websocket},
+                'Backend HTTP or eight-service topology evidence differs')
         require(c.profile(inspect(backend))==profiles[backend],'Backend identity changed')
-        print('PASS: seven concurrent actual Docker services; Gunicorn Frappe ping and guest private File denial',flush=True)
+        print('PASS: eight concurrent actual Docker services; Gunicorn Frappe ping and guest private File denial',flush=True)
+        # Real WebSocket transport and dynamic site namespace middleware.
+        # No login, socket secret creation, room join or queue payload read.
+        realtime_probe="""const {io}=require('/home/frappe/frappe-bench/apps/frappe/node_modules/socket.io-client');
+const site=process.argv[1];
+if(site!=='ci-ccpc-background.localhost') process.exit(2);
+const socket=io('http://websocket:9000/'+site,{
+    transports:['websocket'],reconnection:false,timeout:5000,autoConnect:false,
+    extraHeaders:{Host:site,Origin:'http://'+site,'X-Frappe-Site-Name':site}
+});
+let transport=false;
+const timer=setTimeout(()=>{socket.close();process.exit(3)},8000);
+socket.io.on('open',()=>{transport=socket.io.engine.transport.name==='websocket'});
+socket.on('connect',()=>{socket.close();process.exit(4)});
+socket.on('connect_error',err=>{
+    const ok=transport && err.message==='Missing cookie and authorization header. Either one needed for authentication.';
+    clearTimeout(timer);socket.close();
+    if(!ok){console.error('Unexpected namespace error: '+err.message);process.exit(5)}
+    console.log('WEBSOCKET-TRANSPORT-AND-NAMESPACE-DENIAL');
+});
+socket.connect();
+"""
+        reply=docker('run','--rm','--name',prefix+'-realtime-probe','--network',net,
+                     '--read-only','--cap-drop','ALL','--security-opt','no-new-privileges',
+                     '--user','1000:1000','--entrypoint','/usr/local/bin/node',image,
+                     '-e',realtime_probe,SITE)
+        require(reply=='WEBSOCKET-TRANSPORT-AND-NAMESPACE-DENIAL'
+                and conn.pubsub_numsub('events')[0][1]==subscribers+1
+                and network()==set(data.values())|{short,long,scheduler,backend,websocket}
+                and c.profile(inspect(websocket))==profiles[websocket],
+                'Actual realtime transport, subscriber or identity evidence differs')
+        print('PASS: actual Node24 Frappe realtime WebSocket transport, Redis subscription and unauthenticated namespace rejection',flush=True)
         until(lambda:frappe.db.exists('Scheduled Job Log',{'scheduled_job_type':event.name,'status':'Complete'}),
               'Docker scheduled job did not complete')
         time.sleep(5)
         frappe.db.rollback()
         require(locked()==proof and frappe.db.count('Scheduled Job Log',{'scheduled_job_type':event.name})==1,
                 'Docker scheduler identity or execution count changed')
+        # No authenticated realtime clients were admitted. The Node entry
+        # point has no cooperative drain handler; record its actual TERM exit,
+        # not a fabricated graceful-shutdown receipt.
+        before=inspect(websocket)
+        require(before['State']['Running'] and c.profile(before)==profiles[websocket],
+                'Realtime stop identity drift')
+        docker('kill','--signal=TERM',websocket)
+        code=docker('wait',websocket)
+        after=inspect(websocket)
+        require(code in ('0','143') and after['State']['ExitCode']==int(code)
+                and not after['State']['Running'] and not after['State']['OOMKilled']
+                and after['State']['StartedAt']==before['State']['StartedAt']
+                and after['RestartCount']==before['RestartCount']
+                and c.profile(after)==profiles[websocket],
+                'Realtime TERM exit identity differs')
+        until(lambda:conn.pubsub_numsub('events')[0][1]==subscribers,
+              'Realtime subscription remains after stop',timeout=10)
+        require(network()==set(data.values())|{short,long,scheduler,backend},
+                'Realtime endpoint remains after stop')
+        print('PASS: actual realtime TERM exit '+code+' and Redis subscriber removed; no authenticated clients admitted',flush=True)
         stop(backend)
         require(network()==set(data.values())|{short,long,scheduler},
                 'Backend endpoint remains after stop')

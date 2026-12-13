@@ -238,6 +238,8 @@ jobs:
           git -C "$source/erpnext" archive HEAD | tar -x -C "$build/erpnext"
           install -m 0644 "$GITHUB_WORKSPACE/scripts/background_manager/ci-runtime/Dockerfile" "$build/Dockerfile"
           sha256sum "$build/Dockerfile"
+          docker pull node:24-bookworm-slim
+          docker image inspect node:24-bookworm-slim --format '{{.Id}} {{json .RepoDigests}}'
           docker pull python:3.14-slim
           docker image inspect python:3.14-slim --format '{{.Id}} {{json .RepoDigests}}'
           docker build --pull=false -t ccpc-populated-docker:ci "$build"
@@ -255,4 +257,4 @@ jobs:
       - name: Record exact scope
         if: always()
         run: |
-          echo "Disposable pinned Frappe/ERPNext, native UOM Data Import, same-bench and shared host-backed scheduler lock. Additional Docker stage uses actual pinned Frappe/ERPNext scheduler and workers, disposable populated DB/Redis services and copied synthetic site; six-category conservative Redis metadata gate, no payload reads or cleanup; no complete nine-service topology, producer fence, CCPC app, live data, deployment, production credentials or production container identity acceptance." >> "$GITHUB_STEP_SUMMARY"
+          echo "Disposable pinned Frappe/ERPNext, native UOM Data Import, same-bench and shared host-backed scheduler lock. Additional Docker stage uses actual pinned Frappe/ERPNext scheduler, workers, Gunicorn backend and Node24 realtime, disposable populated DB/Redis services and copied synthetic site; no authenticated realtime session or frontend; six-category conservative Redis metadata gate, no payload reads or cleanup; no complete nine-service topology, producer fence, CCPC app, live data, deployment, production credentials or production container identity acceptance." >> "$GITHUB_STEP_SUMMARY"
