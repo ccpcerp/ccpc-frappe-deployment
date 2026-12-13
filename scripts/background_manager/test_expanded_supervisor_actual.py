@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import time
 import unittest
 import uuid
@@ -19,6 +20,51 @@ from hold_resume import transition_guard, journal_guard
 from recurring_capture import write_private
 from capture_local import encode
 from test_admission_actual import run,probe,closed,wait
+
+
+def persistent_serve():
+    """Socket-activated disposable service retaining real established sessions."""
+    if (os.geteuid()!=0 or os.environ.get('GITHUB_ACTIONS')!='true'
+            or os.environ.get('RUNNER_ENVIRONMENT')!='github-hosted'
+            or os.environ.get('GITHUB_REPOSITORY')!='ccpcerp/ccpc-frappe-deployment'
+            or os.environ.get('GITHUB_REF')!='refs/heads/review/production-background-processing-2026-12-11'
+            or os.environ.get('LISTEN_PID')!=str(os.getpid())
+            or os.environ.get('LISTEN_FDS')!='1'):
+        raise RuntimeError('Hosted socket-activated fixture only')
+    with socket.socket(fileno=3) as listener:
+        if listener.getsockname()[0]!='127.0.0.1':
+            raise RuntimeError('Loopback fixture only')
+        while True:
+            conn,_=listener.accept()
+            with conn:
+                conn.sendall(b'fixture ready\n')
+                while True:
+                    data=conn.recv(4096)
+                    if not data:
+                        break
+                    conn.sendall(data)
+
+
+def read_exact(conn,length):
+    data=b''
+    while len(data)<length:
+        part=conn.recv(length-len(data))
+        if not part:
+            raise AssertionError('Unexpected early peer closure')
+        data+=part
+    return data
+
+
+def assert_peer_terminated(conn):
+    # EOF or explicit reset proves this previously established session is
+    # no longer usable. Timeout is not evidence of termination.
+    conn.settimeout(2)
+    try:
+        data=conn.recv(1)
+    except ConnectionResetError:
+        return
+    if data!=b'':
+        raise AssertionError('Unexpected data after revocation')
 
 
 class ActualSupervisor(unittest.TestCase):
@@ -43,7 +89,8 @@ class ActualSupervisor(unittest.TestCase):
         write_private(root/'supervisor-scope.json',encode(v))
         script=Path(__file__).with_name('expanded_supervisor_review.py').resolve()
         backup=script.parent.parent/'backup_manager'
-        for path in (root,script,backup):
+        fixture=Path(__file__).resolve()
+        for path in (root,script,backup,fixture):
             self.assertFalse(any(x.isspace() for x in str(path)))
         self.assertFalse(check(root,pin))  # cannot admit before supervisor receipt
         with socket.socket() as reserve:
@@ -57,8 +104,9 @@ class ActualSupervisor(unittest.TestCase):
         files={
             g:'[Service]\nType=notify\nNotifyAccess=main\nRestart=no\nTimeoutStartSec=8\nWatchdogSec=8\n'+envlines+'ExecStart='+cmd+' gate '+args+'\n',
             s:dep['socket']+'[Socket]\n'+envlines+'ExecStartPre='+cmd+' check '+args+'\nListenStream=127.0.0.1:'+str(port)+'\nTimeoutSec=8\n',
-            a:dep['service']+'[Service]\n'+envlines+'ExecStartPre='+cmd+' check '+args+'\nExecStart=/usr/bin/python3 -B '+str(backup/'test_admission_actual.py')+' serve\nRestart=no\nTimeoutStartSec=8\n'}
+            a:dep['service']+'[Service]\n'+envlines+'ExecStartPre='+cmd+' check '+args+'\nExecStart=/usr/bin/python3 -B '+str(fixture)+' persistent-serve\nRestart=no\nKillMode=control-group\nTimeoutStopSec=2\nTimeoutStartSec=8\n'}
         created=[]
+        client=None
         def held():
             return closed(port) and all(run('systemctl','is-active',u,check=False).returncode!=0 for u in (s,a))
         try:
@@ -72,6 +120,12 @@ class ActualSupervisor(unittest.TestCase):
             wait(lambda:probe(port))
             self.assertTrue(check(root,pin))
             before=(root/'supervisor-started.json').read_bytes()
+            client=socket.create_connection(('127.0.0.1',port),timeout=2)
+            self.assertEqual(read_exact(client,len(b'fixture ready\n')),b'fixture ready\n')
+            challenge=uuid.uuid4().hex.encode('ascii')
+            client.sendall(challenge)
+            self.assertEqual(read_exact(client,len(challenge)),challenge)
+            self.assertTrue(check(root,pin))
             if mode=='runtime':
                 observed['lock_view']['exclusive']=False
                 # Atomic replacement only of the disposable observation file.
@@ -92,6 +146,7 @@ class ActualSupervisor(unittest.TestCase):
             else:
                 raise AssertionError('Unknown fixture mode')
             wait(held)
+            assert_peer_terminated(client)
             if mode in ('runtime','journal'):
                 wait(lambda:b'INGRESS STOP: exact units inactive; no pending jobs observed' in
                      run('journalctl','-u',g,'--no-pager','-o','cat').stdout)
@@ -101,7 +156,7 @@ class ActualSupervisor(unittest.TestCase):
             self.assertNotEqual(run('systemctl','start',a,check=False).returncode,0)
             self.assertTrue(closed(port))
             self.assertEqual((root/'supervisor-started.json').read_bytes(),before)
-            print('PASS: actual expanded supervisor '+mode+' revokes loopback ingress and denies direct replay',flush=True)
+            print('PASS: actual expanded supervisor '+mode+' revokes listener and established TCP session; denies direct replay',flush=True)
         except BaseException:
             for u in (g,s,a):
                 if Path('/run/systemd/system',u) in created:
@@ -109,6 +164,8 @@ class ActualSupervisor(unittest.TestCase):
                     print(run('journalctl','-u',u,'-n','15','--no-pager',check=False).stdout.decode()[-3000:],flush=True)
             raise
         finally:
+            if client is not None:
+                client.close()
             run('systemctl','stop',s,a,g,check=False)
             for path in created: path.unlink()
             run('systemctl','daemon-reload')
@@ -121,4 +178,7 @@ class ActualSupervisor(unittest.TestCase):
 
 
 if __name__=='__main__':
-    unittest.main()
+    if sys.argv[1:]==['persistent-serve']:
+        persistent_serve()
+    else:
+        unittest.main()
