@@ -16,8 +16,15 @@ SOURCE = 'ci_ccpc_background'
 TARGET = 'ci_ccpc_baseline_review'
 SITE = 'ci-ccpc-background.localhost'
 REFERENCE = ('tabCountry', 'tabCurrency', 'tabUOM', 'tabUOM Conversion Factor')
+# Pinned Frappe core DocType JSON definitions reviewed. These are
+# application metadata and role definitions, NOT user-role assignments.
+METADATA = ('tabDocType', 'tabDocField', 'tabDocPerm', 'tabDocType Action',
+            'tabDocType Link', 'tabDocType State', 'tabModule Def',
+            'tabLanguage', 'tabRole')
 EMPTY = ('__Auth', 'tabSessions', 'tabUser', 'tabEmail Queue', 'tabFile',
-         'tabData Import', 'tabScheduled Job Log')
+         'tabData Import', 'tabScheduled Job Log', 'tabHas Role',
+         'tabSingles', 'tabDefaultValue', 'tabDeleted Document', 'tabSession Default',
+         'tabPatch Log')
 MAX_BYTES = 64 * 1024 * 1024
 
 
@@ -103,7 +110,7 @@ def run():
     sequences = tuple(t[0] for t in original[0] if t[1]=='SEQUENCE')
     unexpected = [(t[0],t[1]) for t in original[0]
                   if t[1] not in ('BASE TABLE','SEQUENCE')]
-    missing = sorted(set(REFERENCE+EMPTY)-set(names))
+    missing = sorted(set(REFERENCE+METADATA+EMPTY)-set(names))
     print('Source schema metadata: '+json.dumps(dict(
         tables=len(names),sequences=list(sequences),
         unexpected_objects=unexpected,missing_required_tables=missing)),flush=True)
@@ -158,6 +165,13 @@ def run():
     print('Synthetic baseline inventory: '+json.dumps({
         'tables':len(names),'nonempty':{n:v for n,v in before.items() if v},
         'credential_column_candidates':candidates},sort_keys=True),flush=True)
+    # No credential-named columns may occur in the selected data tables.
+    # This is a narrow fail-closed inventory check, not proof that arbitrary
+    # free text, Code, defaults or options are safe to publish. No cache.
+    need(not (set(REFERENCE+METADATA)&{t for t,c in candidates}),
+         'Credential-related column in allowlisted data table')
+    need(set(REFERENCE).isdisjoint(METADATA) and
+         set(REFERENCE+METADATA).isdisjoint(EMPTY),'Conflicting export policies')
     def export(path, options, db, selected=()):
         with path.open('xb') as out:
             subprocess.run(dump+options+[db,*selected],stdout=out,env=env,timeout=60,check=True)
@@ -216,7 +230,58 @@ def run():
     print('PASS: actual separate MariaDB schema/reference restore; tables=%d sequences=%d columns=%d indexes=%d reference_rows=%d; exact reference SHA256=%s; source metadata/counts preserved; elapsed=%.2fs' %
           (len(names),len(sequences),len(original[1]),len(original[2]),sum(after[n] for n in REFERENCE),
            hashlib.sha256(reference.read_bytes()).hexdigest(),time.monotonic()-started),flush=True)
-    print('HOLD: schema/reference clone only; no full site restore or cache publication; no site config, auth/session rows or Redis contents exported',flush=True)
+    # Preserve the completed reference-only acceptance above, then expand
+    # the SAME new target with explicitly reviewed application metadata.
+    # Unknown source customizations, dangling child metadata, or missing
+    # role/module definitions stop the experiment, not weaken the checks.
+    def metadata_checks(db):
+        result={}
+        for table in ('tabDocType','tabModule Def','tabDocType Action',
+                      'tabDocType Link','tabDocType State'):
+            result['custom:'+table]=int(sql(
+                'SELECT COUNT(*) FROM '+quoted(table)+' WHERE COALESCE(custom,0)<>0',db))
+        result['custom:tabRole']=int(sql(
+            'SELECT COUNT(*) FROM '+quoted('tabRole')+' WHERE COALESCE(is_custom,0)<>0',db))
+        for table in ('tabDocField','tabDocPerm','tabDocType Action','tabDocType Link','tabDocType State'):
+            result['orphan:'+table]=int(sql(
+                'SELECT COUNT(*) FROM '+quoted(table)+' c LEFT JOIN '+quoted('tabDocType')+
+                " p ON p.name=c.parent WHERE p.name IS NULL OR COALESCE(c.parenttype,'')<>'DocType'",db))
+        result['missing_module']=int(sql(
+            'SELECT COUNT(*) FROM '+quoted('tabDocType')+' d LEFT JOIN '+quoted('tabModule Def')+
+            ' m ON d.module=m.name WHERE m.name IS NULL',db))
+        result['missing_role']=int(sql(
+            'SELECT COUNT(*) FROM '+quoted('tabDocPerm')+' p LEFT JOIN '+quoted('tabRole')+
+            ' r ON r.name=p.role WHERE r.name IS NULL',db))
+        return result
+    source_meta=metadata_checks(SOURCE)
+    print('Native standard metadata eligibility: '+json.dumps(source_meta,sort_keys=True),flush=True)
+    need(not any(source_meta.values()),'Unexpected custom or dangling native metadata')
+    need(all(before[n]>0 for n in METADATA),'Expected standard metadata table empty')
+    meta=root/'metadata.sql'
+    export(meta,['--no-create-info','--skip-extended-insert','--order-by-primary'],SOURCE,METADATA)
+    with meta.open('rb') as inp:
+        subprocess.run(cli+['--database='+TARGET],stdin=inp,env=env,timeout=60,check=True,
+                       stdout=subprocess.DEVNULL)
+    expanded=counts(TARGET)
+    allowed=set(REFERENCE+METADATA)
+    need(all(expanded[n]==(before[n] if n in allowed else 0) for n in names),
+         'Expanded target contains unexpected data or count mismatch')
+    need(metadata_checks(TARGET)==source_meta,'Restored metadata links or standard flags differ')
+    meta_compare=root/'metadata-restored.sql'
+    export(meta_compare,['--no-create-info','--skip-extended-insert','--order-by-primary'],TARGET,METADATA)
+    need(meta.read_bytes()==meta_compare.read_bytes(),'Exact restored metadata differs')
+    final_ref=root/'reference-final.sql'
+    export(final_ref,['--no-create-info','--skip-extended-insert','--order-by-primary'],TARGET,REFERENCE)
+    need(reference.read_bytes()==final_ref.read_bytes(),'Reference data changed during metadata restore')
+    need(layout(TARGET)==original and sequence_definitions(TARGET)==source_sequences
+         and layout(SOURCE)==original and counts(SOURCE)==before
+         and sequence_definitions(SOURCE)==source_sequences,
+         'Schema or source changed during metadata restore')
+    need(all(expanded[n]==0 for n in EMPTY),'Sensitive/mixed-content rows restored')
+    print('PASS: expanded exact native metadata and reference restore; allowed_tables=%d; metadata_rows=%d; total_rows=%d; metadata_sha256=%s; elapsed=%.2fs' %
+          (len(allowed),sum(expanded[n] for n in METADATA),sum(expanded.values()),
+           hashlib.sha256(meta.read_bytes()).hexdigest(),time.monotonic()-started),flush=True)
+    print('HOLD: metadata/reference clone only; no full site restore or cache publication; no site config, auth/session/user/role assignment rows or Redis contents exported',flush=True)
 
 
 if __name__ == '__main__':
