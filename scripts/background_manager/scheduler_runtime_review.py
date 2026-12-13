@@ -39,6 +39,43 @@ def inspect(cid):
     return objects[0]
 
 
+def rooted_executable(root,path):
+    """Resolve absolute symlinks inside the inspected container root.
+
+    Linux openat2 IN_ROOT scopes even absolute symlinks to dirfd. No magic
+    links, host-path fallback or string-only executable equivalence. Hosted
+    Linux x86_64/aarch64 only; unsupported kernels fail closed.
+    """
+    import ctypes
+    import platform
+    need(platform.system()=='Linux' and platform.machine() in ('x86_64','aarch64'),
+         'Unsupported rooted resolution platform')
+    need(type(path) is str and path.startswith('/') and '..' not in Path(path).parts,
+         'Wrong rooted executable path')
+    class How(ctypes.Structure):
+        _fields_=[('flags',ctypes.c_uint64),('mode',ctypes.c_uint64),
+                  ('resolve',ctypes.c_uint64)]
+    how=How(os.O_PATH|os.O_CLOEXEC,0,0x10|0x02) # IN_ROOT|NO_MAGICLINKS
+    libc=ctypes.CDLL(None,use_errno=True)
+    libc.syscall.restype=ctypes.c_long
+    dfd=os.open(root,os.O_PATH|os.O_DIRECTORY|os.O_CLOEXEC)
+    try:
+        fd=libc.syscall(ctypes.c_long(437),ctypes.c_int(dfd),
+                        ctypes.c_char_p(os.fsencode(path.lstrip('/'))),
+                        ctypes.byref(how),ctypes.c_size_t(ctypes.sizeof(how)))
+        if fd<0:
+            err=ctypes.get_errno()
+            raise OSError(err,os.strerror(err))
+        try:
+            st=os.fstat(fd)
+            need(stat.S_ISREG(st.st_mode),'Rooted executable is not regular')
+            return st
+        finally:
+            os.close(fd)
+    finally:
+        os.close(dfd)
+
+
 def snapshot(cid,profile_pin,lock):
     need(os.environ.get('GITHUB_ACTIONS')=='true'
          and os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted'
@@ -85,7 +122,7 @@ def snapshot(cid,profile_pin,lock):
         root=proc/'root'
         actual=bounded(proc/'cmdline')
         need(actual==b'\0'.join(x.encode() for x in ARGV)+b'\0','Scheduler exec arguments differ')
-        target=(root/l.PYTHON.lstrip('/')).stat()
+        target=rooted_executable(root,l.PYTHON)
         exe=(proc/'exe').stat()
         need((target.st_dev,target.st_ino)==(exe.st_dev,exe.st_ino)
              and not os.readlink(proc/'exe').endswith(' (deleted)'),'Scheduler executable differs')
