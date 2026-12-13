@@ -1,0 +1,81 @@
+name: CCPC real Frappe launcher review
+on:
+  push:
+    branches: [review/production-background-processing-2026-12-11]
+    paths:
+      - .github/workflows/ccpc-frappe-launcher-review.yml
+      - scripts/background_manager/scheduler_runtime_review.py
+      - scripts/background_manager/test_scheduler_runtime_review.py
+      - scripts/background_manager/scheduler_lock.py
+      - scripts/background_manager/scheduler_launcher_tail.py
+      - scripts/background_manager/locked_enrollment.py
+      - scripts/background_manager/contract.py
+permissions:
+  contents: read
+concurrency:
+  group: ccpc-frappe-launcher-review
+  cancel-in-progress: false
+jobs:
+  native-container:
+    if: github.repository == 'ccpcerp/ccpc-frappe-deployment'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact hosted source and prepare real Frappe build
+        working-directory: scripts/background_manager
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REF" = refs/heads/review/production-background-processing-2026-12-11
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          root="$RUNNER_TEMP/ccpc-frappe-lock"
+          build="$RUNNER_TEMP/ccpc-frappe-build"
+          source="$RUNNER_TEMP/ccpc-frappe-source"
+          test ! -e "$root" && test ! -e "$build" && test ! -e "$source"
+          mkdir -m 700 "$build"
+          git init -q "$source"
+          git -C "$source" fetch --no-tags --depth=1 https://github.com/frappe/frappe.git 988e54f3c4c291e2077a83809663f123731abe76
+          test "$(git -C "$source" rev-parse FETCH_HEAD)" = 988e54f3c4c291e2077a83809663f123731abe76
+          mkdir "$build/frappe"
+          git -C "$source" archive FETCH_HEAD | tar -x -C "$build/frappe"
+          echo 'PASS: actual Frappe source 988e54f3c4c291e2077a83809663f123731abe76'
+          cat scheduler_lock.py scheduler_launcher_tail.py > "$build/launcher.py"
+          python3 -m py_compile "$build/launcher.py"
+          sudo install -d -o root -g root -m 0755 "$root"
+          sudo install -o root -g root -m 0444 /dev/null "$root/scheduler.lock"
+          sudo install -o root -g root -m 0444 "$build/launcher.py" "$root/launcher.py"
+          sha256sum "$root/launcher.py"
+          cat > "$build/Dockerfile" <<'DOCKER'
+          FROM python:3.14-slim
+          RUN apt-get -o Acquire::Retries=1 update && apt-get install -y --no-install-recommends git gcc pkg-config default-libmysqlclient-dev libcairo2 libpango-1.0-0 libpangoft2-1.0-0 && rm -rf /var/lib/apt/lists/*
+          RUN groupadd -g 1000 frappe && useradd -m -u 1000 -g 1000 frappe
+          WORKDIR /home/frappe/frappe-bench
+          COPY frappe apps/frappe
+          RUN python -m venv env && env/bin/python -m pip install --timeout 30 --retries 1 -e apps/frappe && env/bin/python -m pip check
+          RUN mkdir -p config logs sites && printf 'frappe\n' > sites/apps.txt && printf '{"scheduler_tick_interval":2,"background_process_niceness":0}\n' > sites/common_site_config.json && chown -R 1000:1000 config logs sites
+          RUN env/bin/python -I -B -c 'import frappe,frappe.utils.scheduler; print(frappe.__file__); assert frappe.__file__.startswith("/home/frappe/frappe-bench/apps/frappe/")'
+          ENTRYPOINT ["/home/frappe/frappe-bench/env/bin/python","-I","-B","/ccpc-scheduler/launcher.py"]
+          DOCKER
+          echo "CCPC_RUNTIME_LOCK=$root" >> "$GITHUB_ENV"
+          echo "CCPC_FRAPPE_BUILD=$build" >> "$GITHUB_ENV"
+      - name: Build disposable real pinned Frappe image
+        timeout-minutes: 18
+        run: |
+          set -euo pipefail
+          docker pull python:3.14-slim
+          docker image inspect python:3.14-slim --format '{{.Id}} {{json .RepoDigests}}'
+          docker build --pull=false -t ccpc-frappe-launcher:ci "$CCPC_FRAPPE_BUILD"
+          echo "CCPC_RUNTIME_IMAGE=$(docker image inspect ccpc-frappe-launcher:ci --format '{{.Id}}')" >> "$GITHUB_ENV"
+      - name: Actual native scheduler dual locks, singleton and termination
+        working-directory: scripts/background_manager
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_REF,RUNNER_TEMP,CCPC_RUNTIME_LOCK,CCPC_RUNTIME_IMAGE env PYTHONPATH="$PWD/../backup_manager" /usr/bin/python3 -B -m unittest -v test_scheduler_runtime_review.ActualFrappeLauncher
+      - name: Record scope
+        if: always()
+        run: echo 'Real pinned Frappe source in disposable Docker, empty bench, no network during scheduler runtime. No ERPNext site, CCPC production image, business records, production access or deployment authority.' >> "$GITHUB_STEP_SUMMARY"
