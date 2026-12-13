@@ -3,7 +3,7 @@
 The native fixture must have completed first. Use its isolated service IDs
 and copy only the synthetic site to a private runner directory. No Docker
 socket, host network, live application data or secrets inside the app image.
-This is a background-service slice, not a nine-service capture adapter.
+This is a seven-service slice, not a nine-service capture adapter.
 """
 import json
 import os
@@ -212,7 +212,13 @@ def run():
               '--tmpfs','/tmp:rw,nosuid,nodev,noexec,uid=1000,gid=1000,mode=0700']
         for name in ('sites','config','logs'):
             args+=['--mount',f'type=bind,src={root/name},dst={c.BENCH}/{name}']
-        if command is None:
+        if role=='backend':
+            require(command==['http'],'Wrong backend fixture command')
+            args+=['--network-alias','backend','--entrypoint',c.BENCH+'/env/bin/gunicorn',
+                   image,'--bind','0.0.0.0:8000','--workers','1','--threads','2',
+                   '--timeout','30','--graceful-timeout','15','--worker-tmp-dir','/tmp',
+                   'frappe.app:application']
+        elif command is None:
             args+=['--mount',f'type=bind,src={bundle},dst={l.DEST},readonly',
                    image,*map(str,lock['directory']+lock['file'])]
         else:
@@ -349,6 +355,7 @@ def run():
         logs=frappe.get_all('Data Import Log',filters={'data_import':di.name},fields=['success','docname'])
         require(len(logs)==2 and all(x.success for x in logs)
                 and {x.docname for x in logs}==set(NEW),'Wrong Docker import logs')
+        backend=launch('backend',['http'])
         scheduler=launch('scheduler')
         def locked():
             try:
@@ -357,14 +364,56 @@ def run():
                 return None
         until(locked,'Actual populated Docker scheduler dual lock unavailable')
         proof=locked()
-        require(proof and network()==set(data.values())|{short,long,scheduler},
-                'Unexpected app network membership')
+        require(proof and network()==set(data.values())|{short,long,scheduler,backend},
+                'Unexpected seven-service network membership')
+        # Separate network client, no site mount, no credentials or published
+        # application ports. Use only the synthetic site's known private File.
+        require(di.import_file.startswith('/private/files/'),'Unexpected private fixture URL')
+        backend_probe='''import http.client,json,sys,time
+site,path=sys.argv[1:]
+assert site=='ci-ccpc-background.localhost' and path.startswith('/private/files/')
+headers={'Host':site,'X-Frappe-Site-Name':site,'Accept':'application/json'}
+def get(path):
+    conn=http.client.HTTPConnection('backend',8000,timeout=3)
+    try:
+        conn.request('GET',path,headers=headers)
+        resp=conn.getresponse()
+        body=resp.read(65537)
+        assert len(body)<=65536,'Unexpected synthetic response size'
+        return resp.status,body
+    finally:
+        conn.close()
+deadline=time.monotonic()+20
+while True:
+    try:
+        code,body=get('/api/method/frappe.ping')
+        break
+    except (OSError,http.client.HTTPException):
+        if time.monotonic()>=deadline: raise
+        time.sleep(.2)
+assert code==200 and json.loads(body)=={'message':'pong'}, 'Backend ping failed'
+code,body=get(path)
+assert code==403 and b'CI-CCPC-DOCKER-A' not in body and b'CI-CCPC-DOCKER-B' not in body, 'Guest private file denial failed'
+print('HTTP-PING-AND-PRIVATE-FILE-DENIAL',flush=True)
+'''
+        reply=docker('run','--rm','--name',prefix+'-backend-probe','--network',net,
+                     '--read-only','--cap-drop','ALL','--security-opt','no-new-privileges',
+                     '--user','1000:1000','--entrypoint',l.PYTHON,image,'-I','-B','-c',backend_probe,
+                     SITE,di.import_file)
+        require(reply=='HTTP-PING-AND-PRIVATE-FILE-DENIAL' and
+                network()==set(data.values())|{short,long,scheduler,backend},
+                'Backend HTTP or seven-service topology evidence differs')
+        require(c.profile(inspect(backend))==profiles[backend],'Backend identity changed')
+        print('PASS: seven concurrent actual Docker services; Gunicorn Frappe ping and guest private File denial',flush=True)
         until(lambda:frappe.db.exists('Scheduled Job Log',{'scheduled_job_type':event.name,'status':'Complete'}),
               'Docker scheduled job did not complete')
         time.sleep(5)
         frappe.db.rollback()
         require(locked()==proof and frappe.db.count('Scheduled Job Log',{'scheduled_job_type':event.name})==1,
                 'Docker scheduler identity or execution count changed')
+        stop(backend)
+        require(network()==set(data.values())|{short,long,scheduler},
+                'Backend endpoint remains after stop')
         stop(scheduler)
         require(locked() is None,'Old scheduler evidence accepted after stop')
         # A second, distinct due job exercises the real native scheduling pass
