@@ -11,6 +11,7 @@ on:
       - scripts/background_manager/populated_docker_review.py
       - scripts/background_manager/ci-runtime/**
       - scripts/background_manager/scheduler_runtime_review.py
+      - scripts/background_manager/queue_evidence.py
 permissions:
   contents: read
 concurrency:
@@ -254,4 +255,4 @@ jobs:
       - name: Record exact scope
         if: always()
         run: |
-          echo "Disposable pinned Frappe/ERPNext, native UOM Data Import, same-bench and shared host-backed scheduler lock. Additional Docker stage uses actual pinned Frappe/ERPNext scheduler and workers, disposable populated DB/Redis services and copied synthetic site; no complete nine-service topology, CCPC app, live data, deployment, production credentials or production container identity acceptance." >> "$GITHUB_STEP_SUMMARY"
+          echo "Disposable pinned Frappe/ERPNext, native UOM Data Import, same-bench and shared host-backed scheduler lock. Additional Docker stage uses actual pinned Frappe/ERPNext scheduler and workers, disposable populated DB/Redis services and copied synthetic site; six-category conservative Redis metadata gate, no payload reads or cleanup; no complete nine-service topology, producer fence, CCPC app, live data, deployment, production credentials or production container identity acceptance." >> "$GITHUB_STEP_SUMMARY"

@@ -21,6 +21,7 @@ from frappe.utils.scheduler import toggle_scheduler,is_scheduler_inactive
 import contract as c
 import locked_enrollment as l
 from scheduler_runtime_review import snapshot
+from queue_evidence import stable_evidence, FIELDS
 from frappe_fixture import guard,require,until,queue_ids,installation_inventory,SITE,UOMS,METHOD
 
 NEW=('CI-CCPC-DOCKER-A','CI-CCPC-DOCKER-B')
@@ -100,6 +101,19 @@ def run():
     require(len(set(data.values()))==3,'Service identity collision')
     old=installation_inventory()
     conn=get_queue('default').connection
+    queues=tuple(get_queue(q).name for q in ('short','default','long'))
+    require(conn.connection_pool.connection_kwargs['port']==11001,
+            'Wrong dedicated queue endpoint')
+    queue_run_id=conn.info('server')['run_id']
+
+    def queue_state(label):
+        require(conn.info('server')['run_id']==queue_run_id,'Dedicated Redis epoch changed')
+        counts,fingerprint=stable_evidence(conn,queues)
+        require(set(counts)==set(FIELDS) and c.hex64(fingerprint),
+                'Incomplete queue evidence')
+        print('Queue evidence '+label+': '+json.dumps(counts,sort_keys=True)+
+              '; metadata_sha256='+fingerprint,flush=True)
+        return counts,fingerprint
     require(is_scheduler_inactive() and not conn.smembers('rq:workers')
             and not any(queue_ids().values())
             and all(frappe.db.exists('UOM',n) for n in UOMS)
@@ -218,6 +232,10 @@ def run():
         require(queue_ids()=={'short':[],'default':[jid],'long':[]},'Unexpected import queue')
         require(form_start_import(di.name) is False,'Duplicate Docker import accepted')
         require(queue_ids()['default']==[jid],'Duplicate import queue changed')
+        pending=queue_state('before-workers')
+        require(pending[0]['queued']>=1,'Actual queued import missing from conservative evidence')
+        require(not any(pending[0][k] for k in ('started','deferred','scheduled','failed','unknown')),
+                'Unexpected unresolved queue state before workers; preserve')
         short=launch('short-worker',['worker','--queue','short,default'])
         long=launch('long-worker',['worker','--queue','long,default,short'])
         until(lambda: set(registered())=={b'short-worker',b'long-worker'}
@@ -270,6 +288,12 @@ def run():
                 'Data or schedule log drift during Docker drain')
         require(installation_inventory()==old,'Original installation queue changed')
         require(network()==set(data.values()),'Background endpoint still attached')
+        drained=queue_state('after-workers')
+        require(all(v==0 for v in drained[0].values()),
+                'Unresolved queue metadata after worker drain; preserve, no backup eligibility')
+        require(queue_state('after-workers-recheck')==drained,
+                'Queue evidence changed after drain; no backup eligibility')
+        print('PASS: real populated Docker queued job detected, all six conservative queue categories clear after drain; stable metadata evidence without payload reads or cleanup',flush=True)
         print('PASS: actual populated Docker Frappe/ERPNext scheduler PID1, two worker PID1 registrations/routing, two native UOM imports, single new scheduled execution, clean TERM drain and installation queue preservation',flush=True)
     finally:
         for cid in reversed(ids):
