@@ -92,12 +92,33 @@ def run():
                    "' ORDER BY BINARY TABLE_NAME,BINARY INDEX_NAME,SEQ_IN_INDEX")
         return tables(db), col, idx
     original = layout(SOURCE)
-    names = tuple(t[0] for t in original[0])
-    need(100 < len(names) <= 2000 and len(names) == len(set(names))
-         and all(t[1]=='BASE TABLE' for t in original[0])
-         and set(REFERENCE+EMPTY) <= set(names), 'Unexpected source schema')
-    for name in names:
+    objects = tuple(t[0] for t in original[0])
+    names = tuple(t[0] for t in original[0] if t[1]=='BASE TABLE')
+    sequences = tuple(t[0] for t in original[0] if t[1]=='SEQUENCE')
+    unexpected = [(t[0],t[1]) for t in original[0]
+                  if t[1] not in ('BASE TABLE','SEQUENCE')]
+    missing = sorted(set(REFERENCE+EMPTY)-set(names))
+    print('Source schema metadata: '+json.dumps(dict(
+        tables=len(names),sequences=list(sequences),
+        unexpected_objects=unexpected,missing_required_tables=missing)),flush=True)
+    need(100 < len(names) <= 2000 and len(objects) <= 2100
+         and len(objects)==len(set(objects)), 'Unexpected schema object budget or duplicates')
+    need(not unexpected, 'Unreviewed database object type')
+    need(not missing, 'Required source base table absent')
+    for name in objects:
         quoted(name)
+    # Frappe's pinned database/sequence.py creates exactly scrub(doctype +
+    # "_id_seq") for non-single, non-virtual autoincrement DocTypes.
+    # Sequences are schema objects, not business rows. Never call NEXTVAL
+    # or SETVAL on the source. Reject foreign sequence names.
+    doctypes = sql("SELECT name FROM "+quoted('tabDocType')+
+                   " WHERE autoname='autoincrement' AND issingle=0 AND is_virtual=0",SOURCE)
+    expected = {(n+'_id_seq').replace(' ','_').replace('-','_').lower()
+                for n in doctypes.splitlines()}
+    need(set(sequences)==expected, 'Native autoincrement sequence inventory differs')
+    def sequence_definitions(db):
+        return {name:sql('SHOW CREATE SEQUENCE '+quoted(name),db) for name in sequences}
+    source_sequences=sequence_definitions(SOURCE)
     for kind, column in (('TRIGGERS','TRIGGER_SCHEMA'),('ROUTINES','ROUTINE_SCHEMA'),
                          ('EVENTS','EVENT_SCHEMA')):
         need(sql("SELECT COUNT(*) FROM information_schema."+kind+" WHERE "+column+
@@ -138,7 +159,15 @@ def run():
             subprocess.run(cli+['--database='+TARGET],stdin=inp,env=env,timeout=60,check=True,
                            stdout=subprocess.DEVNULL)
     restored = layout(TARGET)
-    need(restored==original,'Restored schema table/column/index metadata differs')
+    for kind,actual,prior in zip(('objects','columns','indexes'),restored,original):
+        if actual!=prior:
+            # Emit only object/column/index names, not values or SQL.
+            print('Schema difference '+kind+': '+json.dumps(dict(
+                missing=[row[:3] for row in sorted(set(prior)-set(actual))[:20]],
+                extra=[row[:3] for row in sorted(set(actual)-set(prior))[:20]])),flush=True)
+        need(actual==prior,'Restored schema '+kind+' differs')
+    need(sequence_definitions(TARGET)==source_sequences,
+         'Native sequence definitions differ')
     after = counts(TARGET)
     need(all(after[n]==(before[n] if n in REFERENCE else 0) for n in names),
          'Restored data outside exact reference allowlist or row-count mismatch')
@@ -146,11 +175,12 @@ def run():
     export(compare,['--no-create-info','--skip-extended-insert','--order-by-primary'],
            TARGET,REFERENCE)
     need(reference.read_bytes()==compare.read_bytes(),'Reference data exact dump mismatch')
-    need(layout(SOURCE)==original and counts(SOURCE)==before,
+    need(layout(SOURCE)==original and counts(SOURCE)==before
+         and sequence_definitions(SOURCE)==source_sequences,
          'Original synthetic source changed during rehearsal')
     need(all(after[n]==0 for n in EMPTY),'Sensitive/non-reference rows unexpectedly restored')
-    print('PASS: actual separate MariaDB schema/reference restore; tables=%d columns=%d indexes=%d reference_rows=%d; exact reference SHA256=%s; source metadata/counts preserved; elapsed=%.2fs' %
-          (len(names),len(original[1]),len(original[2]),sum(after[n] for n in REFERENCE),
+    print('PASS: actual separate MariaDB schema/reference restore; tables=%d sequences=%d columns=%d indexes=%d reference_rows=%d; exact reference SHA256=%s; source metadata/counts preserved; elapsed=%.2fs' %
+          (len(names),len(sequences),len(original[1]),len(original[2]),sum(after[n] for n in REFERENCE),
            hashlib.sha256(reference.read_bytes()).hexdigest(),time.monotonic()-started),flush=True)
     print('HOLD: schema/reference clone only; no full site restore or cache publication; no site config, auth/session rows or Redis contents exported',flush=True)
 
