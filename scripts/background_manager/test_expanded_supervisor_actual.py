@@ -1,0 +1,124 @@
+"""Actual systemd revocation using synthetic nine-service observation/journal.
+
+Unique disposable loopback units only. No production routes or server access.
+"""
+import os
+from pathlib import Path
+import socket
+import subprocess
+import time
+import unittest
+import uuid
+
+import contract as c
+from test_expanded_capture_review import ExpandedTests
+from expanded_supervisor_review import check
+from admission_review import admission_dependencies
+from boot_evidence import kernel_boot_id
+from hold_resume import transition_guard, journal_guard
+from recurring_capture import write_private
+from capture_local import encode
+from test_admission_actual import run,probe,closed,wait
+
+
+class ActualSupervisor(unittest.TestCase):
+    def exercise(self,mode):
+        self.assertEqual(os.geteuid(),0)
+        self.assertEqual(os.environ['RUNNER_ENVIRONMENT'],'github-hosted')
+        f=ExpandedTests()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        f.prepare_locked()
+        root=f.runs.parent
+        unit='ccpc-expanded-ci-'+uuid.uuid4().hex
+        g,s,a=unit+'-gate.service',unit+'.socket',unit+'.service'
+        self.assertEqual(f.run_locked()['status'],'COMPLETE')
+        # Actual completed coordinator journal, not invented marker prefix.
+        observed=f.a.observe()
+        observed.update(running=sorted(observed['running']),endpoints=sorted(observed['endpoints']))
+        write_private(root/'runtime-observation.json',encode(observed))
+        v=dict(schema=1,boot=kernel_boot_id(),root=str(root),unit=unit,
+               record=f.f.record,record_pin=f.f.pin,parent=f.f.parent,epoch=f.epoch)
+        pin=c.digest(v)
+        write_private(root/'supervisor-scope.json',encode(v))
+        script=Path(__file__).with_name('expanded_supervisor_review.py').resolve()
+        backup=script.parent.parent/'backup_manager'
+        for path in (root,script,backup):
+            self.assertFalse(any(x.isspace() for x in str(path)))
+        self.assertFalse(check(root,pin))  # cannot admit before supervisor receipt
+        with socket.socket() as reserve:
+            reserve.bind(('127.0.0.1',0));port=reserve.getsockname()[1]
+        dep=admission_dependencies(g,s)
+        env={k:os.environ[k] for k in ('GITHUB_ACTIONS','RUNNER_ENVIRONMENT','GITHUB_REPOSITORY','GITHUB_REF','RUNNER_TEMP')}
+        env['PYTHONPATH']=str(backup)
+        envlines=''.join('Environment='+k+'='+val+'\n' for k,val in env.items())
+        cmd='/usr/bin/python3 -B '+str(script)
+        args=str(root)+' '+pin
+        files={
+            g:'[Service]\nType=notify\nNotifyAccess=main\nRestart=no\nTimeoutStartSec=8\nWatchdogSec=8\n'+envlines+'ExecStart='+cmd+' gate '+args+'\n',
+            s:dep['socket']+'[Socket]\n'+envlines+'ExecStartPre='+cmd+' check '+args+'\nListenStream=127.0.0.1:'+str(port)+'\nTimeoutSec=8\n',
+            a:dep['service']+'[Service]\n'+envlines+'ExecStartPre='+cmd+' check '+args+'\nExecStart=/usr/bin/python3 -B '+str(backup/'test_admission_actual.py')+' serve\nRestart=no\nTimeoutStartSec=8\n'}
+        created=[]
+        def held():
+            return closed(port) and all(run('systemctl','is-active',u,check=False).returncode!=0 for u in (s,a))
+        try:
+            for name,content in files.items():
+                path=Path('/run/systemd/system')/name
+                with path.open('x') as stream: stream.write(content)
+                created.append(path)
+            run('systemctl','daemon-reload')
+            self.assertTrue(closed(port))
+            run('systemctl','start',s)
+            wait(lambda:probe(port))
+            self.assertTrue(check(root,pin))
+            before=(root/'supervisor-started.json').read_bytes()
+            if mode=='runtime':
+                observed['lock_view']['exclusive']=False
+                # Atomic replacement only of the disposable observation file.
+                new=root/'next-observation.json'
+                write_private(new,encode(observed))
+                os.replace(new,root/'runtime-observation.json')
+            elif mode=='journal':
+                with transition_guard(root),journal_guard(f.runs,write=True):
+                    marks=sorted(f.directory.glob('[0-9][0-9][0-9]-*'))
+                    write_private(f.directory/('%03d-UNREVIEWED'%(len(marks)+1)),b'\n')
+            elif mode=='kill':
+                run('systemctl','kill','--kill-whom=main','--signal=KILL',g)
+            elif mode=='watchdog':
+                run('systemctl','kill','--kill-whom=main','--signal=STOP',g)
+            elif mode=='contention':
+                with transition_guard(root,timeout=1):
+                    wait(held)
+            else:
+                raise AssertionError('Unknown fixture mode')
+            wait(held)
+            if mode in ('runtime','journal'):
+                wait(lambda:b'INGRESS STOP: exact units inactive; no pending jobs observed' in
+                     run('journalctl','-u',g,'--no-pager','-o','cat').stdout)
+            if mode=='watchdog':
+                self.assertEqual(run('systemctl','show',g,'-p','Result','--value').stdout.strip(),b'watchdog')
+            self.assertNotEqual(run('systemctl','start',s,check=False).returncode,0)
+            self.assertNotEqual(run('systemctl','start',a,check=False).returncode,0)
+            self.assertTrue(closed(port))
+            self.assertEqual((root/'supervisor-started.json').read_bytes(),before)
+            print('PASS: actual expanded supervisor '+mode+' revokes loopback ingress and denies direct replay',flush=True)
+        except BaseException:
+            for u in (g,s,a):
+                if Path('/run/systemd/system',u) in created:
+                    print(u,run('systemctl','show',u,'-p','ActiveState','-p','SubState','-p','Result',check=False).stdout.decode()[:1000],flush=True)
+                    print(run('journalctl','-u',u,'-n','15','--no-pager',check=False).stdout.decode()[-3000:],flush=True)
+            raise
+        finally:
+            run('systemctl','stop',s,a,g,check=False)
+            for path in created: path.unlink()
+            run('systemctl','daemon-reload')
+
+    def test_runtime_drift(self): self.exercise('runtime')
+    def test_unknown_journal(self): self.exercise('journal')
+    def test_supervisor_kill(self): self.exercise('kill')
+    def test_watchdog_expiry(self): self.exercise('watchdog')
+    def test_transition_guard_contention(self): self.exercise('contention')
+
+
+if __name__=='__main__':
+    unittest.main()
