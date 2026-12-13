@@ -522,11 +522,20 @@ def run():
             # Hash JSON arrays of selected fields to preserve boundaries and
             # avoid logging code, SQL, or arbitrary multiline document content.
             def functional_projection(table,fields,order,where=''):
+                # Validate the explicit functional projection against both
+                # physical schemas; DocType layout fields are not SQL columns.
+                # Never silently omit missing required functional fields.
+                for database in (SOURCE,TARGET):
+                    available={row[0] for row in rows(
+                        "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+
+                        database+"' AND TABLE_NAME='"+table+"'")}
+                    missing=sorted(set(fields)-available)
+                    need(not missing,'Required physical projection columns absent: '+table+': '+','.join(missing))
                 return ('SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+
                         '),256) FROM '+quoted(table)+where+' ORDER BY '+order)
             standard_projections=(
                 ('Page',functional_projection('tabPage',
-                 ('name','page_name','module','title','standard','system_page','restrict_to_domain','icon','page_html'),'BINARY name')),
+                 ('name','page_name','module','title','standard','system_page','restrict_to_domain','icon'),'BINARY name')),
                 ('Report',functional_projection('tabReport',
                  ('name','report_name','ref_doctype','module','is_standard','report_type','disabled','prepared_report','add_total_row','add_translate_data','disable_prepared_report_automation','query','report_script','javascript','json','reference_report','letter_head','snapshot_report','timeout'),'BINARY name')),
                 ('Page/report role assignments',functional_projection('tabHas Role',
