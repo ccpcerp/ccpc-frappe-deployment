@@ -105,8 +105,14 @@ def run():
             and all(frappe.db.exists('UOM',n) for n in UOMS)
             and not any(frappe.db.exists('UOM',n) for n in NEW),
             'Native predecessor not held or fixture reused')
-    previous=frappe.db.count('Scheduled Job Log',{'scheduled_job_type':METHOD})
-    require(previous==1,'Prior native scheduled execution missing')
+    # Scheduled Job Type autoname is not necessarily its method string.
+    prior_names=frappe.get_all('Scheduled Job Type',filters={'method':METHOD},pluck='name')
+    require(len(prior_names)==1,'Prior native scheduled job identity ambiguous')
+    prior_name=prior_names[0]
+    previous=frappe.db.count('Scheduled Job Log',{'scheduled_job_type':prior_name})
+    require(previous==1 and frappe.db.count('Scheduled Job Log',
+            {'scheduled_job_type':prior_name,'status':'Complete'})==1,
+            'Prior native scheduled execution missing or incomplete')
     frappe.db.sql("UPDATE `tabScheduled Job Type` SET stopped=1")
     require(not frappe.db.exists('Scheduled Job Type',{'method':EVENT}),'Fixture event exists')
     event=frappe.get_doc(dict(doctype='Scheduled Job Type',method=EVENT,
@@ -238,7 +244,7 @@ def run():
                 'Unresolved registered workers or queue lists')
         frappe.db.rollback()
         require(frappe.db.count('Scheduled Job Log',{'scheduled_job_type':event.name})==1
-                and frappe.db.count('Scheduled Job Log',{'scheduled_job_type':METHOD})==previous
+                and frappe.db.count('Scheduled Job Log',{'scheduled_job_type':prior_name})==previous
                 and all(frappe.db.exists('UOM',n) for n in UOMS+NEW),
                 'Data or schedule log drift during Docker drain')
         require(installation_inventory()==old,'Original installation queue changed')

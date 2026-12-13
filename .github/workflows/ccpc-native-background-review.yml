@@ -9,6 +9,7 @@ on:
       - scripts/background_manager/native_scheduler_fixture.py
       - scripts/background_manager/scheduler_cooperative_tail.py
       - scripts/background_manager/populated_docker_review.py
+      - scripts/background_manager/ci-runtime/**
       - scripts/background_manager/scheduler_runtime_review.py
 permissions:
   contents: read
@@ -232,18 +233,8 @@ jobs:
           test "$(git -C "$source/erpnext" rev-parse HEAD)" = 4048fb70e14d1843956fcdabb7c3cca75a1cbcdd
           git -C "$source/frappe" archive HEAD | tar -x -C "$build/frappe"
           git -C "$source/erpnext" archive HEAD | tar -x -C "$build/erpnext"
-          cat > "$build/Dockerfile" <<'DOCKER'
-          FROM python:3.14-slim
-          RUN apt-get -o Acquire::Retries=1 update && apt-get install -y --no-install-recommends git gcc pkg-config default-libmysqlclient-dev libcairo2 libpango-1.0-0 libpangoft2-1.0-0 && rm -rf /var/lib/apt/lists/*
-          RUN groupadd -g 1000 frappe && useradd -m -u 1000 -g 1000 frappe
-          WORKDIR /home/frappe/frappe-bench
-          COPY frappe apps/frappe
-          COPY erpnext apps/erpnext
-          RUN python -m venv env && env/bin/python -m pip install --timeout 30 --retries 1 -e apps/frappe -e apps/erpnext && env/bin/python -m pip check
-          RUN mkdir -p sites config logs && chown 1000:1000 sites config logs
-          RUN env/bin/python -I -B -c 'import frappe,erpnext,frappe.utils.scheduler; assert frappe.__file__.startswith("/home/frappe/frappe-bench/apps/frappe/") and erpnext.__file__.startswith("/home/frappe/frappe-bench/apps/erpnext/")'
-          ENTRYPOINT ["/home/frappe/frappe-bench/env/bin/python","-I","-B","/ccpc-scheduler/launcher.py"]
-          DOCKER
+          install -m 0644 "$GITHUB_WORKSPACE/scripts/background_manager/ci-runtime/Dockerfile" "$build/Dockerfile"
+          sha256sum "$build/Dockerfile"
           docker pull python:3.14-slim
           docker image inspect python:3.14-slim --format '{{.Id}} {{json .RepoDigests}}'
           docker build --pull=false -t ccpc-populated-docker:ci "$build"
