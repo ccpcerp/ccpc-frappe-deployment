@@ -427,37 +427,39 @@ def run():
                 and obj['State']['ExitCode']==0 and obj['State']['StartedAt']==proof['started_at']
                 and c.profile(obj)==profiles[scheduler] and locked() is None,
                 'In-flight scheduler exit identity or stale lock evidence differs')
-        # claim() intentionally rejects the writable host view. Reacquire
-        # from an isolated, unprivileged read-only container mount instead;
-        # no scheduler, site, database connection or network in this probe.
+        # The permanent shared lock and native FileLock have different
+        # lifecycles. FileLock 3.20.4 unlinks the native path on release.
+        # Never require a persistent native inode or recreate the shared lock.
         require(l.read_host_lock(bundle)==lock,'Scheduler lock bundle drift after exit')
         native_path=root/'config'/'scheduler_process'
-        st=native_path.stat()
-        require(not native_path.is_symlink() and [st.st_dev,st.st_ino]==proof['native_lock'],
-                'Native lock inode changed after exit')
+        require(not os.path.lexists(native_path),'Native lock path remains after exit')
+        require(network()==set(data.values())|{short,long},'Unexpected scheduler network member')
         reacquire_code=(
-            "import os,runpy,sys; from filelock import FileLock; "
+            "import os,runpy,sys,stat,fcntl; from filelock import FileLock,__version__; "
+            "assert __version__=='3.20.4', 'Unaudited native FileLock version'; "
             "assert os.getuid()==os.getgid()==1000 and os.getpid()==1; "
             "ns=runpy.run_path('/ccpc-scheduler/launcher.py',run_name='ccpc_lock_probe'); "
             "fd=ns['claim']('/ccpc-scheduler',tuple(map(int,sys.argv[1:5]))); "
             "p='/home/frappe/frappe-bench/config/scheduler_process'; "
-            "st=os.stat(p,follow_symlinks=False); "
-            "assert not os.path.islink(p) and (st.st_dev,st.st_ino)==tuple(map(int,sys.argv[5:])); "
+            "assert not os.path.lexists(p); "
             "native=FileLock(p); native.acquire(timeout=0); "
             "st=os.stat(p,follow_symlinks=False); "
-            "assert (st.st_dev,st.st_ino)==tuple(map(int,sys.argv[5:])); "
-            "native.release(); os.close(fd); print('EXACT-DUAL-LOCK-REACQUIRED',flush=True)")
+            "assert stat.S_ISREG(st.st_mode) and st.st_uid==1000 and st.st_nlink==1; "
+            "other=os.open(p,os.O_RDONLY|os.O_NOFOLLOW); "
+            "assert (os.fstat(other).st_dev,os.fstat(other).st_ino)==(st.st_dev,st.st_ino); "
+            "exec('try:\\n fcntl.flock(other,fcntl.LOCK_EX|fcntl.LOCK_NB)\\nexcept BlockingIOError:\\n pass\\nelse:\\n raise RuntimeError(\"Native contender unexpectedly acquired lock\")\\nfinally:\\n os.close(other)'); "
+            "assert native.is_locked and (os.stat(p).st_dev,os.stat(p).st_ino)==(st.st_dev,st.st_ino); "
+            "native.release(); assert not os.path.lexists(p); "
+            "os.close(fd); print('EXACT-DUAL-LOCK-REACQUIRED',flush=True)")
         result=docker('run','--rm','--name',prefix+'-lock-reacquire','--network','none',
               '--read-only','--cap-drop','ALL','--security-opt','no-new-privileges',
               '--user','1000:1000',
               '--mount',f'type=bind,src={bundle},dst={l.DEST},readonly',
               '--mount',f'type=bind,src={root/"config"},dst={c.BENCH}/config',
               '--entrypoint',l.PYTHON,image,'-I','-B','-c',reacquire_code,
-              *map(str,lock['directory']+lock['file']+proof['native_lock']))
-        require(result=='EXACT-DUAL-LOCK-REACQUIRED' and l.read_host_lock(bundle)==lock,
-                'Independent dual lock reacquisition failed')
-        st=native_path.stat()
-        require([st.st_dev,st.st_ino]==proof['native_lock'],'Native lock inode changed during probe')
+              *map(str,lock['directory']+lock['file']))
+        require(result=='EXACT-DUAL-LOCK-REACQUIRED' and l.read_host_lock(bundle)==lock
+                and not os.path.lexists(native_path),'Independent dual lock reacquisition failed')
         until(lambda: frappe.db.exists('Scheduled Job Log',{'scheduled_job_type':inflight.name,'status':'Complete'})
               and conn.hget('rq:job:'+inflight_jid,'status')==b'finished',
               'Admitted in-flight scheduling pass did not finish its job')
