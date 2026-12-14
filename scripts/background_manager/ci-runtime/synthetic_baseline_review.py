@@ -690,16 +690,59 @@ def run():
                  " WHERE defkey IN ('letter_head','default_letter_head_content')")),
                 ('Currency exchange settings',functional_projection('tabSingles',
                  ('doctype','field','value'),'BINARY field,BINARY value',
-                 " WHERE doctype='Currency Exchange Settings'")),
+                 " WHERE doctype='Currency Exchange Settings' AND field NOT IN ('creation','modified')")),
                 ('Currency request parameters',functional_projection('tabCurrency Exchange Settings Details',
                  ('parent','parenttype','parentfield','idx','key','value'),
                  'BINARY parent,BINARY parenttype,BINARY parentfield,idx')),
                 ('Currency response keys',functional_projection('tabCurrency Exchange Settings Result',
                  ('parent','parenttype','parentfield','idx','key'),
                  'BINARY parent,BINARY parenttype,BINARY parentfield,idx')))
+            # Single documents persist audit timestamps alongside settings.
+            # Independent installations must generate their own timestamps;
+            # keep exact field presence/multiplicity and validate their shape.
+            audit_query=("SELECT field,value FROM "+quoted('tabSingles')+
+                         " WHERE doctype='Currency Exchange Settings' AND field IN ('creation','modified')"
+                         " ORDER BY BINARY field")
+            audit_shape=[]
+            for database in (SOURCE,TARGET):
+                audit=[tuple(line.split('\t')) for line in sql(audit_query,database).splitlines()]
+                need(len(audit)==len({row[0] for row in audit}) and
+                     any(row[0]=='modified' and row[1]!='NULL' for row in audit),
+                     'Missing or duplicate currency audit timestamp')
+                from datetime import datetime
+                for field,value in audit:
+                    need(field in ('creation','modified'),'Unexpected currency audit field')
+                    if value=='NULL':
+                        need(field=='creation','Null currency modification timestamp')
+                    else:
+                        need(bool(re.fullmatch(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?',value)),
+                             'Invalid currency audit timestamp format')
+                        datetime.fromisoformat(value)
+                audit_shape.append([(field,value=='NULL') for field,value in audit])
+            need(audit_shape[0]==audit_shape[1],'Currency audit field presence differs')
+            print('PASS: native currency audit timestamp shape and field presence',flush=True)
             for label,query in letter_currency_projections:
                 expected=sql(query,SOURCE)
                 actual=sql(query,TARGET)
+                if label=='Currency exchange settings' and expected!=actual:
+                    # Report only known schema field names, not values or hashes.
+                    from collections import defaultdict
+                    def per_field(database):
+                        result=defaultdict(list)
+                        query=("SELECT field,SHA2(JSON_ARRAY(value),256) FROM "+quoted('tabSingles')+
+                               " WHERE doctype='Currency Exchange Settings' AND field NOT IN ('creation','modified')"
+                               " ORDER BY BINARY field,2")
+                        for line in sql(query,database).splitlines():
+                            field,digest=line.split('\t')
+                            result[field].append(digest)
+                        return result
+                    left,right=per_field(SOURCE),per_field(TARGET)
+                    differing={field for field in set(left)|set(right) if left[field]!=right[field]}
+                    reviewed={'name','owner','modified_by','docstatus','idx','disabled',
+                              'service_provider','api_endpoint','use_http','access_key','url','_user_tags',
+                              '_comments','_assign','_liked_by'}
+                    print('Currency settings mismatch fields: '+json.dumps(dict(
+                        known=sorted(differing & reviewed),unknown_count=len(differing-reviewed))),flush=True)
                 need(bool(expected) and actual==expected,'Native letterhead currency oracle differs: '+label)
                 print('PASS: native letterhead currency oracle '+label,flush=True)
             need(layout(TARGET)==original and layout(SOURCE)==original,
