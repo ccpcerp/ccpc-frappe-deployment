@@ -862,6 +862,26 @@ def run():
             for label,query,count in stock_projections:
                 expected=sql(query,SOURCE)
                 actual=sql(query,TARGET)
+                if actual!=expected and label=='Stock Singles':
+                    # Report field identifiers and row multiplicities only.
+                    # Keep values and hashes private, and retain exact oracle.
+                    from collections import Counter
+                    def stock_field_fingerprints(database):
+                        result={}
+                        for row in rows("SELECT field,SHA2(JSON_ARRAY(value),256) FROM "+
+                                        quoted(database)+"."+quoted('tabSingles')+
+                                        " WHERE doctype='Stock Settings' AND field NOT IN ('creation','modified')"):
+                            field,digest=row
+                            need(bool(re.fullmatch(r'[a-zA-Z0-9_]{1,140}',field)),
+                                 'Unexpected stock field identifier')
+                            result.setdefault(field,Counter())[digest]+=1
+                        return result
+                    left=stock_field_fingerprints(SOURCE)
+                    right=stock_field_fingerprints(TARGET)
+                    differences=[(field,sum(left.get(field,{}).values()),sum(right.get(field,{}).values()))
+                                 for field in sorted(left.keys()|right.keys())
+                                 if left.get(field)!=right.get(field)]
+                    print('Stock Singles differing fields: '+json.dumps(differences),flush=True)
                 need(bool(expected) and actual==expected and
                      (count is None or len(expected.splitlines())==count),'Native stock settings oracle differs: '+label)
                 print('PASS: native stock settings oracle '+label+' rows='+str(len(expected.splitlines())),flush=True)
