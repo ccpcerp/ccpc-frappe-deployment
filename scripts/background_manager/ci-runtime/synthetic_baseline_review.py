@@ -917,6 +917,52 @@ def run():
             need(sum(int(line.rsplit('\t',1)[1]) for line in inventory.splitlines())==0,
                  'Remaining property inventory differs')
             print('Remaining property categories: '+json.dumps(inventory.splitlines()),flush=True)
+            # Report structural residuals only. Counts are not content acceptance.
+            # The source is the untouched disposable install, never a data donor.
+            residual_source=counts(SOURCE)
+            residual_target=counts(TARGET)
+            need(residual_source==before, 'Source counts changed during reconstruction')
+            print('Residual table counts: '+json.dumps(
+                [(name,residual_source[name],residual_target[name]) for name in sorted(names)
+                 if residual_source[name]!=residual_target[name]]),flush=True)
+            # Compare singleton field/value multiplicities privately; omit only
+            # audit timestamps. Never emit values, hashes or arbitrary field names.
+            single_query=("SELECT doctype,field,SHA2(JSON_ARRAY(value),256) FROM "+
+                          quoted('tabSingles')+
+                          " WHERE field NOT IN ('creation','modified')"
+                          " ORDER BY BINARY doctype,BINARY field,3")
+            from collections import Counter, defaultdict
+            declared_singles={name for name, in rows(
+                "SELECT name FROM "+quoted(SOURCE)+"."+quoted('tabDocType')+
+                " WHERE issingle=1")}
+            def singleton_inventory(database):
+                result=defaultdict(Counter)
+                for line in sql(single_query,database).splitlines():
+                    doctype,field,digest=line.split('\t')
+                    need(doctype in declared_singles and
+                         bool(re.fullmatch(r'[A-Za-z0-9_]{1,140}',field)) and
+                         bool(re.fullmatch(r'[a-f0-9]{64}',digest)),
+                         'Unexpected singleton structural inventory')
+                    result[doctype][(field,digest)]+=1
+                return result
+            left,right=singleton_inventory(SOURCE),singleton_inventory(TARGET)
+            print('Residual singleton groups: '+json.dumps(
+                [(doctype,sum(left[doctype].values()),sum(right[doctype].values()),
+                  sum((left[doctype]-right[doctype]).values()),
+                  sum((right[doctype]-left[doctype]).values()))
+                 for doctype in sorted(left.keys()|right.keys())
+                 if left[doctype]!=right[doctype]]),flush=True)
+            # Counts distinguish missing/extra rows even when group totals match.
+            # Defaults may include identity-dependent keys; do not expose them.
+            default_query=("SELECT SHA2(JSON_ARRAY(parent,parenttype,defkey,defvalue),256) FROM "+
+                           quoted('tabDefaultValue')+" ORDER BY 1")
+            source_defaults=Counter(sql(default_query,SOURCE).splitlines())
+            target_defaults=Counter(sql(default_query,TARGET).splitlines())
+            print('Residual default value counts: '+json.dumps(dict(
+                source=sum(source_defaults.values()),target=sum(target_defaults.values()),
+                missing=sum((source_defaults-target_defaults).values()),
+                extra=sum((target_defaults-source_defaults).values()))),flush=True)
+            print('PASS: read-only residual structural inventory; differences are not accepted or copied',flush=True)
             need(layout(TARGET)==original and layout(SOURCE)==original,
                  'Native trade settings schema differs from fresh installation')
             print('PASS: native Buying Selling Stock Accounts Settings and Global property methods; no Global Defaults save; cleanup executed synchronously',flush=True)
