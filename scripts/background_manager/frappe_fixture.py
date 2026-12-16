@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -222,8 +223,29 @@ def run():
             'Native worker registration absent')
         until(lambda: frappe.db.get_value('Data Import',di.name,'status') in
               ('Success','Partial Success','Error','Timed Out'), 'Import did not finish')
-        require(frappe.db.get_value('Data Import',di.name,'status') == 'Success',
-                'Native Data Import failed')
+        status = frappe.db.get_value('Data Import', di.name, 'status')
+        if status != 'Success':
+            # Hosted synthetic fixture only: report bounded structural diagnostics.
+            # Do not print raw traceback messages, arguments, row values or locals.
+            failures = frappe.get_all('Data Import Log',
+                filters={'data_import': di.name, 'success': 0},
+                fields=['exception'], limit_page_length=3)
+            diagnostics = []
+            for failure in failures:
+                trace = failure.exception or ''
+                frames = re.findall(
+                    r'File "[^"\n]*/([A-Za-z0-9_.-]+\.py)", line ([0-9]+), in ([A-Za-z0-9_<>.]+)',
+                    trace)
+                types = re.findall(
+                    r'^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Warning))(?::|$)',
+                    trace, re.MULTILINE)
+                diagnostics.append({'frames': frames[-8:],
+                    'exception_type': types[-1] if types else 'unclassified'})
+            print('Native import failure evidence:', json.dumps({
+                'status': status,
+                'log_count': frappe.db.count('Data Import Log', {'data_import': di.name}),
+                'failed_rows': diagnostics}), flush=True)
+        require(status == 'Success', 'Native Data Import failed')
         logs = frappe.get_all('Data Import Log',filters={'data_import':di.name},
                               fields=['success','docname'])
         require(len(logs)==2 and all(x.success for x in logs)
