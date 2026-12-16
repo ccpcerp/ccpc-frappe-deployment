@@ -5,6 +5,8 @@ Scope: GitHub-hosted disposable Phase 3 review, no DEVELOPMENT/PRODUCTION or pro
 
 ## Actual evidence
 
+**Latest checkpoint (2026-12-16):** [native run 49713700128](https://github.com/ccpcerp/ccpc-frappe-deployment/actions/runs/49713700128) at `800f243` confirmed all 84 DefaultValue records and 29 additional singleton rows (Bulk Update 10, System Console 10, Ledger Health Monitor 9), earlier independent comparisons and target credential revocation. Overall run failed later during native Data Import on the original synthetic site; duplicate prevention and worker receipt passed, but terminal status was not Success. Regression run 49713700121 passed. Diagnostic-only commit `f9046bb6ec83737140b775ac6c70c0663588c859` retains every acceptance gate and adds bounded structural failure diagnostics, without raw exception messages or row data. [Native rerun 49717751846](https://github.com/ccpcerp/ccpc-frappe-deployment/actions/runs/49717751846) pending acceptance. Current handoff controls continuation; 22 singleton groups remain, and full restored-site lifecycle, actual patch acceptance and cache publication remain held.
+
 - Source inventory: deployment PR47 commit 6707c5df6bc69c3b4af2e19545a4d1af8c472bc4, [native run 49078012577](https://github.com/ccpcerp/ccpc-frappe-deployment/actions/runs/49078012577), job 150966965637.
 - Exact Frappe 988e54f3c4c291e2077a83809663f123731abe76 and ERPNext 4048fb70e14d1843956fcdabb7c3cca75a1cbcdd; pre-wizard site.
 - Actual 737 base tables, 5 native sequence definitions, 76 nonempty base tables, 21162 total rows in the observed source. Counts are observed at one run, not universal expected constants.
