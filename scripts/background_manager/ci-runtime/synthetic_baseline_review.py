@@ -1136,6 +1136,24 @@ def run():
                 need(len(expected.splitlines())==count and sql(query,TARGET)==expected,
                      'Native naming website singleton oracle differs: '+dt)
                 print('PASS: native naming website singleton oracle '+dt+' rows='+str(count),flush=True)
+            # Diagnose only reviewed field identities and mismatch counts, never values.
+            for dt in ('Security Settings','Website Script','Geolocation Settings'):
+                allowed={name for name, in rows("SELECT fieldname FROM "+quoted(SOURCE)+"."+quoted('tabDocField')+
+                    " WHERE parent='"+dt+"'")}|{'name','owner','modified_by','docstatus','idx'}
+                projection=("SELECT field,SHA2(JSON_ARRAY(value),256) FROM "+quoted('tabSingles')+
+                    " WHERE doctype='"+dt+"' AND field NOT IN ('creation','modified') ORDER BY BINARY field,2")
+                def security_inventory(database):
+                    result=defaultdict(Counter)
+                    for line in sql(projection,database).splitlines():
+                        key,digest=line.split('\t')
+                        need(key in allowed and bool(re.fullmatch(r'[a-f0-9]{64}',digest)),
+                             'Unexpected security singleton projection field')
+                        result[key][digest]+=1
+                    return result
+                a,b=security_inventory(SOURCE),security_inventory(TARGET)
+                print('Residual security integration fields '+dt+': '+json.dumps(
+                    [(key,sum((a[key]-b[key]).values()),sum((b[key]-a[key]).values()))
+                     for key in sorted(a.keys()|b.keys()) if a[key]!=b[key]]),flush=True)
             for dt,count in (('Security Settings',8),('Website Script',6),('Geolocation Settings',9)):
                 query=functional_projection('tabSingles',('doctype','field','value'),
                     'BINARY doctype,BINARY field,BINARY value',
