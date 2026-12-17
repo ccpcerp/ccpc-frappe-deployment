@@ -1190,6 +1190,24 @@ def run():
                 need(len(expected.splitlines())==count and sql(query,TARGET)==expected,
                      'Native disabled provider singleton oracle differs: '+dt)
                 print('PASS: native disabled provider singleton oracle '+dt+' rows='+str(count),flush=True)
+            # Diagnose only reviewed field identities and mismatch counts, never values.
+            for dt in ('LDAP Settings','Push Notification Settings'):
+                allowed={name for name, in rows("SELECT fieldname FROM "+quoted(SOURCE)+"."+quoted('tabDocField')+
+                    " WHERE parent='"+dt+"'")}|{'name','owner','modified_by','docstatus','idx'}
+                projection=("SELECT field,SHA2(JSON_ARRAY(value),256) FROM "+quoted('tabSingles')+
+                    " WHERE doctype='"+dt+"' AND field NOT IN ('creation','modified') ORDER BY BINARY field,2")
+                def identity_inventory(database):
+                    result=defaultdict(Counter)
+                    for line in sql(projection,database).splitlines():
+                        key,digest=line.split('\t')
+                        need(key in allowed and bool(re.fullmatch(r'[a-f0-9]{64}',digest)),
+                             'Unexpected identity singleton projection field')
+                        result[key][digest]+=1
+                    return result
+                a,b=identity_inventory(SOURCE),identity_inventory(TARGET)
+                print('Residual disabled identity fields '+dt+': '+json.dumps(
+                    [(key,sum((a[key]-b[key]).values()),sum((b[key]-a[key]).values()))
+                     for key in sorted(a.keys()|b.keys()) if a[key]!=b[key]]),flush=True)
             for dt,count in (('LDAP Settings',32),('Push Notification Settings',8)):
                 query=functional_projection('tabSingles',('doctype','field','value'),
                     'BINARY doctype,BINARY field,BINARY value',
