@@ -1154,10 +1154,30 @@ def run():
                 print('Residual security integration fields '+dt+': '+json.dumps(
                     [(key,sum((a[key]-b[key]).values()),sum((b[key]-a[key]).values()))
                      for key in sorted(a.keys()|b.keys()) if a[key]!=b[key]]),flush=True)
-            for dt,count in (('Security Settings',8),('Website Script',6),('Geolocation Settings',9)):
+            # The pinned native security_txt property generates a UTC expiry
+            # one year from save time when public_expires is unset. Compare all
+            # static content exactly and validate each independent expiry.
+            from datetime import datetime, timedelta, timezone
+            def security_text(database):
+                raw=sql("SELECT HEX(value) FROM "+quoted('tabSingles')+
+                    " WHERE doctype='Security Settings' AND field='security_txt'",database)
+                need(bool(re.fullmatch(r'[0-9A-F]+',raw)),'Invalid security text inventory')
+                value=bytes.fromhex(raw).decode('utf-8')
+                match=re.fullmatch(r'(.*\nExpires: )(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\n',value,re.DOTALL)
+                need(match is not None,'Invalid native security text expiry format')
+                expiry=datetime.strptime(match.group(2),'%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+                now=datetime.now(timezone.utc)
+                need(timedelta(days=364)<expiry-now<timedelta(days=367),
+                     'Native security text expiry outside fresh fixture window')
+                return match.group(1)
+            need(security_text(SOURCE)==security_text(TARGET),'Native security text static content differs')
+            print('PASS: native security text static content and independent expiry',flush=True)
+            for dt,count in (('Security Settings',7),('Website Script',6),('Geolocation Settings',9)):
+                where=" WHERE doctype='"+dt+"' AND field NOT IN ('creation','modified')"
+                if dt=='Security Settings':
+                    where+=" AND field!='security_txt'"
                 query=functional_projection('tabSingles',('doctype','field','value'),
-                    'BINARY doctype,BINARY field,BINARY value',
-                    " WHERE doctype='"+dt+"' AND field NOT IN ('creation','modified')")
+                    'BINARY doctype,BINARY field,BINARY value',where)
                 expected=sql(query,SOURCE)
                 need(len(expected.splitlines())==count and sql(query,TARGET)==expected,
                      'Native security integration singleton oracle differs: '+dt)
