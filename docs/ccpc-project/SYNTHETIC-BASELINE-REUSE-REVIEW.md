@@ -5,6 +5,8 @@ Scope: GitHub-hosted disposable Phase 3 review, no DEVELOPMENT/PRODUCTION or pro
 
 ## Actual evidence
 
+ **Accepted security integration:** commit 7dfd0d9c3995b5060f4da74db5348b109b508e2f native run 49970327563 and regression 49970327573 both SUCCESS. Actual logs confirm 7 static Security Settings rows and independently validated generated security text expiry, Website Script 6, Geolocation Settings 9. 34/49 groups accepted; raw residual inventory still includes the expected generated security timestamp difference. No live changes. 
+
  **Security oracle follow-up:** run 49821271914 identified only security_txt mismatch; Website Script and Geolocation exact, regression 49821270951 passed. Pinned Frappe controller derives expiry from current time plus one year when unset. Commit 7dfd0d9c3995b5060f4da74db5348b109b508e2f verifies exact static text and separately validates UTC expiry within 364–367 days of fresh fixture execution; other 22 rows remain exact. Pending native acceptance; no live changes. 
 
 **Latest failure follow-up:** Native49819875084/job153499027613 failed at Security Settings exact oracle; native bootstrap marker passed, residual inventory shows 8/8 security rows with one differing value, Website Script and Geolocation absent from residual inventory (individual acceptance not reached). Regression49819875412 passed. Diagnostic-only commit 1725da2f66135a0e0e36ff8740efeb5205228291/blob e109d1dc038e48cbd47a6604b82a6d6803f16eff adds field-name/count-only mismatch diagnostics, retaining all exact comparisons. New push runs []. Root cause unconfirmed; 31/49 accepted at previous head. No live changes.
