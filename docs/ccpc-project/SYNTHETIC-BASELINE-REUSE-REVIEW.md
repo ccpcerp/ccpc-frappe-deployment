@@ -5,6 +5,8 @@ Scope: GitHub-hosted disposable Phase 3 review, no DEVELOPMENT/PRODUCTION or pro
 
 ## Actual evidence
 
+ **Provider acceptance and next stage:** 49714e352b1658986b6627b79c44514fc3b182c8 native 49977515400 and regression 49977515452 SUCCESS; Google 11 and SMS 9 exact. 36/49 accepted. Next commit 613fa5f736aa2e761253c65928e54f47d9bc7036 adds disabled LDAP 32 and push relay 8, native validation enabled, LDAP connection and HTTP/email/enqueue guards, no credentials or endpoints, repeat and protected snapshots, exact independent comparison. Pending acceptance. OAuth settings deferred for review of native dynamic registration default; no live changes. 
+
  **Accepted security integration:** commit 7dfd0d9c3995b5060f4da74db5348b109b508e2f native run 49970327563 and regression 49970327573 both SUCCESS. Actual logs confirm 7 static Security Settings rows and independently validated generated security text expiry, Website Script 6, Geolocation Settings 9. 34/49 groups accepted; raw residual inventory still includes the expected generated security timestamp difference. No live changes. 
 
  **Security oracle follow-up:** run 49821271914 identified only security_txt mismatch; Website Script and Geolocation exact, regression 49821270951 passed. Pinned Frappe controller derives expiry from current time plus one year when unset. Commit 7dfd0d9c3995b5060f4da74db5348b109b508e2f verifies exact static text and separately validates UTC expiry within 364–367 days of fresh fixture execution; other 22 rows remain exact. Pending native acceptance; no live changes. 
