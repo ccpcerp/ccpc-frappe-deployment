@@ -1264,7 +1264,24 @@ def run():
                 need(len(expected.splitlines())==count and sql(query,TARGET)==expected,
                      'Native domain metadata singleton oracle differs: '+dt)
                 print('PASS: native domain metadata singleton oracle '+dt+' rows='+str(count),flush=True)
-            app_query=functional_projection('tabSingles',('doctype','field','value'),\n                'BINARY doctype,BINARY field,BINARY value',\n                " WHERE doctype='Installed Applications' AND field NOT IN ('creation','modified')")\n            expected=sql(app_query,SOURCE)\n            need(len(expected.splitlines())==5 and sql(app_query,TARGET)==expected,\n                 'Native installed applications singleton oracle differs')\n            print('PASS: native installed applications singleton oracle rows=5',flush=True)\n            child_query=functional_projection('tabInstalled Application',\n                ('parent','parenttype','parentfield','idx','app_name','app_version',\n                 'git_branch','has_setup_wizard','is_setup_complete'),\n                'BINARY parent,BINARY parenttype,BINARY parentfield,idx,BINARY app_name')\n            source_children=sql(child_query,SOURCE)\n            target_children=sql(child_query,TARGET)\n            need(source_children==target_children and\n                 len(source_children.splitlines())==2,\n                 'Native installed application child version/status oracle differs')\n            print('PASS: native installed application children rows=2',flush=True)\n            all_defaults=functional_projection('tabDefaultValue',('parent','parenttype','parentfield','defkey','defvalue'),
+            app_query=functional_projection('tabSingles',('doctype','field','value'),
+                'BINARY doctype,BINARY field,BINARY value',
+                " WHERE doctype='Installed Applications' AND field NOT IN ('creation','modified')")
+            expected=sql(app_query,SOURCE)
+            need(len(expected.splitlines())==5 and sql(app_query,TARGET)==expected,
+                 'Native installed applications singleton oracle differs')
+            print('PASS: native installed applications singleton oracle rows=5',flush=True)
+            child_query=functional_projection('tabInstalled Application',
+                ('parent','parenttype','parentfield','idx','app_name','app_version',
+                 'git_branch','has_setup_wizard','is_setup_complete'),
+                'BINARY parent,BINARY parenttype,BINARY parentfield,idx,BINARY app_name')
+            source_children=sql(child_query,SOURCE)
+            target_children=sql(child_query,TARGET)
+            need(source_children==target_children and
+                 len(source_children.splitlines())==2,
+                 'Native installed application child version/status oracle differs')
+            print('PASS: native installed application children rows=2',flush=True)
+            all_defaults=functional_projection('tabDefaultValue',('parent','parenttype','parentfield','defkey','defvalue'),
                 'BINARY parent,BINARY parenttype,BINARY parentfield,BINARY defkey,BINARY defvalue')
             expected=sql(all_defaults,SOURCE)
             need(len(expected.splitlines())==84 and sql(all_defaults,TARGET)==expected,
