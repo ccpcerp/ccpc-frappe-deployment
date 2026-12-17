@@ -5,6 +5,8 @@ Scope: GitHub-hosted disposable Phase 3 review, no DEVELOPMENT/PRODUCTION or pro
 
 ## Actual evidence
 
+ **OAuth acceptance:** dd3269b native 49998434408 and regression 49998434429 SUCCESS; 22 exact rows. 47/49 accepted. Next 02f9f2879df2d9f0003e724e0a64b267f9eb7df1 tests Domain Settings 5 with native save only if no active domains or domain hooks, exact role/module/domain/child snapshots and independent oracle. Fail closed if hooks exist; inspect pinned hook inventory before further changes. Installed Applications native update_versions requires child provenance and System Settings setup_complete comparison. No live changes. 
+
  **Authorization acceptance:** 505f64d native 49997012484 and regression 49997012469 SUCCESS; Authorization Control 5 exact. 45/49 accepted. Next dd3269b2f5bcf214064ed0b73d7032b841358f8d reconstructs OAuth Provider Settings 6 and OAuth Settings 16 in isolated synthetic fixture only. Pinned native dynamic registration and metadata defaults are enabled; consent bypass remains off, no public origins, client/token/code/social login snapshots unchanged, no external requests. This is not a live security policy or ingress approval. Pending acceptance. Domain and Installed Applications remain. 
 
  **Booking banking acceptance:** 9d2ac27 native 49995312880 and regression 49995312958 SUCCESS; Appointment Booking 15 and Plaid 11 exact. 44/49 accepted. Next 505f64d60738a2652f1d9ae213911118af886c8d reconstructs Authorization Control 5 metadata rows, no Authorization Rule or attachment changes, native save and exact oracle. Pending acceptance. No live changes. 
