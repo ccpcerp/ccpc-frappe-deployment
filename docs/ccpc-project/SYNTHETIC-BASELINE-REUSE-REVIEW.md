@@ -5,6 +5,8 @@ Scope: GitHub-hosted disposable Phase 3 review, no DEVELOPMENT/PRODUCTION or pro
 
 ## Actual evidence
 
+ **Authorization acceptance:** 505f64d native 49997012484 and regression 49997012469 SUCCESS; Authorization Control 5 exact. 45/49 accepted. Next dd3269b2f5bcf214064ed0b73d7032b841358f8d reconstructs OAuth Provider Settings 6 and OAuth Settings 16 in isolated synthetic fixture only. Pinned native dynamic registration and metadata defaults are enabled; consent bypass remains off, no public origins, client/token/code/social login snapshots unchanged, no external requests. This is not a live security policy or ingress approval. Pending acceptance. Domain and Installed Applications remain. 
+
  **Booking banking acceptance:** 9d2ac27 native 49995312880 and regression 49995312958 SUCCESS; Appointment Booking 15 and Plaid 11 exact. 44/49 accepted. Next 505f64d60738a2652f1d9ae213911118af886c8d reconstructs Authorization Control 5 metadata rows, no Authorization Rule or attachment changes, native save and exact oracle. Pending acceptance. No live changes. 
 
  **Utility acceptance:** 7a187ac native 49993979717 and regression 49993979808 SUCCESS; Rename Tool 7, SMS Center 15, Video Settings 8 exact. 42/49 accepted. Next 9d2ac27c78324480849d47cec33c5725f2668640 reconstructs Appointment Booking Settings 15 and Plaid Settings 11 with disabled scheduling, portal, reminders and bank synchronization, blank credentials and child inputs, native validation and exact independent oracle. Pending acceptance. Authorization Control inherited attachment hook reviewed; remaining OAuth, Domain and Installed Applications require dedicated review. No live changes. 
