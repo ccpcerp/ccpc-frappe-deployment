@@ -5,6 +5,8 @@ Scope: GitHub-hosted disposable Phase 3 review, no DEVELOPMENT/PRODUCTION or pro
 
 ## Actual evidence
 
+ **Utility acceptance:** 7a187ac native 49993979717 and regression 49993979808 SUCCESS; Rename Tool 7, SMS Center 15, Video Settings 8 exact. 42/49 accepted. Next 9d2ac27c78324480849d47cec33c5725f2668640 reconstructs Appointment Booking Settings 15 and Plaid Settings 11 with disabled scheduling, portal, reminders and bank synchronization, blank credentials and child inputs, native validation and exact independent oracle. Pending acceptance. Authorization Control inherited attachment hook reviewed; remaining OAuth, Domain and Installed Applications require dedicated review. No live changes. 
+
  **Website acceptance:** 2d981ce native 49992252891 and regression 49992252879 SUCCESS; 43 exact rows. 39/49 accepted. Next 7a187acd7d1da4f78af6b9c2e6854e6979ed8270 reconstructs Rename Tool 7, SMS Center 15, Video Settings 8 with native validation and empty inputs, disabled tracking, no outbound requests or jobs, exact oracle. Pending acceptance. GitHub code search located remaining ERPNext controllers; pinned source verified for these three and Authorization Control. No live changes. 
 
  **LDAP and relay acceptance:** cdf349c native 49987588524 and regression 49987588488 SUCCESS; exact LDAP 32 and push relay 8, no residual differences. 38/49 accepted. Next website settings commit 2d981ce6eb7a0b1ce4daa12a8493afa59887eed6 tests 43 exact rows with native validation, disabled indexing/signup, blank external credentials and content, child and protected snapshots, no outbound requests. Pending acceptance. Other unresolved controllers require source location review. No live changes. 
