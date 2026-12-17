@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-18 — Nested SQL delimiter correction
+
+Native run 50065737024 failed at outer Python parsing; regression 50065737118 passed. Found unescaped double quotes in six SQL source lines inside the embedded bootstrap string. Escaped all affected delimiters in 5d1ca018dce3b9e36e05874fca729657eb3acf8a without changing SQL or acceptance assertions. Native acceptance remains pending, 48/49. No live server changes.
+
 ## 2026-12-17 — Installed Applications integration correction
 
 Native run 50002952371 failed with embedded Python SyntaxError before database assertions. Regression 50002952417 passed. Correction 312e1fe28bc35239cbb1bc67b9213ecbd1c909e0 replaces malformed context-manager continuations with parenthesized syntax and checks persisted setup status before creating app rows (native is_setup_complete uses all() on an empty list). Acceptance remains 48/49; inspect new exact-code native run before acceptance. No live server operations.
