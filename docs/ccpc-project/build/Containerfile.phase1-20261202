@@ -1,0 +1,299 @@
+# Candidate-only recipe. Pass the reviewed linux/amd64 Python 3.14.2 slim-bookworm image by digest.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE} AS base
+
+COPY resources/core/nginx/nginx-template.conf /templates/nginx/frappe.conf.template
+COPY resources/core/nginx/nginx-entrypoint.sh /usr/local/bin/nginx-entrypoint.sh
+COPY resources/core/nginx/security_headers.conf /etc/nginx/snippets/security_headers.conf
+
+ARG WKHTMLTOPDF_VERSION=0.12.6.1-3
+ARG WKHTMLTOPDF_DISTRO=bookworm
+ARG INSTALL_CHROMIUM=true
+
+ARG NODE_VERSION=24.13.0
+ARG BENCH_VERSION=5.31.0
+ARG YARN_VERSION=1.22.22
+ENV NVM_DIR=/home/frappe/.nvm
+ENV PATH=${NVM_DIR}/versions/node/v${NODE_VERSION}/bin/:${PATH}
+
+RUN useradd -ms /bin/bash frappe \
+    && apt-get update \
+    && apt-get install --no-install-recommends -y \
+    curl \
+    git \
+    vim \
+    nginx \
+    gettext-base \
+    file \
+    # weasyprint dependencies
+    libpango-1.0-0 \
+    libharfbuzz0b \
+    libpangoft2-1.0-0 \
+    libpangocairo-1.0-0 \
+    # For backups
+    restic \
+    gpg \
+    # MariaDB
+    mariadb-client \
+    less \
+    # Postgres
+    libpq-dev \
+    postgresql-client \
+    # For healthcheck
+    wait-for-it \
+    jq \
+    # For MIME type detection
+    media-types \
+    # NodeJS
+    && mkdir -p ${NVM_DIR} \
+    && curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.5/install.sh | bash \
+    && . ${NVM_DIR}/nvm.sh \
+    && nvm install ${NODE_VERSION} \
+    && nvm use v${NODE_VERSION} \
+    && npm install -g yarn@${YARN_VERSION} \
+    && corepack enable pnpm \
+    && nvm alias default v${NODE_VERSION} \
+    && rm -rf ${NVM_DIR}/.cache \
+    && echo 'export NVM_DIR="/home/frappe/.nvm"' >>/home/frappe/.bashrc \
+    && echo '[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"  # This loads nvm' >>/home/frappe/.bashrc \
+    && echo '[ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"  # This loads nvm bash_completion' >>/home/frappe/.bashrc \
+    # Install wkhtmltopdf with patched qt
+    && if [ "$(uname -m)" = "aarch64" ]; then export ARCH=arm64; fi \
+    && if [ "$(uname -m)" = "x86_64" ]; then export ARCH=amd64; fi \
+    && downloaded_file=wkhtmltox_${WKHTMLTOPDF_VERSION}.${WKHTMLTOPDF_DISTRO}_${ARCH}.deb \
+    && curl -sLO https://github.com/wkhtmltopdf/packaging/releases/download/$WKHTMLTOPDF_VERSION/$downloaded_file \
+    && apt-get install -y ./$downloaded_file \
+    && rm $downloaded_file \
+    # Chromium
+    && if [ "$INSTALL_CHROMIUM" != "false" ]; then \
+        DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y \
+        chromium-headless-shell; \
+    fi \
+    # Clean up
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -fr /etc/nginx/sites-enabled/default \
+    && mkdir -p /etc/nginx/snippets \
+    && pip3 install frappe-bench==${BENCH_VERSION} \
+    # Fixes for non-root nginx and logs to stdout
+    && sed -i '/user www-data/d' /etc/nginx/nginx.conf \
+    && ln -sf /dev/stdout /var/log/nginx/access.log && ln -sf /dev/stderr /var/log/nginx/error.log \
+    && touch /run/nginx.pid \
+    && chown -R frappe:frappe /etc/nginx/conf.d \
+    && chown -R frappe:frappe /etc/nginx/nginx.conf \
+    && chown -R frappe:frappe /etc/nginx/snippets \
+    && chown -R frappe:frappe /var/log/nginx \
+    && chown -R frappe:frappe /var/lib/nginx \
+    && chown -R frappe:frappe /run/nginx.pid \
+    && chmod 755 /usr/local/bin/nginx-entrypoint.sh \
+    && chmod 644 /templates/nginx/frappe.conf.template
+
+
+FROM base AS builder
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y \
+        # Git source is staged locally; no SSH client required here.
+    # For frappe framework
+    wget \
+    #for building arm64 binaries
+    libcairo2-dev \
+    libpango1.0-dev \
+    libjpeg-dev \
+    libgif-dev \
+    librsvg2-dev \
+    # For psycopg2
+    libpq-dev \
+    # Other
+    libffi-dev \
+    liblcms2-dev \
+    libldap2-dev \
+    libmariadb-dev \
+    libsasl2-dev \
+    libtiff5-dev \
+    libwebp-dev \
+    pkg-config \
+    redis-tools \
+    rlwrap \
+    tk8.6-dev \
+    cron \
+    # For pandas
+    gcc \
+    build-essential \
+    libbz2-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+USER frappe
+
+ARG FRAPPE_BRANCH=ccpc-pinned
+ARG FRAPPE_PATH=https://github.com/frappe/frappe.git
+ARG EXPECTED_FRAPPE_SHA
+ARG EXPECTED_ERPNEXT_SHA
+ARG EXPECTED_ERPNEXT_PATCH_SHA
+ARG EXPECTED_ERPNEXT_OVERLAY_STATE_SHA
+ARG EXPECTED_CCPC_SHA
+ARG CACHE_BUST=""
+
+COPY --chown=frappe:frappe \
+  resources/patches/erpnext-v16.34.2-ccpc.patch \
+  /opt/frappe/erpnext-v16.34.2-ccpc.patch
+
+COPY --chown=frappe:frappe source-repos /opt/ccpc-sources
+COPY --chown=frappe:frappe candidate-apps.json /opt/frappe/apps.json
+
+RUN : "${CACHE_BUST}" && \
+  # Bench 5.31.0 assumes mounted Git repos have a working tree. Present normal HTTPS
+  # URLs to Bench and redirect only these exact clone URLs to pinned local bare repos.
+  export GIT_CONFIG_COUNT=3 && \
+  export GIT_CONFIG_KEY_0=url.file:///opt/ccpc-sources/frappe.insteadOf GIT_CONFIG_VALUE_0=https://github.com/frappe/frappe.git && \
+  export GIT_CONFIG_KEY_1=url.file:///opt/ccpc-sources/erpnext.insteadOf GIT_CONFIG_VALUE_1=https://github.com/frappe/erpnext.git && \
+  export GIT_CONFIG_KEY_2=url.file:///opt/ccpc-sources/ccpcerp.insteadOf GIT_CONFIG_VALUE_2=https://github.com/ccpcerp/ccpcerp.git && \
+  test "${FRAPPE_PATH}" = "https://github.com/frappe/frappe.git" && \
+  test "$(git ls-remote --heads "${FRAPPE_PATH}" ccpc-pinned | cut -f1)" = "${EXPECTED_FRAPPE_SHA}" && \
+  test "$(git ls-remote --heads https://github.com/frappe/erpnext.git ccpc-pinned | cut -f1)" = "${EXPECTED_ERPNEXT_SHA}" && \
+  test "$(git ls-remote --heads https://github.com/ccpcerp/ccpcerp.git ccpc-pinned | cut -f1)" = "${EXPECTED_CCPC_SHA}" && \
+  export APP_INSTALL_ARGS="" && \
+  if [ -f /opt/frappe/apps.json ] && [ -s /opt/frappe/apps.json ]; then \
+    export APP_INSTALL_ARGS="--apps_path=/opt/frappe/apps.json"; \
+  fi && \
+  bench init ${APP_INSTALL_ARGS}\
+    --frappe-branch=${FRAPPE_BRANCH} \
+    --frappe-path=${FRAPPE_PATH} \
+    --no-procfile \
+    --no-backups \
+    --skip-redis-config-generation \
+    --verbose \
+    /home/frappe/frappe-bench && \
+  cd /home/frappe/frappe-bench && \
+  for app_spec in \
+      "frappe:${EXPECTED_FRAPPE_SHA}" \
+      "erpnext:${EXPECTED_ERPNEXT_SHA}" \
+      "ccpcerp:${EXPECTED_CCPC_SHA}"; do \
+    app_name="${app_spec%%:*}"; \
+    expected_sha="${app_spec#*:}"; \
+    actual_sha="$(git -C "apps/${app_name}" rev-parse HEAD)"; \
+    echo "Verifying ${app_name}: expected=${expected_sha} actual=${actual_sha}"; \
+    if [ -z "${expected_sha}" ] || [ "${actual_sha}" != "${expected_sha}" ]; then \
+      echo "ERROR: ${app_name} does not match the approved release commit" >&2; \
+      exit 1; \
+    fi; \
+  done && \
+  pre_overlay_changes="$(git -C apps/erpnext diff --name-only HEAD -- | LC_ALL=C sort)" && \
+  if [ -n "${pre_overlay_changes}" ]; then \
+    echo "ERPNext tracked changes created during bench init:"; \
+    printf '%s\n' "${pre_overlay_changes}"; \
+  fi && \
+  for changed_file in ${pre_overlay_changes}; do \
+    case "${changed_file}" in \
+      banking/yarn.lock) \
+        ;; \
+      *) \
+        echo "ERROR: bench init changed unexpected ERPNext tracked file: ${changed_file}" >&2; \
+        exit 1; \
+        ;; \
+    esac; \
+  done && \
+  git -C apps/erpnext reset --hard "${EXPECTED_ERPNEXT_SHA}" && \
+  normalized_sha="$(git -C apps/erpnext rev-parse HEAD)" && \
+  if [ "${normalized_sha}" != "${EXPECTED_ERPNEXT_SHA}" ] || ! git -C apps/erpnext diff --quiet HEAD --; then \
+    echo "ERROR: ERPNext tracked tree is not pristine after normalization" >&2; \
+    exit 1; \
+  fi && \
+  echo "ERPNext tracked tree normalized to ${normalized_sha}" && \
+  patch_file="/opt/frappe/erpnext-v16.34.2-ccpc.patch" && \
+  actual_patch_file_sha="$(sha256sum "${patch_file}" | awk '{print $1}')" && \
+  echo "Verifying ERPNext patch file: expected=${EXPECTED_ERPNEXT_PATCH_SHA} actual=${actual_patch_file_sha}" && \
+  if [ -z "${EXPECTED_ERPNEXT_PATCH_SHA}" ] || [ "${actual_patch_file_sha}" != "${EXPECTED_ERPNEXT_PATCH_SHA}" ]; then \
+    echo "ERROR: ERPNext CCPC patch file does not match the approved patch" >&2; \
+    exit 1; \
+  fi && \
+  git -C apps/erpnext apply --check "${patch_file}" && \
+  git -C apps/erpnext apply "${patch_file}" && \
+  git -C apps/erpnext diff --check && \
+  changed_files="$(git -C apps/erpnext diff --name-only HEAD -- | LC_ALL=C sort)" && \
+  expected_files="$(printf '%s\n' \
+      banking/yarn.lock \
+      erpnext/stock/doctype/item/item.json \
+      erpnext/stock/doctype/item/item.py | LC_ALL=C sort)" && \
+  if [ "${changed_files}" != "${expected_files}" ]; then \
+    echo "ERROR: ERPNext protected-file set does not match the approved overlay" >&2; \
+    printf 'Expected:\n%s\nActual:\n%s\n' "${expected_files}" "${changed_files}" >&2; \
+    exit 1; \
+  fi && \
+  actual_overlay_state_sha="$(for overlay_file in ${expected_files}; do file_sha="$(sha256sum "apps/erpnext/${overlay_file}" | awk '{print $1}')"; printf '%s  %s\n' "${file_sha}" "${overlay_file}"; done | sha256sum | awk '{print $1}')" && \
+  echo "Verifying ERPNext applied overlay state: expected=${EXPECTED_ERPNEXT_OVERLAY_STATE_SHA} actual=${actual_overlay_state_sha}" && \
+  if [ -z "${EXPECTED_ERPNEXT_OVERLAY_STATE_SHA}" ] || [ "${actual_overlay_state_sha}" != "${EXPECTED_ERPNEXT_OVERLAY_STATE_SHA}" ]; then \
+    echo "ERROR: applied ERPNext overlay content does not match the validated state" >&2; \
+    exit 1; \
+  fi && \
+  bench setup requirements --node && \
+  bench build && \
+  post_build_changed_files="$(git -C apps/erpnext diff --name-only HEAD -- | LC_ALL=C sort)" && \
+  if [ "${post_build_changed_files}" != "${expected_files}" ]; then \
+    echo "ERROR: frontend setup changed the approved ERPNext tracked-file set" >&2; \
+    printf 'Expected:\n%s\nActual:\n%s\n' "${expected_files}" "${post_build_changed_files}" >&2; \
+    exit 1; \
+  fi && \
+  post_build_overlay_state_sha="$(for overlay_file in ${expected_files}; do file_sha="$(sha256sum "apps/erpnext/${overlay_file}" | awk '{print $1}')"; printf '%s  %s\n' "${file_sha}" "${overlay_file}"; done | sha256sum | awk '{print $1}')" && \
+  echo "Verifying ERPNext overlay state after frontend build: expected=${EXPECTED_ERPNEXT_OVERLAY_STATE_SHA} actual=${post_build_overlay_state_sha}" && \
+  if [ "${post_build_overlay_state_sha}" != "${EXPECTED_ERPNEXT_OVERLAY_STATE_SHA}" ]; then \
+    echo "ERROR: frontend setup changed the approved ERPNext overlay content" >&2; \
+    exit 1; \
+  fi && \
+  test "$(git -C apps/frappe rev-parse HEAD)" = "${EXPECTED_FRAPPE_SHA}" && \
+  test "$(git -C apps/ccpcerp rev-parse HEAD)" = "${EXPECTED_CCPC_SHA}" && \
+  git -C apps/ccpcerp diff --quiet HEAD -- && \
+  frappe_changes="$(git -C apps/frappe diff --name-only HEAD -- | LC_ALL=C sort)" && \
+  for changed_file in ${frappe_changes}; do \
+    case "${changed_file}" in \
+      islands/yarn.lock) sha256sum "apps/frappe/${changed_file}" ;; \
+      *) echo "Unexpected Frappe tracked modification: ${changed_file}" >&2; exit 1 ;; \
+    esac; \
+  done && \
+  echo "{}" > sites/common_site_config.json && \
+  find apps -mindepth 1 -path "*/.git" | xargs rm -fr
+
+FROM base AS backend
+
+# This final stage publishes the same build arguments checked against the
+# checked-out application commits and ERPNext patch/overlay in the builder.
+# These OCI labels are claims about build inputs, NOT an independent
+# signature/attestation of the produced image or approval for deployment.
+ARG EXPECTED_FRAPPE_SHA
+ARG EXPECTED_ERPNEXT_SHA
+ARG EXPECTED_CCPC_SHA
+ARG EXPECTED_ERPNEXT_PATCH_SHA
+ARG EXPECTED_ERPNEXT_OVERLAY_STATE_SHA
+
+LABEL org.ccpc.frappe.sha="${EXPECTED_FRAPPE_SHA}" \
+      org.ccpc.erpnext.sha="${EXPECTED_ERPNEXT_SHA}" \
+      org.ccpc.ccpcerp.sha="${EXPECTED_CCPC_SHA}" \
+      org.ccpc.erpnext.patch.sha256="${EXPECTED_ERPNEXT_PATCH_SHA}" \
+      org.ccpc.erpnext.overlay.sha256="${EXPECTED_ERPNEXT_OVERLAY_STATE_SHA}"
+
+USER frappe
+
+COPY --from=builder --chown=frappe:frappe /home/frappe/frappe-bench /home/frappe/frappe-bench
+
+WORKDIR /home/frappe/frappe-bench
+
+# Move assets to image-layer storage
+RUN cp -r /home/frappe/frappe-bench/sites/assets /home/frappe/frappe-bench/assets && \
+  rm -rf /home/frappe/frappe-bench/sites/assets
+
+VOLUME [ \
+  "/home/frappe/frappe-bench/sites", \
+  "/home/frappe/frappe-bench/logs" \
+]
+
+USER root
+# This entrypoint script link build assets of the image to the mounted sites volume at container initialization
+COPY resources/core/main-entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod 755 /usr/local/bin/entrypoint.sh
+
+COPY resources/core/start.sh /usr/local/bin/start.sh
+RUN chmod 755 /usr/local/bin/start.sh
+
+USER frappe
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+
+CMD ["start.sh"]
