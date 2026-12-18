@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-18 — Installed Applications native stage PASS; child oracle pending
+
+Native 50196851137 emitted CCPC_INSTALLED_APPLICATIONS_PASS and passed five singleton oracle rows, then failed exact child projection. Commit 996b5e5b1f4d0751656489bc076776a685bc4c1b adds per-field comparison diagnostics keyed by app name and count-only output, preserving the full exact oracle. No field values or hashes logged. Acceptance remains 48/49 pending child oracle and remaining gates. No live server changes.
+
 ## 2026-12-18 — Native System Settings audit metadata
 
 Native 50195431574 passed singleton, persisted and computed setup flags and desktop default, then failed other System Settings comparison. Pinned Frappe database.py set_single_value defaults update_modified=True. Commit f4161094e97276b0b066d82369a4178e968a7e79 excludes only modified and modified_by audit metadata in addition to separately checked setup_complete from the functional before/after comparison. All other fields and independent oracle remain checked. Hypothesis pending integration. Acceptance 48/49; no live server changes.
