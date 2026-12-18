@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-18 — Native File folders accepted
+
+Diagnostics run 50239597814 confirmed two folder records, both empty URLs, and 771 distinct patch entries. Native integration 50242147588 and regression 50242147512 passed on 32f6c9c93307db5b17377c125e4e01c3da1a84c8; native log confirms exact File oracle rows=2 and residual counts Deleted Document 11/0, Patch Log 771/0. Preserve deletion-history exclusion. Next establish migration provenance from pinned patch handler and fresh installation semantics; do not fabricate successful patch execution. No live changes.
+
 ## 2026-12-18 — Native notification reconstruction accepted
 
 Native run [50206571095](https://github.com/ccpcerp/ccpc-frappe-deployment/actions/runs/50206571095) and regression 50206571244 passed on 2c50a9d31150705ab9143c322a7130b24c7311e3. Native logs explicitly confirm CCPC_NOTIFICATIONS_PASS and independent exact projections for four Notification and five Notification Recipient records. Residual counts (source/target): Deleted Document 11/0, File 2/0, Patch Log 771/0. All 49 settings groups remain accepted. Next inspect pinned native file creation and filesystem consistency, then migration provenance; do not fabricate patch completion or copy deletion history. No reusable database publication or live server changes.
