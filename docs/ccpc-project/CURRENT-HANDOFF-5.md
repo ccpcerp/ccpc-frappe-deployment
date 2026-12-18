@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-18 — Residual baseline quarantine gate
+
+Verified successful native 50201028470 residual counts: Deleted Document 11/0, File 2/0, Notification 4/0, Notification Recipient 5/0, Patch Log 771/0 (source/target). Security Settings security_txt is the sole reported residual singleton field. Commit b665f09fa7f36be7a0b0ffcf9530a892b3891fa3 makes the exact five-table count boundary fail closed; this is not content acceptance or authorization to publish a reusable database. Deleted history must not be copied; files require filesystem consistency; notification definitions require native reconstruction with delivery suppressed; patch history requires migration provenance and must not be fabricated. Next inspect native notification definitions and migration ledger policy. Hosted validation pending. No live changes.
+
 ## 2026-12-18 — All 49 settings groups accepted
 
 Native run 50201028470 and regression 50201028396 succeeded on e55ca92867bc6470480cb2745bae81e3c90a618c. Native logs confirm five Installed Applications singleton rows, explicit native checkout versus archive provenance, two exact functional child rows, all 84 defaults, nine-service Docker lifecycle, authenticated realtime isolation and queue/drain safety. Regression suites ran 29+30+8+3=70 tests successfully. Settings acceptance 49/49. This is hosted synthetic acceptance, not production readiness. Next review remaining reusable baseline inventory and reuse/recovery gates before expanding scope. No live server changes.
