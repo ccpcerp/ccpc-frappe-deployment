@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-18 — All 49 settings groups accepted
+
+Native run 50201028470 and regression 50201028396 succeeded on e55ca92867bc6470480cb2745bae81e3c90a618c. Native logs confirm five Installed Applications singleton rows, explicit native checkout versus archive provenance, two exact functional child rows, all 84 defaults, nine-service Docker lifecycle, authenticated realtime isolation and queue/drain safety. Regression suites ran 29+30+8+3=70 tests successfully. Settings acceptance 49/49. This is hosted synthetic acceptance, not production readiness. Next review remaining reusable baseline inventory and reuse/recovery gates before expanding scope. No live server changes.
+
 ## 2026-12-18 — Archived runtime branch provenance correction
 
 Native 50200331870 confirmed both source labels version-16 and both target labels UNVERSIONED. Native workflow prepares exact pinned version-16 checkouts and uses git archive HEAD for runtime build sources, omitting Git metadata. Commit e55ca92867bc6470480cb2745bae81e3c90a618c replaces cross-environment branch equality with exact per-environment assertions for both apps; all eight remaining fields still require exact equality. No fabricated branch metadata. Integration pending; acceptance 48/49. No live server changes.
