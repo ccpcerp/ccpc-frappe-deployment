@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-18 — Installed Applications post-persistence diagnostics
+
+Native 50191269436 passed the new persisted-count assertion (nonempty singleton and exactly two children), then stopped under the repeat label, which also covered later assertions. Commit 30eae6a18f282421738b5bef969560277deb61aa separates row identity/flags, version comparison, repeat snapshot, setup status and protected records. No acceptance checks removed. Exact failing assertion pending. Acceptance remains 48/49; no live server changes.
+
 ## 2026-12-18 — Installed Applications persistence and repeat guard
 
 Native 50190175431 passed preflight and returned from native initialization but failed repeat RuntimeError. Regression 50190175424 passed. Reviewed pinned InstalledApplications.update_versions and Document save/child synchronization. Commit a53849b6235346a2a124922be596f0aabeeac258 uses native install context with flag restoration, direct SQL count readback, explicit partial-state rejection, and fixed numeric persistence diagnostics before repeat. Root cause not yet confirmed; independent oracle and protected-record checks remain mandatory. Acceptance 48/49. No live server changes.
