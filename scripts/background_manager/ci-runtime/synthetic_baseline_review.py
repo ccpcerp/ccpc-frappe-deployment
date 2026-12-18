@@ -1060,6 +1060,16 @@ def run():
                 else:
                     print('Residual whole-row mismatch '+table+' missing='+str(sum((source_rows-target_rows).values()))+' extra='+str(sum((target_rows-source_rows).values())),flush=True)
                     if table=='tabHas Role':
+                        # Identify affected parent types without exposing role or parent names.
+                        role_groups="SELECT DISTINCT parenttype FROM "+quoted('tabHas Role')+" ORDER BY BINARY parenttype"
+                        for parenttype in sql(role_groups,SOURCE).splitlines():
+                            need(bool(re.fullmatch(r'[A-Za-z0-9_ -]{1,140}',parenttype)),'Unexpected role parent type')
+                            where=" WHERE parenttype='"+parenttype+"'"
+                            group_query='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+'),256) FROM '+quoted(table)+where+' ORDER BY 1'
+                            group_left=Counter(sql(group_query,SOURCE).splitlines())
+                            group_right=Counter(sql(group_query,TARGET).splitlines())
+                            if group_left!=group_right:
+                                print('Role ordering parent type '+parenttype+' missing='+str(sum((group_left-group_right).values()))+' extra='+str(sum((group_right-group_left).values())),flush=True)
                         for omit in ('idx','owner','modified_by','docstatus'):
                             if omit not in fields:
                                 continue
