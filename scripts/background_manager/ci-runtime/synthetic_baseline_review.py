@@ -1277,6 +1277,17 @@ def run():
                 'BINARY parent,BINARY parenttype,BINARY parentfield,idx,BINARY app_name')
             source_children=sql(child_query,SOURCE)
             target_children=sql(child_query,TARGET)
+            if source_children!=target_children:
+                for field in ('parent','parenttype','parentfield','idx','app_name','app_version',
+                              'git_branch','has_setup_wizard','is_setup_complete'):
+                    field_query=functional_projection('tabInstalled Application',
+                        ('app_name',field),'BINARY app_name,idx')
+                    if sql(field_query,SOURCE)!=sql(field_query,TARGET):
+                        print('Installed application oracle mismatch field='+field,flush=True)
+                for database,label in ((SOURCE,'source'),(TARGET,'target')):
+                    count=sql('SELECT COUNT(*) FROM '+quoted('tabInstalled Application'),database)
+                    need(count.isdecimal(),'Unexpected application count')
+                    print('Installed application oracle '+label+' count='+count,flush=True)
             need(source_children==target_children and
                  len(source_children.splitlines())==2,
                  'Native installed application child version/status oracle differs')
