@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — Sequential publication readiness accepted
+
+Native 50412272784 and regression 50412272672 passed on 02132f9aa1b801add38e82726a9995bd3b7bc404. All three sequential readiness stages passed. Earlier 50411471468 stopped at stage 2 because Session Default was incorrectly classified as transient; corrected to require exact native one-record configuration while actual sessions remain absent. Publication disabled and patch quarantine retained. User approved grouping predefined hosted checks, not autonomous code changes or external paid automation. Next guarded native fresh-install marker registration after all equivalence checks, then independent restore lifecycle.
+
 ## 2026-12-19 — Final migration provenance accepted
 
 Native 50409017741 and regression 50409017700 passed on 9e3d529f9ef57777372fbe7fe976abe98c636837. Final pinned migration provenance and deleted history exclusion explicitly passed. All 771 unique declarations match independent fresh-install provenance; target patch markers remain absent and historical deleted documents excluded. Permanent functional boundary also passed on 8e4c2430895d5d1a04960b5519c4a6d45b631a19 (native 50407219720, regression 50407219712). Next: separately guarded fresh-install marker registration and reusable baseline lifecycle, not existing-site migration or live deployment.
