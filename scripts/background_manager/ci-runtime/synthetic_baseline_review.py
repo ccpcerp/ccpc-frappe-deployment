@@ -992,6 +992,13 @@ def run():
             print('Residual table counts: '+json.dumps(
                 [(name,residual_source[name],residual_target[name]) for name in sorted(names)
                  if residual_source[name]!=residual_target[name]]),flush=True)
+            # Classify the remaining File rows without exposing names or paths.
+            file_inventory=rows("SELECT is_folder,COUNT(*),SUM(CASE WHEN COALESCE(file_url,'')='' THEN 1 ELSE 0 END) FROM "+quoted(SOURCE)+"."+quoted('tabFile')+" GROUP BY is_folder ORDER BY is_folder")
+            need(sum(int(row[1]) for row in file_inventory)==2,'Unexpected source File inventory')
+            print('PASS: source File folder and empty URL counts '+json.dumps(file_inventory),flush=True)
+            # Patch history is evidence, not seed data. Inspect counts only.
+            patch_inventory=rows("SELECT COUNT(*),COUNT(DISTINCT patch) FROM "+quoted(SOURCE)+"."+quoted('tabPatch Log'))
+            print('Source patch history total and distinct counts '+json.dumps(patch_inventory),flush=True)
             # Compare singleton field/value multiplicities privately; omit only
             # audit timestamps. Never emit values, hashes or arbitrary field names.
             single_query=("SELECT doctype,field,SHA2(JSON_ARRAY(value),256) FROM "+
