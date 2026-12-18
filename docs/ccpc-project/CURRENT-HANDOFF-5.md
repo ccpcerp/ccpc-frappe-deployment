@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-18 — Installed Applications persistence and repeat guard
+
+Native 50190175431 passed preflight and returned from native initialization but failed repeat RuntimeError. Regression 50190175424 passed. Reviewed pinned InstalledApplications.update_versions and Document save/child synchronization. Commit a53849b6235346a2a124922be596f0aabeeac258 uses native install context with flag restoration, direct SQL count readback, explicit partial-state rejection, and fixed numeric persistence diagnostics before repeat. Root cause not yet confirmed; independent oracle and protected-record checks remain mandatory. Acceptance 48/49. No live server changes.
+
 ## 2026-12-18 — Installed Applications functional preflight
 
 Native 50186326378 reached CCPC_DOMAIN_METADATA_PASS then stopped at installed applications preflight RuntimeError; regression 50186326404 passed. Syntax blockers resolved. Commit 17351d4c11a090fff2efda1dd6c62e0985c61958 isolates registry, metadata, setup and version inventory checks in fixed diagnostic stages and permits native UNVERSIONED branch fallback while preserving exact row and independent oracle comparisons. Exact failing precondition not yet established. Acceptance 48/49. No live server changes.
