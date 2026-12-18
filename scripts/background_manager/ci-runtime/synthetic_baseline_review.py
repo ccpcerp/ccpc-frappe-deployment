@@ -1045,6 +1045,14 @@ def run():
                 print('Residual column diagnostic '+table+' '+json.dumps(different),flush=True)
 
 
+            # Verify whole-row equivalence, not merely independent column multisets.
+            # Branch labels are provenance metadata; exact source pins are checked separately.
+            for table,excluded in (('tabHas Role',('name',)),('tabScheduled Job Type',('name',)),('tabInstalled Application',('name','git_branch'))):
+                fields=[row[0] for row in rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+SOURCE+"' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION") if row[0] not in ('creation','modified')+excluded]
+                need(bool(fields),'Empty residual functional projection')
+                query='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+'),256) FROM '+quoted(table)+' ORDER BY 1'
+                need(sql(query,SOURCE)==sql(query,TARGET),'Residual whole-row oracle differs: '+table)
+                print('PASS: residual whole-row oracle '+table,flush=True)
             # Preserve the patch quarantine until a separate fresh-install equivalence gate.
             need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log'),TARGET)=='0',
                  'Patch quarantine must remain intact')
