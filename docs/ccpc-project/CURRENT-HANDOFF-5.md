@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — Final migration provenance accepted
+
+Native 50409017741 and regression 50409017700 passed on 9e3d529f9ef57777372fbe7fe976abe98c636837. Final pinned migration provenance and deleted history exclusion explicitly passed. All 771 unique declarations match independent fresh-install provenance; target patch markers remain absent and historical deleted documents excluded. Permanent functional boundary also passed on 8e4c2430895d5d1a04960b5519c4a6d45b631a19 (native 50407219720, regression 50407219712). Next: separately guarded fresh-install marker registration and reusable baseline lifecycle, not existing-site migration or live deployment.
+
 ## 2026-12-19 — Functional equivalence security gates accepted
 
 Native integration 50311062352 and regression 50311062288 passed on 57aec0c9733e5a4a8456411e3bab0b366e7c940f. All 74 populated equal-count tables now have applicable comparison evidence: 45 exact excluding audit timestamps, 24 generated child identifiers, roles with native set-based User ordering and contiguous indices, scheduled jobs with generated names, installed applications with generated names and branch labels (pins independently checked), independent authentication and singleton security expiry. Final auth identity, distinct credential material, no sessions, singleton equivalence and static security text/expiry passed. Deleted Document and Patch Log remain excluded; no baseline publication or live deployment authorized by these results. Next review migration provenance and final reusable baseline lifecycle. Provide direct active Actions run links whenever available during active conversations.
