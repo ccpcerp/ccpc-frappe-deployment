@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-18 — Physical equivalence and functional residual diagnostics
+
+Corrective quarantine run 50245477437 passed; patch markers remain absent. Physical schema run 50248528046 passed exact 16,270 columns and 2,207 index rows. Functional diagnostic run 50251920009 compared 74 populated equal-count tables, 45 exact excluding audit timestamps. Child normalization run 50294130163 passed and classified 24 additional tables as generated child-name-only differences, preserving linkage and field values. Five residual tables: __Auth, tabHas Role, tabInstalled Application, tabScheduled Job Type, tabSingles. Commit 4919ec524f3cb3cd1f6b76036990650cc27fd17e adds non-secret column diagnostics; regression 50295972622 passed, native 50295972668 pending. Diagnostics are not migration acceptance; keep patch quarantine and deletion-history exclusion. No live changes.
+
 ## 2026-12-18 — Native File folders accepted
 
 Diagnostics run 50239597814 confirmed two folder records, both empty URLs, and 771 distinct patch entries. Native integration 50242147588 and regression 50242147512 passed on 32f6c9c93307db5b17377c125e4e01c3da1a84c8; native log confirms exact File oracle rows=2 and residual counts Deleted Document 11/0, Patch Log 771/0. Preserve deletion-history exclusion. Next establish migration provenance from pinned patch handler and fresh installation semantics; do not fabricate successful patch execution. No live changes.
