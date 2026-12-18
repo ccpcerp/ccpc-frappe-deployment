@@ -1483,6 +1483,28 @@ def run():
             need(layout(TARGET)==original and layout(SOURCE)==original,
                  'Native trade settings schema differs from fresh installation')
             print('PASS: native Buying Selling Stock Accounts Settings and Global property methods and guarded Global Defaults save; cleanup executed synchronously',flush=True)
+
+            # Bounded sequential readiness checks: each stage must pass before
+            # the next runs. No export, patch registration or live deployment.
+            print('READINESS 1/3: final schema and migration boundary',flush=True)
+            need(layout(TARGET)==original and layout(SOURCE)==original,'Final schema drift')
+            need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log'),TARGET)=='0','Premature patch registration')
+            need(sql('SELECT COUNT(*) FROM '+quoted('tabDeleted Document'),TARGET)=='0','Historical deletion data present')
+            print('PASS: readiness 1/3',flush=True)
+            print('READINESS 2/3: publication exclusion inventory',flush=True)
+            for table in ('tabSessions','tabEmail Queue','tabData Import','tabScheduled Job Log','tabSession Default'):
+                need(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET)=='0','Unexpected transient records: '+table)
+            need(sql('SELECT COUNT(*) FROM '+quoted('__Auth'),TARGET)=='1','Unexpected authentication inventory')
+            need(sql('SELECT COUNT(*) FROM '+quoted('tabFile')+" WHERE COALESCE(is_folder,0)<>1 OR COALESCE(file_url,'')<>''",TARGET)=='0','Unexpected physical file reference')
+            print('PASS: readiness 2/3',flush=True)
+            print('READINESS 3/3: independent provenance and final record counts',flush=True)
+            need(sql('SELECT HEX(patch) FROM '+quoted('tabPatch Log')+' ORDER BY BINARY HEX(patch)',SOURCE)==oracle,'Final patch provenance drift')
+            for table in names:
+                expected_count=int(sql('SELECT COUNT(*) FROM '+quoted(table),SOURCE))
+                actual_count=int(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET))
+                need((expected_count,actual_count)==residual_expected[table] if table in residual_expected else expected_count==actual_count,'Final count drift: '+table)
+            print('PASS: readiness 3/3; publication remains disabled',flush=True)
+
         finally:
             for rid in reversed(redis_ids):
                 subprocess.run(docker+['rm','-f',rid],stdout=subprocess.DEVNULL,
