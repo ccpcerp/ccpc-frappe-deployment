@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-18 — Installed Applications functional preflight
+
+Native 50186326378 reached CCPC_DOMAIN_METADATA_PASS then stopped at installed applications preflight RuntimeError; regression 50186326404 passed. Syntax blockers resolved. Commit 17351d4c11a090fff2efda1dd6c62e0985c61958 isolates registry, metadata, setup and version inventory checks in fixed diagnostic stages and permits native UNVERSIONED branch fallback while preserving exact row and independent oracle comparisons. Exact failing precondition not yet established. Acceptance 48/49. No live server changes.
+
 ## 2026-12-18 — Independent oracle physical-line correction
 
 Native run 50183142890 failed parsing line 1267 due to literal newline escapes outside the embedded bootstrap string. Regression 50183142777 passed. Commit e96b8566a31ff0b9fb3459a8647a03ca6b5ff257 restores physical lines in the independent Installed Applications oracle without altering comparisons. Acceptance remains 48/49 pending native execution. No live server changes.
