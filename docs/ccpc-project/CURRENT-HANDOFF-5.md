@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-18 — Native System Settings audit metadata
+
+Native 50195431574 passed singleton, persisted and computed setup flags and desktop default, then failed other System Settings comparison. Pinned Frappe database.py set_single_value defaults update_modified=True. Commit f4161094e97276b0b066d82369a4178e968a7e79 excludes only modified and modified_by audit metadata in addition to separately checked setup_complete from the functional before/after comparison. All other fields and independent oracle remain checked. Hypothesis pending integration. Acceptance 48/49; no live server changes.
+
 ## 2026-12-18 — Installed Applications setup status isolation
 
 Native 50192689148 passed row identity/flags, versions and repeat snapshot, then failed setup status. Commit 3b12e5113497149b38347f72e8853c51efb58fa6 splits singleton readback, persisted setup flag, computed setup flag, desktop default and other System Settings comparison without weakening assertions. Exact failing condition pending. Acceptance 48/49. No live server changes.
