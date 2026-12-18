@@ -980,6 +980,15 @@ def run():
             residual_source=counts(SOURCE)
             residual_target=counts(TARGET)
             need(residual_source==before, 'Source counts changed during reconstruction')
+            # Freeze the known residual boundary before any reuse work. This
+            # is a quarantine gate, not permission to publish or restore a baseline.
+            residual_expected={'tabDeleted Document':(11,0),'tabFile':(2,0),
+                'tabNotification':(4,0),'tabNotification Recipient':(5,0),
+                'tabPatch Log':(771,0)}
+            residual_actual={name:(residual_source[name],residual_target[name])
+                for name in names if residual_source[name]!=residual_target[name]}
+            need(residual_actual==residual_expected,'Unreviewed residual table inventory')
+            print('PASS: exact five-table residual quarantine boundary',flush=True)
             print('Residual table counts: '+json.dumps(
                 [(name,residual_source[name],residual_target[name]) for name in sorted(names)
                  if residual_source[name]!=residual_target[name]]),flush=True)
