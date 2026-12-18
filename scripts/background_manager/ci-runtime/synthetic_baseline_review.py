@@ -1292,6 +1292,18 @@ def run():
                      'Native security text expiry outside fresh fixture window')
                 return match.group(1)
             need(security_text(SOURCE)==security_text(TARGET),'Native security text static content differs')
+            # Final security-specific equivalence: credentials must differ, not match.
+            auth_table=quoted('__Auth')
+            auth_query='SELECT doctype,name,fieldname,encrypted FROM '+auth_table+' ORDER BY 1,2,3,4'
+            need(sql(auth_query,SOURCE)==sql(auth_query,TARGET)=='User\tAdministrator\tpassword\t0','Unexpected final authentication identities')
+            need(sql('SELECT COUNT(*) FROM '+quoted(SOURCE)+'.'+auth_table+' s JOIN '+quoted(TARGET)+'.'+auth_table+' t ON BINARY s.password=BINARY t.password')=='0','Authentication material reused')
+            for database in (SOURCE,TARGET):
+                need(sql('SELECT COUNT(*) FROM '+quoted('tabSessions'),database)=='0','Unexpected final sessions')
+            print('PASS: final independent authentication identities and distinct credential material',flush=True)
+            singleton_query="SELECT SHA2(JSON_ARRAY(doctype,field,value),256) FROM "+quoted('tabSingles')+" WHERE field NOT IN ('creation','modified') AND NOT (doctype='Security Settings' AND field='security_txt') ORDER BY 1"
+            need(sql(singleton_query,SOURCE)==sql(singleton_query,TARGET),'Unexpected final singleton difference')
+            print('PASS: final singleton equivalence except independently validated security expiry',flush=True)
+
             print('PASS: native security text static content and independent expiry',flush=True)
             for dt,count in (('Security Settings',7),('Website Script',6),('Geolocation Settings',9)):
                 where=" WHERE doctype='"+dt+"' AND field NOT IN ('creation','modified')"
