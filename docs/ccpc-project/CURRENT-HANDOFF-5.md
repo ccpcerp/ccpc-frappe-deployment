@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-18 — Archived runtime branch provenance correction
+
+Native 50200331870 confirmed both source labels version-16 and both target labels UNVERSIONED. Native workflow prepares exact pinned version-16 checkouts and uses git archive HEAD for runtime build sources, omitting Git metadata. Commit e55ca92867bc6470480cb2745bae81e3c90a618c replaces cross-environment branch equality with exact per-environment assertions for both apps; all eight remaining fields still require exact equality. No fabricated branch metadata. Integration pending; acceptance 48/49. No live server changes.
+
 ## 2026-12-18 — Child oracle branch provenance mismatch
 
 Native 50199443868 reports git_branch as the sole mismatching field, with two rows in both databases. Commit 9cf1a3e7f260239f2368d3aa9b74610cab3c3421 adds restricted synthetic branch-label diagnostics for frappe and erpnext; exact comparison remains unchanged. Actual branch labels and cause pending. Acceptance 48/49; no live server changes.
