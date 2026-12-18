@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-18 — Child oracle branch provenance mismatch
+
+Native 50199443868 reports git_branch as the sole mismatching field, with two rows in both databases. Commit 9cf1a3e7f260239f2368d3aa9b74610cab3c3421 adds restricted synthetic branch-label diagnostics for frappe and erpnext; exact comparison remains unchanged. Actual branch labels and cause pending. Acceptance 48/49; no live server changes.
+
 ## 2026-12-18 — Installed Applications native stage PASS; child oracle pending
 
 Native 50196851137 emitted CCPC_INSTALLED_APPLICATIONS_PASS and passed five singleton oracle rows, then failed exact child projection. Commit 996b5e5b1f4d0751656489bc076776a685bc4c1b adds per-field comparison diagnostics keyed by app name and count-only output, preserving the full exact oracle. No field values or hashes logged. Acceptance remains 48/49 pending child oracle and remaining gates. No live server changes.
