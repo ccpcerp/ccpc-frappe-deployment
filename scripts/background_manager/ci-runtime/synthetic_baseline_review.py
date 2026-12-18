@@ -1509,6 +1509,48 @@ def run():
                 need((expected_count,actual_count)==residual_expected[table] if table in residual_expected else expected_count==actual_count,'Final count drift: '+table)
             print('PASS: readiness 3/3; publication remains disabled',flush=True)
 
+            # Only after all equivalence and readiness gates: native fresh-install
+            # registration in the disposable target, never historical execution.
+            with tempfile.TemporaryDirectory(prefix='patch-registration-',dir=root) as temp:
+                private=Path(temp)
+                (private/'logs').mkdir(mode=0o700)
+                sites=private/'sites'
+                sites.mkdir(mode=0o700)
+                target_site=sites/'ci-ccpc-baseline.localhost'
+                target_site.mkdir(mode=0o700)
+                (sites/'apps.txt').write_text('frappe\nerpnext\n')
+                for rel in ('public/files','private/files','private/backups','locks','logs'):
+                    (target_site/rel).mkdir(parents=True,exist_ok=True)
+                write_config(sites/'common_site_config.json',dict(redis_cache=endpoints[0],redis_queue=endpoints[1],redis_socketio=endpoints[1],developer_mode=0))
+                write_config(target_site/'site_config.json',dict(db_name=TARGET,db_user=account,db_password=password,db_type='mariadb',db_host='127.0.0.1',db_port=3306,developer_mode=0,pause_scheduler=1,disable_scheduler=1))
+                registration="""import frappe
+from frappe.installer import set_all_patches_as_completed
+frappe.init('ci-ccpc-baseline.localhost', sites_path='.')
+frappe.connect()
+try:
+    if frappe.conf.db_name != 'ci_ccpc_baseline_review' or frappe.db.count('Patch Log') != 0:
+        raise RuntimeError('Wrong fresh registration target')
+    for app in ('frappe','erpnext'):
+        set_all_patches_as_completed(app)
+    if frappe.db.count('Patch Log') != 771:
+        raise RuntimeError('Wrong marker count')
+    print('CCPC_NATIVE_PATCH_REGISTRATION_PASS',flush=True)
+finally:
+    frappe.destroy()
+"""
+                result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',registration],cwd=sites,env=child_env,text=True,capture_output=True,timeout=120)
+                need(result.returncode==0 and 'CCPC_NATIVE_PATCH_REGISTRATION_PASS' in result.stdout.splitlines(),'Native fresh-install registration failed')
+            need(sql('SELECT HEX(patch) FROM '+patch_table+' ORDER BY BINARY HEX(patch)',TARGET)==oracle,'Registered marker provenance differs')
+            need(sql('SELECT COUNT(*) FROM '+patch_table+' WHERE COALESCE(skipped,0)<>0',TARGET)=='0','Unexpected skipped target markers')
+            need(layout(TARGET)==original and layout(SOURCE)==original,'Registration schema drift')
+            need(sql('SELECT HEX(patch) FROM '+patch_table+' ORDER BY BINARY HEX(patch)',SOURCE)==oracle,'Source marker drift')
+            for table in names:
+                expected_count=int(sql('SELECT COUNT(*) FROM '+quoted(table),SOURCE))
+                actual_count=int(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET))
+                need(actual_count==(0 if table=='tabDeleted Document' else expected_count),'Post-registration count drift: '+table)
+            print('PASS: guarded native fresh-install patch registration; publication disabled',flush=True)
+
+
         finally:
             for rid in reversed(redis_ids):
                 subprocess.run(docker+['rm','-f',rid],stdout=subprocess.DEVNULL,
@@ -1520,7 +1562,7 @@ def run():
          'Fresh target-account cleanup failed')
     rejected(ordinary('SELECT 1;'),(1045,),'Removed account still authenticates')
     print('PASS: exact temporary target DB credential revoked and subsequent authentication denied',flush=True)
-    print('HOLD: partial clone/native accounts, selected fixtures/settings and scheduler registration only; no full site restore, HTTP login, patch acceptance or cache publication; no original site config, auth/session/user/role assignment rows or Redis contents exported',flush=True)
+    print('HOLD: partial clone/native accounts, selected fixtures/settings and scheduler registration only; no full site restore, HTTP login or cache publication; no original site config, auth/session/user/role assignment rows or Redis contents exported',flush=True)
 
 
 if __name__ == '__main__':
