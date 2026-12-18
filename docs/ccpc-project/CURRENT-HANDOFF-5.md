@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-18 — Native notification reconstruction accepted
+
+Native run [50206571095](https://github.com/ccpcerp/ccpc-frappe-deployment/actions/runs/50206571095) and regression 50206571244 passed on 2c50a9d31150705ab9143c322a7130b24c7311e3. Native logs explicitly confirm CCPC_NOTIFICATIONS_PASS and independent exact projections for four Notification and five Notification Recipient records. Residual counts (source/target): Deleted Document 11/0, File 2/0, Patch Log 771/0. All 49 settings groups remain accepted. Next inspect pinned native file creation and filesystem consistency, then migration provenance; do not fabricate patch completion or copy deletion history. No reusable database publication or live server changes.
+
 ## 2026-12-18 — Native notification reconstruction candidate
 
 Native 50204045069 passed exact five-table residual gate. Commit 2c50a9d31150705ab9143c322a7130b24c7311e3 invokes pinned Frappe install_notification_templates and imports two pinned ERPNext standard notifications under enqueue/email/HTTP guards; checks 4 definitions, 5 recipients, repeat stability and independent SQL projection, and reduces expected residual boundary to three tables. Integration pending; native import behavior and projection not yet accepted. No live server changes.
