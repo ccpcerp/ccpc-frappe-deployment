@@ -1033,6 +1033,12 @@ def run():
                     remaining.append(table)
             print('Child identifier-only differences='+json.dumps(normalized_matches),flush=True)
             print('Remaining functional diagnostic differences='+json.dumps(remaining),flush=True)
+            # Freeze the reviewed equivalence boundary before migration provenance.
+            need(compared==74,'Unexpected equal-count populated table inventory')
+            need(set(remaining).issubset({'__Auth','tabHas Role','tabInstalled Application','tabScheduled Job Type','tabSingles'}),'Unreviewed functional table difference')
+            need(len(set(normalized_matches))==len(normalized_matches),'Duplicate normalized table classification')
+            print('PASS: reviewed functional difference boundary',flush=True)
+
             # Compare individual column multisets for the remaining non-secret tables.
             # This is diagnostic only: independent column equality is not row equality.
             for table in ('tabHas Role','tabInstalled Application','tabScheduled Job Type'):
