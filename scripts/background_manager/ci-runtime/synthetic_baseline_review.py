@@ -1033,6 +1033,17 @@ def run():
                     remaining.append(table)
             print('Child identifier-only differences='+json.dumps(normalized_matches),flush=True)
             print('Remaining functional diagnostic differences='+json.dumps(remaining),flush=True)
+            # Compare individual column multisets for the remaining non-secret tables.
+            # This is diagnostic only: independent column equality is not row equality.
+            for table in ('tabHas Role','tabInstalled Application','tabScheduled Job Type'):
+                fields=[row[0] for row in rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+SOURCE+"' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION") if row[0] not in ('creation','modified')]
+                different=[]
+                for field in fields:
+                    query='SELECT SHA2(JSON_ARRAY('+quoted(field)+'),256) FROM '+quoted(table)+' ORDER BY 1'
+                    if sql(query,SOURCE)!=sql(query,TARGET):
+                        different.append(field)
+                print('Residual column diagnostic '+table+' '+json.dumps(different),flush=True)
+
 
             # Preserve the patch quarantine until a separate fresh-install equivalence gate.
             need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log'),TARGET)=='0',
