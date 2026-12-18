@@ -1053,6 +1053,19 @@ def run():
                 need(bool(fields),'Empty residual functional projection')
                 query='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+'),256) FROM '+quoted(table)+' ORDER BY 1'
                 from collections import Counter
+                if table=='tabHas Role':
+                    # Native setup wizard appends roles from a Python set, so User
+                    # role order is not deterministic across independent processes.
+                    # Preserve exact order for every other parent type.
+                    user_fields=[field for field in fields if field!='idx']
+                    user_query='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in user_fields)+'),256) FROM '+quoted(table)+" WHERE parenttype='User' ORDER BY 1"
+                    other_query='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+'),256) FROM '+quoted(table)+" WHERE parenttype<>'User' ORDER BY 1"
+                    need(sql(user_query,SOURCE)==sql(user_query,TARGET),'User role membership differs')
+                    need(sql(other_query,SOURCE)==sql(other_query,TARGET),'Non-user role ordering differs')
+                    for database in (SOURCE,TARGET):
+                        need(sql("SELECT COUNT(*) FROM (SELECT parent,parenttype,parentfield FROM "+quoted(table)+" WHERE parenttype='User' GROUP BY parent,parenttype,parentfield HAVING MIN(idx)<>1 OR MAX(idx)<>COUNT(*) OR COUNT(DISTINCT idx)<>COUNT(*)) AS invalid_order",database)=='0','Invalid user role sequence')
+                    print('PASS: native unordered User role membership and contiguous ordering; exact non-user roles',flush=True)
+                    continue
                 source_rows=Counter(sql(query,SOURCE).splitlines())
                 target_rows=Counter(sql(query,TARGET).splitlines())
                 if source_rows==target_rows:
