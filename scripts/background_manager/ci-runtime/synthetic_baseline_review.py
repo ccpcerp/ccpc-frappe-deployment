@@ -1278,6 +1278,15 @@ def run():
             source_children=sql(child_query,SOURCE)
             target_children=sql(child_query,TARGET)
             if source_children!=target_children:
+                # Branch labels are nonsecret synthetic build metadata; restrict output to
+                # the two pinned application names and safe branch-label syntax.
+                for database,label in ((SOURCE,'source'),(TARGET,'target')):
+                    branch_query='SELECT app_name,git_branch FROM '+quoted('tabInstalled Application')+' ORDER BY BINARY app_name'
+                    for line in sql(branch_query,database).splitlines():
+                        app,branch_label=line.split('\t')
+                        need(app in ('frappe','erpnext'),'Unexpected app identity')
+                        need(bool(re.fullmatch(r'[A-Za-z0-9_./-]{1,128}',branch_label)),'Unexpected branch label syntax')
+                        print('Installed application '+label+' '+app+' branch='+branch_label,flush=True)
                 for field in ('parent','parenttype','parentfield','idx','app_name','app_version',
                               'git_branch','has_setup_wizard','is_setup_complete'):
                     field_query=functional_projection('tabInstalled Application',
