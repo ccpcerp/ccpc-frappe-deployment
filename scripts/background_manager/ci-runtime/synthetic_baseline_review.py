@@ -1047,12 +1047,27 @@ def run():
 
             # Verify whole-row equivalence, not merely independent column multisets.
             # Branch labels are provenance metadata; exact source pins are checked separately.
+            residual_row_failures=[]
             for table,excluded in (('tabHas Role',('name',)),('tabScheduled Job Type',('name',)),('tabInstalled Application',('name','git_branch'))):
                 fields=[row[0] for row in rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+SOURCE+"' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION") if row[0] not in ('creation','modified')+excluded]
                 need(bool(fields),'Empty residual functional projection')
                 query='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+'),256) FROM '+quoted(table)+' ORDER BY 1'
-                need(sql(query,SOURCE)==sql(query,TARGET),'Residual whole-row oracle differs: '+table)
-                print('PASS: residual whole-row oracle '+table,flush=True)
+                from collections import Counter
+                source_rows=Counter(sql(query,SOURCE).splitlines())
+                target_rows=Counter(sql(query,TARGET).splitlines())
+                if source_rows==target_rows:
+                    print('PASS: residual whole-row oracle '+table,flush=True)
+                else:
+                    print('Residual whole-row mismatch '+table+' missing='+str(sum((source_rows-target_rows).values()))+' extra='+str(sum((target_rows-source_rows).values())),flush=True)
+                    if table=='tabHas Role':
+                        for omit in ('idx','owner','modified_by','docstatus'):
+                            if omit not in fields:
+                                continue
+                            diagnostic_fields=[field for field in fields if field!=omit]
+                            diagnostic_query='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in diagnostic_fields)+'),256) FROM '+quoted(table)+' ORDER BY 1'
+                            print('Role diagnostic excluding '+omit+' equal='+str(sql(diagnostic_query,SOURCE)==sql(diagnostic_query,TARGET)),flush=True)
+                    residual_row_failures.append(table)
+            need(not residual_row_failures,'Residual whole-row oracle differences: '+','.join(residual_row_failures))
             # Preserve the patch quarantine until a separate fresh-install equivalence gate.
             need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log'),TARGET)=='0',
                  'Patch quarantine must remain intact')
