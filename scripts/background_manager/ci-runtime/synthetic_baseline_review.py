@@ -992,6 +992,14 @@ def run():
             print('Residual table counts: '+json.dumps(
                 [(name,residual_source[name],residual_target[name]) for name in sorted(names)
                  if residual_source[name]!=residual_target[name]]),flush=True)
+            # Compare physical column and index definitions independently of row counts.
+            column_projection="SELECT TABLE_NAME,COLUMN_NAME,ORDINAL_POSITION,COLUMN_TYPE,IS_NULLABLE,COALESCE(COLUMN_DEFAULT,'<NULL>'),EXTRA,COALESCE(COLLATION_NAME,'') FROM information_schema.COLUMNS WHERE TABLE_SCHEMA="
+            index_projection="SELECT TABLE_NAME,INDEX_NAME,NON_UNIQUE,SEQ_IN_INDEX,COALESCE(COLUMN_NAME,''),COALESCE(SUB_PART,0),INDEX_TYPE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA="
+            for label,projection,ordering in (('columns',column_projection,'TABLE_NAME,ORDINAL_POSITION'),('indexes',index_projection,'TABLE_NAME,INDEX_NAME,SEQ_IN_INDEX')):
+                left=rows(projection+"'"+SOURCE+"' ORDER BY "+ordering)
+                right=rows(projection+"'"+TARGET+"' ORDER BY "+ordering)
+                need(bool(left) and left==right,'Fresh-install physical schema differs: '+label)
+                print('PASS: independent physical schema '+label+' rows='+str(len(left)),flush=True)
             # Preserve the patch quarantine until a separate fresh-install equivalence gate.
             need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log'),TARGET)=='0',
                  'Patch quarantine must remain intact')
