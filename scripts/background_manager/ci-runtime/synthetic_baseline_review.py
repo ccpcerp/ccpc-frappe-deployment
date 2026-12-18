@@ -1271,32 +1271,20 @@ def run():
             need(len(expected.splitlines())==5 and sql(app_query,TARGET)==expected,
                  'Native installed applications singleton oracle differs')
             print('PASS: native installed applications singleton oracle rows=5',flush=True)
+            # Native bench uses verified version-16 Git checkouts; runtime images
+            # use git archive of the same pinned commits, without repository metadata.
+            # Assert both provenance labels explicitly instead of inventing a branch.
+            branch_query='SELECT app_name,git_branch FROM '+quoted('tabInstalled Application')+' ORDER BY BINARY app_name'
+            for database,expected_branch in ((SOURCE,'version-16'),(TARGET,'UNVERSIONED')):
+                expected_branches='\n'.join(app+'\t'+expected_branch for app in ('erpnext','frappe'))
+                need(sql(branch_query,database)==expected_branches,'Unexpected installed application branch provenance')
+            print('PASS: native checkout and archived runtime branch provenance',flush=True)
             child_query=functional_projection('tabInstalled Application',
                 ('parent','parenttype','parentfield','idx','app_name','app_version',
-                 'git_branch','has_setup_wizard','is_setup_complete'),
+                 'has_setup_wizard','is_setup_complete'),
                 'BINARY parent,BINARY parenttype,BINARY parentfield,idx,BINARY app_name')
             source_children=sql(child_query,SOURCE)
             target_children=sql(child_query,TARGET)
-            if source_children!=target_children:
-                # Branch labels are nonsecret synthetic build metadata; restrict output to
-                # the two pinned application names and safe branch-label syntax.
-                for database,label in ((SOURCE,'source'),(TARGET,'target')):
-                    branch_query='SELECT app_name,git_branch FROM '+quoted('tabInstalled Application')+' ORDER BY BINARY app_name'
-                    for line in sql(branch_query,database).splitlines():
-                        app,branch_label=line.split('\t')
-                        need(app in ('frappe','erpnext'),'Unexpected app identity')
-                        need(bool(re.fullmatch(r'[A-Za-z0-9_./-]{1,128}',branch_label)),'Unexpected branch label syntax')
-                        print('Installed application '+label+' '+app+' branch='+branch_label,flush=True)
-                for field in ('parent','parenttype','parentfield','idx','app_name','app_version',
-                              'git_branch','has_setup_wizard','is_setup_complete'):
-                    field_query=functional_projection('tabInstalled Application',
-                        ('app_name',field),'BINARY app_name,idx')
-                    if sql(field_query,SOURCE)!=sql(field_query,TARGET):
-                        print('Installed application oracle mismatch field='+field,flush=True)
-                for database,label in ((SOURCE,'source'),(TARGET,'target')):
-                    count=sql('SELECT COUNT(*) FROM '+quoted('tabInstalled Application'),database)
-                    need(count.isdecimal(),'Unexpected application count')
-                    print('Installed application oracle '+label+' count='+count,flush=True)
             need(source_children==target_children and
                  len(source_children.splitlines())==2,
                  'Native installed application child version/status oracle differs')
