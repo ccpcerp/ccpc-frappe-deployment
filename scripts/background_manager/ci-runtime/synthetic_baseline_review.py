@@ -1492,7 +1492,11 @@ def run():
             need(sql('SELECT COUNT(*) FROM '+quoted('tabDeleted Document'),TARGET)=='0','Historical deletion data present')
             print('PASS: readiness 1/3',flush=True)
             print('READINESS 2/3: publication exclusion inventory',flush=True)
-            for table in ('tabSessions','tabEmail Queue','tabData Import','tabScheduled Job Log','tabSession Default'):
+            # Session Default is native ERPNext configuration, not session data.
+            session_defaults='SELECT parent,parenttype,parentfield,idx,ref_doctype FROM '+quoted('tabSession Default')+' ORDER BY BINARY parent,idx'
+            need(len(sql(session_defaults,SOURCE).splitlines())==1 and sql(session_defaults,SOURCE)==sql(session_defaults,TARGET),'Native session default configuration differs')
+            print('PASS: native session default configuration preserved',flush=True)
+            for table in ('tabSessions','tabEmail Queue','tabData Import','tabScheduled Job Log'):
                 need(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET)=='0','Unexpected transient records: '+table)
             need(sql('SELECT COUNT(*) FROM '+quoted('__Auth'),TARGET)=='1','Unexpected authentication inventory')
             need(sql('SELECT COUNT(*) FROM '+quoted('tabFile')+" WHERE COALESCE(is_folder,0)<>1 OR COALESCE(file_url,'')<>''",TARGET)=='0','Unexpected physical file reference')
