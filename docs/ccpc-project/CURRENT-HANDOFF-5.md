@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-18 — Installed Applications setup status isolation
+
+Native 50192689148 passed row identity/flags, versions and repeat snapshot, then failed setup status. Commit 3b12e5113497149b38347f72e8853c51efb58fa6 splits singleton readback, persisted setup flag, computed setup flag, desktop default and other System Settings comparison without weakening assertions. Exact failing condition pending. Acceptance 48/49. No live server changes.
+
 ## 2026-12-18 — Installed Applications post-persistence diagnostics
 
 Native 50191269436 passed the new persisted-count assertion (nonempty singleton and exactly two children), then stopped under the repeat label, which also covered later assertions. Commit 30eae6a18f282421738b5bef969560277deb61aa separates row identity/flags, version comparison, repeat snapshot, setup status and protected records. No acceptance checks removed. Exact failing assertion pending. Acceptance remains 48/49; no live server changes.
