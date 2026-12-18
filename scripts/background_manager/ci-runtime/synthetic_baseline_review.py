@@ -1103,6 +1103,14 @@ def run():
             need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log')+' WHERE COALESCE(skipped,0)<>0',SOURCE)=='0',
                  'Unexpected skipped source patches')
             print('PASS: patch quarantine and source skipped-state verified',flush=True)
+            # Recheck provenance after all functional reconstruction, without
+            # registering completion markers or executing historical patches.
+            final_patch_oracle=sql('SELECT HEX(patch) FROM '+quoted('tabPatch Log')+' ORDER BY BINARY HEX(patch)',SOURCE)
+            need(final_patch_oracle==oracle,'Source patch provenance changed during reconstruction')
+            need(len(set(final_patch_oracle.splitlines()))==int(declared_count)==771,'Unexpected final patch declaration multiplicity')
+            need(sql('SELECT COUNT(*) FROM '+quoted('tabDeleted Document'),TARGET)=='0','Historical deleted documents must remain excluded')
+            print('PASS: final pinned migration provenance and deleted history exclusion',flush=True)
+
             # Classify the remaining File rows without exposing names or paths.
             file_inventory=rows("SELECT is_folder,COUNT(*),SUM(CASE WHEN COALESCE(file_url,'')='' THEN 1 ELSE 0 END) FROM "+quoted(SOURCE)+"."+quoted('tabFile')+" GROUP BY is_folder ORDER BY is_folder")
             need(sum(int(row[1]) for row in file_inventory)==2,'Unexpected source File inventory')
