@@ -1679,6 +1679,16 @@ finally:
                     'Accounts Settings':('allow_stale', 'stale_days','allow_multi_currency_invoices_against_single_party_account','allow_cost_center_in_entry_of_bs_account','book_asset_depreciation_entry_automatically','automatically_fetch_payment_terms','unlink_payment_on_cancellation_of_invoice','unlink_advance_payment_on_cancellation_of_order','enable_immutable_ledger','enable_common_party_accounting'),
                     'System Settings':('language','time_zone','date_format','time_format','number_format','float_precision','currency_precision','first_day_of_the_week','country','rounding_method','app_name'),
                     'Manufacturing Settings':('allow_editing_of_items_and_quantities_in_work_order','allow_continuous_material_consumption','backflush_raw_materials_based_on','overproduction_percentage_for_work_order','capacity_planning_for_days','allow_overtime','allow_production_on_holidays')}
+                # Freeze additional non-secret scalar fields from pinned metadata.
+                # Exclude links, free text, scripts, URLs and password-like names.
+                scalar_groups=('Global Defaults','Print Settings','Stock Settings','Buying Settings','Selling Settings','Accounts Settings','System Settings','Manufacturing Settings')
+                for doctype in scalar_groups:
+                    metadata_query="SELECT fieldname FROM "+quoted('tabDocField')+" WHERE parent='"+doctype+"' AND fieldtype IN ('Check','Int','Float','Percent') ORDER BY BINARY fieldname"
+                    source_fields=sql(metadata_query,SOURCE).splitlines()
+                    need(source_fields==sql(metadata_query,TARGET).splitlines(),'Scalar metadata drift: '+doctype)
+                    safe_fields=tuple(field for field in source_fields if re.fullmatch(r'[a-z_]+',field)
+                        and not re.search(r'password|secret|token|credential|api|auth|login|session|permission|security|encrypt|otp|two_factor|access|allow|disable|enable|ignore|bypass',field,re.I))
+                    singleton_fields[doctype]=tuple(sorted(set(singleton_fields[doctype])|set(safe_fields)))
                 clauses=[]
                 for doctype,fields in singleton_fields.items():
                     need(all(re.fullmatch(r'[a-z_]+',field) for field in fields),'Invalid selected singleton field')
@@ -1689,7 +1699,7 @@ finally:
                     clauses.append('('+clause+')')
                 singles_filter=' OR '.join(clauses)
                 singles_count=int(sql('SELECT COUNT(*) FROM '+singles_table+' WHERE '+singles_filter,TARGET))
-                need(30<singles_count<=sum(map(len,singleton_fields.values())),'Unexpected selected singleton count')
+                need(55<singles_count<=sum(map(len,singleton_fields.values())),'Unexpected selected singleton count')
                 singles_projection='SELECT SHA2(JSON_ARRAY(doctype,field,value),256) FROM '+singles_table
                 need(sql(singles_projection+' WHERE '+singles_filter+' ORDER BY 1',TARGET)==sql(singles_projection+' WHERE '+singles_filter+' ORDER BY 1',SOURCE),'Selected singleton oracle differs')
                 singles_data=Path(temp)/'selected-singles.sql'
@@ -1714,7 +1724,7 @@ finally:
                         elif table=='tabSingles':
                             need(sql(singles_projection+' ORDER BY 1',restore)==sql(singles_projection+' WHERE '+singles_filter+' ORDER BY 1',TARGET),'Selected singleton restore differs')
                             need(int(sql('SELECT COUNT(*) FROM '+singles_table,restore))==singles_count,'Selected singleton count differs')
-                            print('PASS: private selected eight-group singleton fields; rows='+str(singles_count),flush=True)
+                            print('PASS: private selected eight-group singleton fields and guarded scalar preferences; rows='+str(singles_count),flush=True)
                         elif table=='tabDefaultValue':
                             fields=tuple(row[0] for row in rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+TARGET+"' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION"))
                             projection='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+'),256) FROM '+default_table
