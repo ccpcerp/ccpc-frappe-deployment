@@ -1550,6 +1550,37 @@ finally:
                 need(actual_count==(0 if table=='tabDeleted Document' else expected_count),'Post-registration count drift: '+table)
             print('PASS: guarded native fresh-install patch registration; publication disabled',flush=True)
 
+            # Rehearse a deliberately narrow, reviewed export first. Do not
+            # export mixed settings, users, authentication or any other rows.
+            restore='ci_ccpc_baseline_restore_review'
+            need(sql("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='"+restore+"'")=='0','Restore target already exists')
+            with tempfile.TemporaryDirectory(prefix='restore-review-',dir=root) as temp:
+                data=Path(temp)/'reference.sql'
+                export(data,['--no-create-info','--skip-extended-insert','--order-by-primary'],TARGET,REFERENCE)
+                sql('CREATE DATABASE '+restore+' CHARACTER SET '+charset+' COLLATE '+collation)
+                try:
+                    for path in (schema,data):
+                        with path.open('rb') as inp:
+                            result=subprocess.run(cli+['--database='+restore],stdin=inp,env=env,timeout=60,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+                        need(result.returncode==0,'Private reference restore failed')
+                    for name,definition in source_sequences.items():
+                        reported,separator,ddl=definition.partition('\t')
+                        need(separator and reported==name and ddl.startswith('CREATE SEQUENCE '+quoted(name)+' ') and ';' not in ddl and '\n' not in ddl and '\r' not in ddl,'Unexpected sequence definition')
+                        sql(ddl,restore)
+                    need(layout(restore)==original,'Independent restore schema differs')
+                    for table in names:
+                        if table in REFERENCE:
+                            fields=tuple(row[0] for row in rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+TARGET+"' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION"))
+                            projection='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+'),256) FROM '+quoted(table)+' ORDER BY 1'
+                            need(sql(projection,restore)==sql(projection,TARGET),'Restored reference rows differ: '+table)
+                        else:
+                            need(sql('SELECT COUNT(*) FROM '+quoted(table),restore)=='0','Non-allowlisted rows restored: '+table)
+                    print('PASS: independent schema and four-table reference restore; all other tables empty',flush=True)
+                finally:
+                    sql('DROP DATABASE '+restore)
+            print('PASS: private reference restore cleanup; no artifact publication',flush=True)
+
+
 
         finally:
             for rid in reversed(redis_ids):
