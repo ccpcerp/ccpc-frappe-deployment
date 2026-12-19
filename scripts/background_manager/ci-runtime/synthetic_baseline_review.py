@@ -1710,6 +1710,13 @@ finally:
                         if values and all(bytes.fromhex(value).decode('utf-8') in choices+[''] for value in values):
                             eligible.append(field)
                     singleton_fields[doctype]=tuple(sorted(set(singleton_fields.get(doctype,()))|set(eligible)))
+                # Explicitly reviewed non-secret native login protection integers.
+                # Preserve the pinned fresh-install policy, never live security settings.
+                login_policy={'allow_consecutive_login_attempts':'10','allow_login_after_fail':'60'}
+                for field,expected in login_policy.items():
+                    query="SELECT value FROM "+singles_table+" WHERE doctype='System Settings' AND field='"+field+"'"
+                    need(sql(query,SOURCE)==expected and sql(query,TARGET)==expected,'Unexpected native login policy: '+field)
+                singleton_fields['System Settings']=tuple(sorted(set(singleton_fields['System Settings'])|set(login_policy)))
                 # Validate newly selected scalar values before export.
                 # Metadata alone does not guarantee a numeric stored value.
                 for doctype in scalar_groups:
@@ -2117,6 +2124,9 @@ frappe.connect()
 try:
     assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]
     assert frappe.conf.pause_scheduler==1 and frappe.conf.disable_scheduler==1
+    policy=frappe.get_doc('System Settings')
+    assert policy.allow_consecutive_login_attempts==10
+    assert policy.allow_login_after_fail==60
     fresh=secrets.token_hex(32)
     update_password('Administrator',fresh)
     frappe.db.commit()
