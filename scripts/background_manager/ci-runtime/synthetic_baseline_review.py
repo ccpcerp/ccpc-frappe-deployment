@@ -1577,7 +1577,19 @@ finally:
                 # Native customization and configuration children only; no settings
                 # singleton, role assignment or user data is exported.
                 restore_tables+=('tabCustom Field','tabNavbar Item','tabPortal Menu Item','tabRepost Allowed Types','tabLetter Head')
-                need(len(restore_tables)==71 and len(set(restore_tables))==71,'Unexpected restore allowlist')
+                # Native domain and user-type definitions, not user accounts.
+                restore_tables+=('tabDomain','tabUser Type')
+                need(len(restore_tables)==73 and len(set(restore_tables))==73,'Unexpected restore allowlist')
+                for table in ('tabDomain','tabUser Type'):
+                    need(int(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET))==2
+                         and int(sql('SELECT COUNT(*) FROM '+quoted(table),SOURCE))==2,
+                         'Native domain/user-type inventory differs: '+table)
+                    need(table not in mismatched,'Native definition functional mismatch: '+table)
+                    columns=rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+TARGET+"' AND TABLE_NAME='"+table+"'")
+                    need(not any(re.search(r'password|secret|token|api_key|private_key',field,re.I) for field, in columns),
+                         'Sensitive definition column: '+table)
+                # User-specific notification preferences remain excluded.
+                need('tabNotification Settings' not in restore_tables,'User notification preferences excluded')
                 for table,count in (('tabCustom Field',12),('tabNavbar Item',8),('tabPortal Menu Item',13),
                                     ('tabRepost Allowed Types',5),('tabLetter Head',2)):
                     need(int(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET))==count
@@ -1668,7 +1680,7 @@ finally:
                             need(sql('SELECT COUNT(*) FROM '+quoted(table),restore)=='0','Non-allowlisted rows restored: '+table)
                     need(sql('SELECT HEX(patch) FROM '+quoted('tabPatch Log')+' ORDER BY BINARY HEX(patch)',restore)==oracle,'Restored patch provenance differs')
                     need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log')+' WHERE COALESCE(skipped,0)<>0',restore)=='0','Restored skipped patch marker')
-                    print('PASS: independent schema and seventy-one allowlisted tables including 771 native patch markers; all other tables empty',flush=True)
+                    print('PASS: independent schema and seventy-three allowlisted tables including 771 native patch markers; all other tables empty',flush=True)
 
                     restore_account='ci_restore_'+secrets.token_hex(8)
                     restore_password=secrets.token_hex(32)
