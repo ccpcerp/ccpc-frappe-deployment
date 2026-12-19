@@ -1565,7 +1565,13 @@ finally:
                 restore_tables+=navigation_tables
                 onboarding_tables=('tabForm Tour','tabForm Tour Step','tabOnboarding Step','tabModule Onboarding','tabOnboarding Permission','tabOnboarding Step Map')
                 restore_tables+=onboarding_tables+('tabProperty Setter',)
-                need(len(restore_tables)==44 and len(set(restore_tables))==44,'Unexpected restore allowlist')
+                restore_tables+=('tabNotification','tabNotification Recipient','tabFile','tabInstalled Application')
+                need(len(restore_tables)==48 and len(set(restore_tables))==48,'Unexpected restore allowlist')
+                for table,count in (('tabNotification',4),('tabNotification Recipient',5),('tabFile',2),('tabInstalled Application',2)):
+                    need(int(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET))==count,'Unexpected native inventory: '+table)
+                need(sql('SELECT COUNT(*) FROM '+quoted('tabFile')+" WHERE COALESCE(is_folder,0)<>1 OR COALESCE(file_url,'')<>''",TARGET)=='0','Physical file references excluded')
+                # Notification definitions only; no delivery or execution.
+                # Installed application provenance already checked against pins.
                 need(sum(int(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET)) for table in onboarding_tables)==138,'Unexpected onboarding inventory')
                 need(sql('SELECT COUNT(*) FROM '+quoted('tabProperty Setter'),TARGET)=='181','Unexpected property inventory')
                 for table in ('tabOnboarding Step','tabModule Onboarding'):
@@ -1616,7 +1622,7 @@ finally:
                             need(sql('SELECT COUNT(*) FROM '+quoted(table),restore)=='0','Non-allowlisted rows restored: '+table)
                     need(sql('SELECT HEX(patch) FROM '+quoted('tabPatch Log')+' ORDER BY BINARY HEX(patch)',restore)==oracle,'Restored patch provenance differs')
                     need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log')+' WHERE COALESCE(skipped,0)<>0',restore)=='0','Restored skipped patch marker')
-                    print('PASS: independent schema and forty-four allowlisted tables including 771 native patch markers; all other tables empty',flush=True)
+                    print('PASS: independent schema and forty-eight allowlisted tables including 771 native patch markers; all other tables empty',flush=True)
 
                     restore_account='ci_restore_'+secrets.token_hex(8)
                     restore_password=secrets.token_hex(32)
