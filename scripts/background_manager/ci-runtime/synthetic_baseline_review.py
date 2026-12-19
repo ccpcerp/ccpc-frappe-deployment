@@ -1866,7 +1866,9 @@ try:
         assert frappe.db.count('Sessions')==0
         print('CCPC_RESTORED_ACCOUNTS_ALREADY_INITIALIZED',flush=True)
         sys.exit(0)
-    assert not users and auth==0 and frappe.db.count('Sessions')==0
+    if users or auth!=0 or frappe.db.count('Sessions')!=0:
+        print('CCPC_ACCOUNT_PARTIAL_STATE',flush=True)
+        sys.exit(24)
     frappe.flags.in_install='frappe'
     install_basic_docs()
     frappe.get_doc('User','Administrator').add_roles(*sorted(AUTOMATIC_ROLES))
@@ -2034,6 +2036,21 @@ finally:
                         for table,(query,prior) in account_hashes.items():
                             need(sql(query,restore)==prior,'Lock contention changed '+table)
                         print('PASS: forced account lock timeout fails closed; release permits retry without protected row changes',flush=True)
+                        # Temporarily rename only the synthetic Guest row to simulate an incomplete
+                        # inventory without deleting credentials or changing role assignments.
+                        need(sql("SELECT COUNT(*) FROM tabUser WHERE name='CCPC-PARTIAL-GUEST'",restore)==[('0',)],'Partial fixture name collision')
+                        sql("UPDATE tabUser SET name='CCPC-PARTIAL-GUEST' WHERE name='Guest'",restore)
+                        try:
+                            partial_hashes={table:sql(query,restore) for table,(query,prior) in account_hashes.items()}
+                            partial=subprocess.run([str(bench/'env/bin/python'),'-B','-c',account_code,restore],input=os.environ['CI_ADMIN_PASSWORD']+'\n',cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=120)
+                            need(partial.returncode==24 and 'CCPC_ACCOUNT_PARTIAL_STATE' in partial.stdout.splitlines(),'Partial account state not explicitly rejected')
+                            for table,(query,prior) in account_hashes.items():
+                                need(sql(query,restore)==partial_hashes[table],'Partial rejection changed '+table)
+                        finally:
+                            sql("UPDATE tabUser SET name='Guest' WHERE name='CCPC-PARTIAL-GUEST'",restore)
+                        for table,(query,prior) in account_hashes.items():
+                            need(sql(query,restore)==prior,'Partial fixture cleanup changed '+table)
+                        print('PASS: partial account inventory rejected without protected row changes; fixture restored',flush=True)
                     finally:
                         root_private('DROP USER '+restore_identity+';')
                     rejected(restored_login(restore),(1045,),'Revoked restore credential still authenticates')
