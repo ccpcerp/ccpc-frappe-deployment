@@ -1834,6 +1834,63 @@ finally:
                         rejected(restored_login(TARGET),(1044,),'Restore credential accesses reconstruction database')
                         rejected(restored_login(restore,password),(1045,),'Reconstruction password accepted by restore account')
                         rejected(ordinary('SELECT 1;',db=restore),(1044,),'Reconstruction credential accesses restore database')
+                        # Fresh site config and native account creation, never a user/auth dump.
+                        restore_sites=Path(temp)/'account-sites'
+                        restore_sites.mkdir(mode=0o700)
+                        restore_site=restore_sites/'ci-restored.localhost'
+                        restore_site.mkdir(mode=0o700)
+                        (restore_sites/'apps.txt').write_text('frappe\\nerpnext\\n')
+                        for rel in ('public/files','private/files','private/backups','locks','logs'):
+                            (restore_site/rel).mkdir(parents=True,exist_ok=True)
+                        write_config(restore_sites/'common_site_config.json',dict(redis_cache=endpoints[0],redis_queue=endpoints[1],redis_socketio=endpoints[1],developer_mode=0))
+                        write_config(restore_site/'site_config.json',dict(db_name=restore,db_user=restore_account,db_password=restore_password,db_type='mariadb',db_host='127.0.0.1',db_port=3306,developer_mode=0,pause_scheduler=1,disable_scheduler=1))
+                        account_code="""import sys,secrets
+import frappe
+from frappe.utils.install import install_basic_docs
+from frappe.utils.password import update_password,check_password
+from frappe.permissions import AUTOMATIC_ROLES
+from frappe.desk.page.setup_wizard.setup_wizard import add_all_roles_to
+frappe.init('ci-restored.localhost',sites_path='.')
+frappe.connect()
+try:
+    assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]
+    assert frappe.conf.pause_scheduler==1 and frappe.conf.disable_scheduler==1
+    assert frappe.db.count('User')==0 and frappe.db.count('Sessions')==0
+    frappe.flags.in_install='frappe'
+    install_basic_docs()
+    frappe.get_doc('User','Administrator').add_roles(*sorted(AUTOMATIC_ROLES))
+    add_all_roles_to('Administrator')
+    fresh=secrets.token_hex(32)
+    original=sys.stdin.readline().strip()
+    assert original and fresh!=original
+    update_password('Administrator',fresh)
+    frappe.flags.in_install=False
+    assert set(frappe.get_all('User',pluck='name'))=={'Administrator','Guest'}
+    assert check_password('Administrator',fresh)=='Administrator'
+    for wrong in (original,secrets.token_hex(32)):
+        try:
+            check_password('Administrator',wrong)
+        except frappe.AuthenticationError:
+            pass
+        else:
+            raise RuntimeError('Wrong password accepted')
+    assert set(frappe.get_roles('Guest'))=={'Guest'}
+    assert 'System Manager' in frappe.get_roles('Administrator')
+    assert frappe.db.count('Sessions')==0
+    frappe.db.commit()
+    print('CCPC_RESTORED_ACCOUNTS_PASS',flush=True)
+finally:
+    frappe.destroy()
+"""
+                        compile(account_code,'<restored-accounts>','exec')
+                        account_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',account_code,restore],input=os.environ['CI_ADMIN_PASSWORD']+'\\n',cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=120)
+                        if account_result.returncode!=0:
+                            print('Restored account bootstrap diagnostic: returncode='+str(account_result.returncode)+' stderr_classes='+repr(re.findall(r'(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):',account_result.stderr)),flush=True)
+                        need(account_result.returncode==0 and 'CCPC_RESTORED_ACCOUNTS_PASS' in account_result.stdout.splitlines(),'Restored native account initialization failed')
+                        need(builtin_roles(restore)==source_roles,'Restored built-in user roles differ')
+                        need(sql('SELECT COUNT(*) FROM '+quoted('__Auth'),restore)=='1','Unexpected restored auth inventory')
+                        need(sql(role_full_projection+' WHERE '+role_filter+' ORDER BY 1',restore)==sql(role_full_projection+' WHERE '+role_filter+' ORDER BY 1',TARGET),'Account bootstrap changed standard roles')
+                        print('PASS: independent restored native accounts and 46 user roles; fresh password accepted, original/wrong rejected',flush=True)
                     finally:
                         root_private('DROP USER '+restore_identity+';')
                     rejected(restored_login(restore),(1045,),'Revoked restore credential still authenticates')
