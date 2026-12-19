@@ -1690,6 +1690,24 @@ finally:
                     safe_fields=tuple(field for field in source_fields if re.fullmatch(r'[a-z_]+',field)
                         and not re.search(r'password|secret|token|credential|api|auth|login|session|permission|security|encrypt|otp|two_factor|access|allow|disable|enable|ignore|bypass',field,re.I))
                     singleton_fields[doctype]=tuple(sorted(set(singleton_fields.get(doctype,()))|set(safe_fields)))
+                # Expand only finite-choice fields with identical pinned option metadata.
+                # Values must be declared options (or empty); no arbitrary text.
+                for doctype in scalar_groups:
+                    option_query="SELECT fieldname,HEX(COALESCE(options,'')) FROM "+quoted('tabDocField')+" WHERE parent='"+doctype+"' AND fieldtype='Select' ORDER BY BINARY fieldname"
+                    options=rows(option_query,SOURCE)
+                    need(options==rows(option_query,TARGET),'Select metadata drift: '+doctype)
+                    eligible=[]
+                    for field,encoded in options:
+                        if not re.fullmatch(r'[a-z_]+',field) or re.search(r'password|secret|token|credential|api|auth|login|session|permission|security|encrypt|otp|two_factor|access|allow|disable|enable|ignore|bypass',field,re.I):
+                            continue
+                        choices=bytes.fromhex(encoded).decode('utf-8').splitlines()
+                        if not choices or len(choices)>100 or any(len(choice)>120 for choice in choices):
+                            continue
+                        query="SELECT HEX(COALESCE(value,'')) FROM "+singles_table+" WHERE doctype='"+doctype+"' AND field='"+field+"'"
+                        values=sql(query,TARGET).splitlines()
+                        if values and all(bytes.fromhex(value).decode('utf-8') in choices+[''] for value in values):
+                            eligible.append(field)
+                    singleton_fields[doctype]=tuple(sorted(set(singleton_fields.get(doctype,()))|set(eligible)))
                 clauses=[]
                 for doctype,fields in singleton_fields.items():
                     need(all(re.fullmatch(r'[a-z_]+',field) for field in fields),'Invalid selected singleton field')
@@ -1702,7 +1720,7 @@ finally:
                     clauses.append('('+clause+')')
                 singles_filter=' OR '.join(clauses)
                 singles_count=int(sql('SELECT COUNT(*) FROM '+singles_table+' WHERE '+singles_filter,TARGET))
-                need(159<singles_count<=sum(map(len,singleton_fields.values())),'Unexpected selected singleton count')
+                need(179<singles_count<=sum(map(len,singleton_fields.values())),'Unexpected selected singleton count')
                 singles_projection='SELECT SHA2(JSON_ARRAY(doctype,field,value),256) FROM '+singles_table
                 need(sql(singles_projection+' WHERE '+singles_filter+' ORDER BY 1',TARGET)==sql(singles_projection+' WHERE '+singles_filter+' ORDER BY 1',SOURCE),'Selected singleton oracle differs')
                 singles_data=Path(temp)/'selected-singles.sql'
@@ -1727,7 +1745,7 @@ finally:
                         elif table=='tabSingles':
                             need(sql(singles_projection+' ORDER BY 1',restore)==sql(singles_projection+' WHERE '+singles_filter+' ORDER BY 1',TARGET),'Selected singleton restore differs')
                             need(int(sql('SELECT COUNT(*) FROM '+singles_table,restore))==singles_count,'Selected singleton count differs')
-                            print('PASS: private selected expanded operational singleton scalar preferences; rows='+str(singles_count),flush=True)
+                            print('PASS: private selected operational singleton scalar and finite-choice preferences; rows='+str(singles_count),flush=True)
                         elif table=='tabDefaultValue':
                             fields=tuple(row[0] for row in rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+TARGET+"' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION"))
                             projection='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+'),256) FROM '+default_table
