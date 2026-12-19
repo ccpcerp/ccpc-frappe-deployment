@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — 73-table restore accepted; filtered defaults candidate
+
+Native 50458748113 and regression 50458748106 passed on 645072112b370d2acecf59f808b747f807a4a165. Logs confirm exact 73-table restoration, 771 patches, empty excluded tables, independent credentials, revocation and cleanup. Candidate 0601b543a0093f01cf278f5bb8985777132b0f6f separately dumps synthetic DefaultValue rows scoped to __default/__global, excludes credential-like keys and verifies exact filtered row hashes/counts. This is a private rehearsal, not publication clearance or a complete key-level security policy. Per-user defaults, mixed Singles, roles, users and auth remain excluded. Acceptance pending.
+
 ## 2026-12-19 — 71-table restoration accepted; 73-table candidate
 
 Native 50455094163 and regression 50455094206 passed on 3cd7b73f7a51e1e54b6113a8037c2aeecde2f71a. Actual logs confirm exact 71-table restore, 771 patch markers, excluded tables empty, credential isolation/revocation and cleanup without database publication. Candidate 645072112b370d2acecf59f808b747f807a4a165 adds Domain (2) and User Type (2) definitions with exact counts, existing full functional comparison and sensitive-column guards. User-specific Notification Settings remains excluded along with mixed defaults, roles, singleton settings, users, authentication and history. Acceptance pending; no live changes.
