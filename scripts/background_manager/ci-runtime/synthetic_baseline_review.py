@@ -1683,6 +1683,7 @@ finally:
                 # Exclude links, free text, scripts, URLs and password-like names.
                 scalar_groups=('Global Defaults','Print Settings','Stock Settings','Buying Settings','Selling Settings','Accounts Settings','System Settings','Manufacturing Settings')
                 scalar_groups+=('Projects Settings','Delivery Settings','POS Settings','Subscription Settings','Item Variant Settings','Stock Reposting Settings','Support Settings','CRM Settings')
+                scalar_groups+=('Desktop Settings','Global Search Settings','Log Settings','Document Naming Settings')
                 for doctype in scalar_groups:
                     metadata_query="SELECT fieldname FROM "+quoted('tabDocField')+" WHERE parent='"+doctype+"' AND fieldtype IN ('Check','Int','Float','Percent') ORDER BY BINARY fieldname"
                     source_fields=sql(metadata_query,SOURCE).splitlines()
@@ -1709,6 +1710,19 @@ finally:
                         if values and all(bytes.fromhex(value).decode('utf-8') in choices+[''] for value in values):
                             eligible.append(field)
                     singleton_fields[doctype]=tuple(sorted(set(singleton_fields.get(doctype,()))|set(eligible)))
+                # Validate newly selected scalar values before export.
+                # Metadata alone does not guarantee a numeric stored value.
+                for doctype in scalar_groups:
+                    numeric_query="SELECT fieldname,fieldtype FROM "+quoted('tabDocField')+" WHERE parent='"+doctype+"' AND fieldtype IN ('Check','Int','Float','Percent')"
+                    numeric_fields=dict(line.split('\t',1) for line in sql(numeric_query,TARGET).splitlines())
+                    for field in singleton_fields.get(doctype,()):
+                        if field not in numeric_fields:
+                            continue
+                        query="SELECT HEX(COALESCE(value,'')) FROM "+singles_table+" WHERE doctype='"+doctype+"' AND field='"+field+"'"
+                        for encoded in sql(query,TARGET).splitlines():
+                            value=bytes.fromhex(encoded).decode('utf-8')
+                            pattern={'Check':r'[01]','Int':r'[+-]?[0-9]+','Float':r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?','Percent':r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?'}[numeric_fields[field]]
+                            need(value=='' or bool(re.fullmatch(pattern,value)),'Invalid stored scalar type: '+doctype+'.'+field)
                 clauses=[]
                 for doctype,fields in singleton_fields.items():
                     need(all(re.fullmatch(r'[a-z_]+',field) for field in fields),'Invalid selected singleton field')
@@ -1721,7 +1735,7 @@ finally:
                     clauses.append('('+clause+')')
                 singles_filter=' OR '.join(clauses)
                 singles_count=int(sql('SELECT COUNT(*) FROM '+singles_table+' WHERE '+singles_filter,TARGET))
-                need(179<singles_count<=sum(map(len,singleton_fields.values())),'Unexpected selected singleton count')
+                need(200<=singles_count<=sum(map(len,singleton_fields.values())),'Unexpected selected singleton count')
                 singles_projection='SELECT SHA2(JSON_ARRAY(doctype,field,value),256) FROM '+singles_table
                 need(sql(singles_projection+' WHERE '+singles_filter+' ORDER BY 1',TARGET)==sql(singles_projection+' WHERE '+singles_filter+' ORDER BY 1',SOURCE),'Selected singleton oracle differs')
                 singles_data=Path(temp)/'selected-singles.sql'
@@ -1746,7 +1760,7 @@ finally:
                         elif table=='tabSingles':
                             need(sql(singles_projection+' ORDER BY 1',restore)==sql(singles_projection+' WHERE '+singles_filter+' ORDER BY 1',TARGET),'Selected singleton restore differs')
                             need(int(sql('SELECT COUNT(*) FROM '+singles_table,restore))==singles_count,'Selected singleton count differs')
-                            print('PASS: private selected operational singleton scalar and finite-choice preferences; rows='+str(singles_count),flush=True)
+                            print('PASS: private selected operational and desk singleton preferences with scalar value validation; rows='+str(singles_count),flush=True)
                         elif table=='tabDefaultValue':
                             fields=tuple(row[0] for row in rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+TARGET+"' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION"))
                             projection='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+'),256) FROM '+default_table
