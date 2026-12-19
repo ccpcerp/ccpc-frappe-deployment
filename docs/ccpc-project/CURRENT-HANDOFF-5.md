@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — 609 page/report roles accepted; expanded non-user role candidate
+
+Native 50477474743 and regression 50477474747 passed on 10ca3f62fd1b8d052c33d0eb5afd015c66c8c11b. Actual restored role rows 609 of 677, exact scope and cleanup passed. Candidate a2d022cf4d4baf7468b2952e3f48120b9e53c250 adds Role Profile, Dashboard Chart Source, Dashboard Chart, Number Card, Dashboard, Workspace, Desktop Icon and Workspace Sidebar roles, with parent and role reference guards. User roles excluded. Actual count pending; no live changes or publication.
+
 ## 2026-12-19 — 204 singleton rows accepted; scoped page/report role candidate
 
 Native 50472029781 and regression 50472029796 passed on 2a850b076ecb6d39b8fb80f3c71bc8b593d56acd. Desktop 1 and Document Naming 3 additional rows, total 204. Global Search and Log had no eligible additions. Candidate 10ca3f62fd1b8d052c33d0eb5afd015c66c8c11b separately exports only tabHas Role parenttype Page/Report and parentfield roles; compares functional oracle including idx, exact restored projection and count, excludes other role scopes. User/auth/session rows remain excluded. Synthetic-only; acceptance pending; no live changes or publication.
