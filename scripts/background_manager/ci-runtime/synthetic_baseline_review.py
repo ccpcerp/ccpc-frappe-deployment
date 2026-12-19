@@ -1972,6 +1972,22 @@ finally:
                         for table,(query,prior) in account_hashes.items():
                             need(sql(query,restore)==prior,'Actual initializer replay changed '+table)
                         print('PASS: actual account initializer replay preserves full protected rows',flush=True)
+                        # Concurrent replay against the same restored database.
+                        from concurrent.futures import ThreadPoolExecutor
+                        from threading import Barrier
+                        start_replay=Barrier(3,timeout=20)
+                        def concurrent_replay():
+                            start_replay.wait()
+                            return subprocess.run([str(bench/'env/bin/python'),'-B','-c',account_code,restore],input=os.environ['CI_ADMIN_PASSWORD']+'\n',cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=120)
+                        with ThreadPoolExecutor(max_workers=2) as pool:
+                            attempts=[pool.submit(concurrent_replay) for _ in range(2)]
+                            start_replay.wait()
+                            for attempt in attempts:
+                                replay=attempt.result()
+                                need(replay.returncode==0 and 'CCPC_RESTORED_ACCOUNTS_ALREADY_INITIALIZED' in replay.stdout.splitlines(),'Concurrent account replay failed')
+                        for table,(query,prior) in account_hashes.items():
+                            need(sql(query,restore)==prior,'Concurrent initializer replay changed '+table)
+                        print('PASS: two concurrent account initializer replays preserve full protected rows',flush=True)
                     finally:
                         root_private('DROP USER '+restore_identity+';')
                     rejected(restored_login(restore),(1045,),'Revoked restore credential still authenticates')
