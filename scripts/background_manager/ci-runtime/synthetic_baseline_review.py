@@ -1568,7 +1568,17 @@ finally:
                 restore_tables+=('tabNotification','tabNotification Recipient','tabFile','tabInstalled Application')
                 restore_tables+=('tabNotification Type','tabIncoterm','tabOperation','tabRole Profile','tabSession Default')
                 restore_tables+=('tabScheduled Job Type','tabSuccess Action','tabPegged Currency Details')
-                need(len(restore_tables)==56 and len(set(restore_tables))==56,'Unexpected restore allowlist')
+                # Narrow native definitions already independently compared above.
+                # Mixed singletons, users, role assignments, and auth remain excluded.
+                restore_tables+=('tabPermission Type','tabWorkflow State','tabWorkflow Action Master',
+                                 'tabCurrency Exchange Settings Details','tabCurrency Exchange Settings Result')
+                need(len(restore_tables)==61 and len(set(restore_tables))==61,'Unexpected restore allowlist')
+                for table,count in (('tabPermission Type',1),('tabWorkflow State',3),
+                                    ('tabWorkflow Action Master',3),('tabCurrency Exchange Settings Details',1),
+                                    ('tabCurrency Exchange Settings Result',1)):
+                    need(int(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET))==count
+                         and int(sql('SELECT COUNT(*) FROM '+quoted(table),SOURCE))==count,
+                         'Native small configuration inventory differs: '+table)
                 for table in ('tabScheduled Job Type','tabSuccess Action','tabPegged Currency Details'):
                     need(int(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET))==int(sql('SELECT COUNT(*) FROM '+quoted(table),SOURCE)),'Native configuration inventory differs: '+table)
                 need(sql(scheduler_query,TARGET)==sql(scheduler_query,SOURCE),'Scheduler definition drift before export')
@@ -1634,7 +1644,7 @@ finally:
                             need(sql('SELECT COUNT(*) FROM '+quoted(table),restore)=='0','Non-allowlisted rows restored: '+table)
                     need(sql('SELECT HEX(patch) FROM '+quoted('tabPatch Log')+' ORDER BY BINARY HEX(patch)',restore)==oracle,'Restored patch provenance differs')
                     need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log')+' WHERE COALESCE(skipped,0)<>0',restore)=='0','Restored skipped patch marker')
-                    print('PASS: independent schema and fifty-six allowlisted tables including 771 native patch markers; all other tables empty',flush=True)
+                    print('PASS: independent schema and sixty-one allowlisted tables including 771 native patch markers; all other tables empty',flush=True)
 
                     restore_account='ci_restore_'+secrets.token_hex(8)
                     restore_password=secrets.token_hex(32)
