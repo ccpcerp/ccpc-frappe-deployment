@@ -1,3 +1,7 @@
+## 2026-12-20 — Login policy omission correction candidate
+
+Native 50554355735 traced TypeError to pinned frappe/auth.py:511 get_login_attempt_tracker; regression 50554355733 passed. Pinned System Settings JSON defines allow_consecutive_login_attempts=10 and allow_login_after_fail=60. Existing generic export excludes login/allow names. Candidate cd392f1a9645d324c87b8ad19a332d40f96170ef explicitly selects these two non-secret synthetic fields, requires exact source/target defaults and asserts restored native values before HTTP login. No bypass or live security settings copied. Pending native acceptance; further HTTP omissions possible.
+
 ## 2026-12-20 — Runtime TypeError tracing candidate
 
 Native 50553365483 reached login and reproduced HTTP 500 TypeError; syntax repair verified, response traceback yielded no source frames. Regression 50553365575 passed. Candidate 3d4d2de1fd6de769208dd0580c7db040925b6f98 uses temporary sys.settrace during private login only, bounded 32 TypeError coordinates, no exception values or locals, restores tracing in finally. Pending acceptance; no functional correction or live changes.
