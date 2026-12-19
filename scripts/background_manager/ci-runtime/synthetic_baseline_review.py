@@ -1857,7 +1857,9 @@ try:
     assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]
     assert frappe.conf.pause_scheduler==1 and frappe.conf.disable_scheduler==1
     lock_name='ccpc-restored-accounts:'+sys.argv[1]
-    assert frappe.db.sql('SELECT GET_LOCK(%s,10)',(lock_name,))[0][0]==1
+    if frappe.db.sql('SELECT GET_LOCK(%s,10)',(lock_name,))[0][0]!=1:
+        print('CCPC_ACCOUNT_LOCK_UNAVAILABLE',flush=True)
+        sys.exit(23)
     users=set(frappe.get_all('User',pluck='name'))
     auth=frappe.db.sql('SELECT COUNT(*) FROM '+chr(96)+'__Auth'+chr(96))[0][0]
     if users=={'Administrator','Guest'} and auth==1:
@@ -2001,6 +2003,37 @@ finally:
                         for table,(query,prior) in account_hashes.items():
                             need(sql(query,restore)==prior,'Concurrent initializer replay changed '+table)
                         print('PASS: two concurrent account initializer replays preserve full protected rows',flush=True)
+                        lock_code="""import sys,subprocess
+import frappe
+frappe.init('ci-restored.localhost',sites_path='.')
+frappe.connect()
+try:
+    lock='ccpc-restored-accounts:'+sys.argv[1]
+    assert frappe.db.sql('SELECT GET_LOCK(%s,10)',(lock,))[0][0]==1
+    print('CCPC_LOCK_HELD',flush=True)
+    assert sys.stdin.readline().strip()=='release'
+    assert frappe.db.sql('SELECT RELEASE_LOCK(%s)',(lock,))[0][0]==1
+finally:
+    frappe.destroy()
+"""
+                        holder=subprocess.Popen([str(bench/'env/bin/python'),'-B','-c',lock_code,restore],cwd=restore_sites,env=child_env,text=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+                        try:
+                            import select
+                            need(bool(select.select([holder.stdout],[],[],30)[0]),'Lock holder readiness timeout')
+                            need(holder.stdout.readline().strip()=='CCPC_LOCK_HELD','Lock holder failed')
+                            blocked=subprocess.run([str(bench/'env/bin/python'),'-B','-c',account_code,restore],input=os.environ['CI_ADMIN_PASSWORD']+'\n',cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=120)
+                            need(blocked.returncode==23 and 'CCPC_ACCOUNT_LOCK_UNAVAILABLE' in blocked.stdout.splitlines(),'Initializer did not fail closed under lock contention')
+                            holder.communicate(input='release\n',timeout=30)
+                            need(holder.returncode==0,'Lock holder release failed')
+                        finally:
+                            if holder.poll() is None:
+                                holder.kill()
+                                holder.communicate()
+                        recovered=subprocess.run([str(bench/'env/bin/python'),'-B','-c',account_code,restore],input=os.environ['CI_ADMIN_PASSWORD']+'\n',cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=120)
+                        need(recovered.returncode==0 and 'CCPC_RESTORED_ACCOUNTS_ALREADY_INITIALIZED' in recovered.stdout.splitlines(),'Initializer did not recover after lock release')
+                        for table,(query,prior) in account_hashes.items():
+                            need(sql(query,restore)==prior,'Lock contention changed '+table)
+                        print('PASS: forced account lock timeout fails closed; release permits retry without protected row changes',flush=True)
                     finally:
                         root_private('DROP USER '+restore_identity+';')
                     rejected(restored_login(restore),(1045,),'Revoked restore credential still authenticates')
