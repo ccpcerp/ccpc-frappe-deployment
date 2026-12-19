@@ -2,6 +2,216 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — Concurrent fresh creation accepted; forced lock timeout candidate
+
+Native 50493079710 and regression 50493079699 passed on 9bebf8c2c998775f6ae8013f0e75ac765d3e61ff. Exactly one fresh creator and one guarded replay. Candidate 246d80af47e32da168fe5ec62582dfd53d61cc1f holds advisory lock in independent process, requires initializer timeout with explicit exit 23, releases lock and verifies retry and unchanged full protected rows. Pending acceptance; partial-state and interrupted creation recovery remain untested. No live changes or publication.
+
+## 2026-12-19 — Concurrent replay accepted; fresh initialization race candidate
+
+Native 50492203243 and regression 50492203259 passed on 1bc0c062003bbbddeeae490187466c99da948231. Two concurrent replays preserved full protected rows. Candidate 9bebf8c2c998775f6ae8013f0e75ac765d3e61ff replaces initial single account bootstrap with two synchronized independent processes on empty restored user inventory, requires exactly one creator and one guarded replay, retains all subsequent permission and row checks. Pending acceptance; forced lock timeout and partial-state recovery remain untested. No live changes or publication.
+
+## 2026-12-19 — Actual initializer replay accepted; concurrent replay candidate
+
+Native 50491284379 and regression 50491284283 passed on 3f6033b77eff51149f764276ec5f3f7b909a41aa. Actual initializer replay twice preserves full protected rows. Candidate 1bc0c062003bbbddeeae490187466c99da948231 launches two synchronized independent initializer processes against already initialized restored DB and checks both return already initialized and all protected row hashes unchanged. Pending acceptance; fresh simultaneous creation and forced lock contention remain untested. No live changes or publication.
+
+## 2026-12-19 — Repeat guard accepted; actual initializer replay candidate
+
+Native 50490214166 and regression 50490214168 passed on d76e9316bb601c7147343e307eb48f973fa450d1. Protected user/auth/role/session full row hashes unchanged. Candidate 3f6033b77eff51149f764276ec5f3f7b909a41aa integrates inventory guard and database-scoped advisory lock into actual initializer, replays twice and checks full protected rows. Lock released on connection destruction; concurrent execution and partial-state rejection still require dedicated tests. Pending acceptance. No live changes or publication.
+
+## 2026-12-19 — Native restored permissions accepted; repeat guard candidate
+
+Native 50489018198 and regression 50489018217 passed on a455b9dd71ef8f640498f491f5d0f0c5e63ef3e6. Guest write/create denial, Administrator protected reads, unchanged roles/auth/session counts accepted. Candidate d76e9316bb601c7147343e307eb48f973fa450d1 exercises a separate repeat-account inventory guard twice and compares full protected user/auth/role/session row hashes without logging them. This is a guard rehearsal, not yet integrated into the original account installer or concurrency-tested. Pending acceptance. No live changes or publication.
+
+## 2026-12-19 — Independent restored accounts accepted; native permission candidate
+
+Native 50487799675 and regression 50487799802 passed on 591fdc5de58292bfe2ca903bedf4e08e7158a947. Administrator/Guest native initialization, fresh password acceptance, original/wrong rejection, 46 user roles and preserved 629 standard roles accepted. Candidate a455b9dd71ef8f640498f491f5d0f0c5e63ef3e6 runs a separate native permission process on restored site, checks Guest write denial and Administrator read permissions on User, Role, System Settings, Accounts Settings, Guest User creation denial, no sessions/auth/role inventory changes. Pending acceptance; not HTTP or full Docker verification. No live changes or publication.
+
+## 2026-12-19 — Restored account bootstrap filesystem correction
+
+Native 50486490528 failed with FileNotFoundError in restored account bootstrap; regression 50486490550 passed. Review found missing private bench-level logs directory (required by earlier native bootstrap) and double-escaped newline framing in apps.txt and password stdin. Candidate 591fdc5de58292bfe2ca903bedf4e08e7158a947 corrects both. Exact missing file not confirmed by bounded diagnostic; acceptance pending. No live changes or publication.
+
+## 2026-12-19 — Final role integrity accepted; independent restored account candidate
+
+Native 50484145084 and regression 50484145097 passed on d76ba40bd1fd06734c4751f58abe6cff107fe61b. Full role hashes and restored reference checks accepted for 629 standard roles. Candidate 746dd2bf36ba840f483dc803978b3f0903ca9022 creates private restored site configuration with independent DB credentials and scheduler disabled, invokes native standard account creation, assigns native built-in roles, generates fresh password, checks original/wrong password rejection, compares 46 user roles and preserves standard roles. No source user/auth export. Pending native acceptance; partial settings may affect bootstrap. No live changes or publication.
+
+## 2026-12-19 — All 677 role scopes classified; final role integrity candidate
+
+Native 50482954864 and regression 50482954865 passed on 682100692f32b2b256ed7b0dec02f5cd06053cc5. Remaining inventory exactly Page roles 1, Report roles 1 (quarantined native unresolved references), User roles 46 (excluded for independent initialization). 629 valid standard assignments accepted. Candidate d76ba40bd1fd06734c4751f58abe6cff107fe61b pins residual scope inventory and adds full-column restored role hashes and restored parent/role reference checks. Pending acceptance. Next independent restored-site native account bootstrap; no copied user/auth/session data. No live changes or publication.
+
+## 2026-12-19 — 629 resolved roles accepted; residual scope inventory candidate
+
+Native 50481378191 and regression 50481378182 passed on 5054e2aadf0ad23995c40802287eba5ba82bd4ce. Exact 629 valid roles restored, two native unresolved assignments excluded, cleanup passed. Candidate 682100692f32b2b256ed7b0dec02f5cd06053cc5 groups remaining 48 assignments (including two quarantined) by parenttype and parentfield, compares independent native inventory and requires exact total. No additional role export or user privileges; results pending. No live changes or publication.
+
+## 2026-12-19 — Native unresolved role inventory confirmed; quarantine candidate
+
+Native 50480363144 confirmed identical unresolved references in SOURCE and TARGET: Page/Operator 1 and Report/Employee Self Service 1. Strict guard failed as intended; regression 50480363124 passed. Candidate 5054e2aadf0ad23995c40802287eba5ba82bd4ce requires exact known inventory, excludes only those two assignments from private synthetic export, requires 629 resolved rows and zero remaining unresolved references. No role creation or privilege grants; source and target unchanged. This is a synthetic quarantine, not exact native role equivalence or production remediation. Prior 609 count includes two unresolved assignments; revised resolved acceptance pending. No publication or live changes.
+
+## 2026-12-19 — Expanded roles blocked by unresolved role reference
+
+Native 50478741799 failed the orphan role guard; regression 50478741767 passed. Candidate inventory 631: Page 21, Report 588, Role Profile 15, Dashboard Chart 5, Desktop Icon 2; other selected scopes zero. Candidate bdccd766298f1856d83ac41ef7d325a187710b92 compares grouped unresolved role references in independent native and reconstructed synthetic databases, logs synthetic role names/counts, retains fail-closed guard. No new role acceptance; prior 609 accepted under earlier criteria. No live changes or publication.
+
+## 2026-12-19 — 609 page/report roles accepted; expanded non-user role candidate
+
+Native 50477474743 and regression 50477474747 passed on 10ca3f62fd1b8d052c33d0eb5afd015c66c8c11b. Actual restored role rows 609 of 677, exact scope and cleanup passed. Candidate a2d022cf4d4baf7468b2952e3f48120b9e53c250 adds Role Profile, Dashboard Chart Source, Dashboard Chart, Number Card, Dashboard, Workspace, Desktop Icon and Workspace Sidebar roles, with parent and role reference guards. User roles excluded. Actual count pending; no live changes or publication.
+
+## 2026-12-19 — 204 singleton rows accepted; scoped page/report role candidate
+
+Native 50472029781 and regression 50472029796 passed on 2a850b076ecb6d39b8fb80f3c71bc8b593d56acd. Desktop 1 and Document Naming 3 additional rows, total 204. Global Search and Log had no eligible additions. Candidate 10ca3f62fd1b8d052c33d0eb5afd015c66c8c11b separately exports only tabHas Role parenttype Page/Report and parentfield roles; compares functional oracle including idx, exact restored projection and count, excludes other role scopes. User/auth/session rows remain excluded. Synthetic-only; acceptance pending; no live changes or publication.
+
+## 2026-12-19 — 200 singleton rows accepted; scalar validation and desk candidate
+
+Native 50470326163 and regression 50470326108 passed on 63f6fb17ded093213cd86cf76eaa510c0ac9a815. Twenty-one additional rows accepted, total 200; exact restore and cleanup passed. Candidate 2a850b076ecb6d39b8fb80f3c71bc8b593d56acd adds stored numeric type checks and guarded Desktop, Global Search, Log and Document Naming Settings. Total must not regress below 200. Synthetic-only, acceptance pending, no live changes or publication.
+
+## 2026-12-19 — Finite-choice helper correction
+
+Native 50469443839 failed with TypeError: rows() takes one positional argument but two were given. Regression 50469443867 passed. Candidate 63f6fb17ded093213cd86cf76eaa510c0ac9a815 uses the database-aware sql helper and validates two-column option metadata projections. Existing 179 accepted rows unchanged; finite-choice acceptance pending. No live changes or publication.
+
+## 2026-12-19 — 179 singleton rows accepted; finite-choice candidate
+
+Native 50467707224 and regression 50467707285 passed on 8157b3ba191257b8b9f1812634ec72893ec5e11a. Twenty additional operational scalar rows accepted, total 179; exact restore and cleanup passed. Candidate a1b3150bbb056a88368c19d02d90c888ef3b4f50 adds Select fields within the existing sixteen groups, requiring identical source/target option metadata and stored values within declared options, with sensitive-name exclusions. Actual count and acceptance pending; synthetic-only discovery, not final publication policy. No live changes or publication.
+
+## 2026-12-19 — 159 singleton rows accepted; expanded operational scalar candidate
+
+Native 50466467369 and regression 50466467567 passed on 45d04d267a6c92c2da98d5440bd4cddb957df21b. Actual counts 7/11/23/12/14/41/33/18 = 159; exact restore and cleanup passed. Candidate 8157b3ba191257b8b9f1812634ec72893ec5e11a extends guarded scalar metadata selection to Projects, Delivery, POS, Subscription, Item Variant, Stock Reposting, Support and CRM Settings. Empty eligible groups are permitted; total must increase. Synthetic-only discovery, not final publication allowlist. No live changes or publication.
+
+## 2026-12-19 — Fifty-five singleton rows accepted; guarded scalar candidate
+
+Native 50465610101 and regression 50465610104 passed on 731d6f3faf4ed4b4812b2f256898c432660cfd65. Actual counts 6/7/7/4/6/8/11/6 = 55; seven candidate fields absent. Exact restore and cleanup passed. Candidate 45d04d267a6c92c2da98d5440bd4cddb957df21b expands eight existing groups with pinned metadata Check/Int/Float/Percent fields, source/target metadata equality, conservative name exclusions and exact restored row comparison. This is synthetic-only discovery, not a final field-level publication allowlist; actual count pending. No live changes or database publication.
+
+## 2026-12-19 — Thirty singleton rows accepted; eight-group candidate
+
+Native 50462637525 and regression 50462637528 passed on e5fd2dda59b0aa0b83f8a4c4716a2f7885aff9e6. Actual selected counts Global Defaults 6, Print 7, Stock 7, Buying 4, Selling 6 = 30; four candidate fields absent. Exact restore and cleanup passed. Candidate 731d6f3faf4ed4b4812b2f256898c432660cfd65 adds explicitly named Accounts, System and Manufacturing Settings fields (62 candidate fields total). Actual counts and acceptance pending. Synthetic only; no broad singleton export, live changes or database publication.
+
+## 2026-12-19 — Six singleton fields accepted; five-group candidate
+
+Native 50461259502 and regression 50461259515 passed on 238779cfb62fe51d920fc641d5548ff3fef15711. Logs confirm six selected Global Defaults rows, 73 ordinary tables, filtered defaults, 771 patch markers and private cleanup. Candidate e5fd2dda59b0aa0b83f8a4c4716a2f7885aff9e6 expands explicit field selection to Global Defaults, Print, Stock, Buying and Selling Settings (34 candidate fields). Actual counts and independent exact restore acceptance pending. No broad singleton export, live changes or database publication.
+
+## 2026-12-19 — Filtered defaults accepted; selected singleton candidate
+
+Native 50460288644 and regression 50460288874 passed on 0601b543a0093f01cf278f5bb8985777132b0f6f. Logs confirm 77 filtered defaults, 73 ordinary tables, 771 patch markers, excluded tables empty and private cleanup. Seven defaults remain excluded. Candidate 238779cfb62fe51d920fc641d5548ff3fef15711 adds a separate filtered dump for six explicitly named Global Defaults fields, with exact independent source/target and restored row comparisons. Actual selected count and acceptance pending. No broad singleton export, user/auth data, database publication or live changes.
+
+## 2026-12-19 — 73-table restore accepted; filtered defaults candidate
+
+Native 50458748113 and regression 50458748106 passed on 645072112b370d2acecf59f808b747f807a4a165. Logs confirm exact 73-table restoration, 771 patches, empty excluded tables, independent credentials, revocation and cleanup. Candidate 0601b543a0093f01cf278f5bb8985777132b0f6f separately dumps synthetic DefaultValue rows scoped to __default/__global, excludes credential-like keys and verifies exact filtered row hashes/counts. This is a private rehearsal, not publication clearance or a complete key-level security policy. Per-user defaults, mixed Singles, roles, users and auth remain excluded. Acceptance pending.
+
+## 2026-12-19 — 71-table restoration accepted; 73-table candidate
+
+Native 50455094163 and regression 50455094206 passed on 3cd7b73f7a51e1e54b6113a8037c2aeecde2f71a. Actual logs confirm exact 71-table restore, 771 patch markers, excluded tables empty, credential isolation/revocation and cleanup without database publication. Candidate 645072112b370d2acecf59f808b747f807a4a165 adds Domain (2) and User Type (2) definitions with exact counts, existing full functional comparison and sensitive-column guards. User-specific Notification Settings remains excluded along with mixed defaults, roles, singleton settings, users, authentication and history. Acceptance pending; no live changes.
+
+## 2026-12-19 — 66-table restoration accepted; 71-table candidate
+
+Native 50453437560 and regression 50453437538 passed on 86914338a62a7dcc11038baf34374fa62769ed44. Logs confirm exact 66-table restore, 771 patch markers, empty excluded tables, independent credentials, revocation and cleanup without database artifact publication. Candidate 3cd7b73f7a51e1e54b6113a8037c2aeecde2f71a adds Custom Field (12), Navbar Item (8), Portal Menu Item (13), Repost Allowed Types (5), Letter Head (2), fixed source/target counts and existing independent functional oracles. Acceptance pending. Mixed singleton, user, auth and role assignment data remain excluded. No live changes.
+
+## 2026-12-19 — 61-table restoration accepted; 66-table candidate
+
+Native 50452165602 and regression 50452165589 passed on 87875f101cf37d55fd06f9e957f062fc3ddefe87. Actual native logs confirm exact 61-table restoration, 771 patch markers, empty excluded tables, independent credentials, cross-database denial, revocation and cleanup. Candidate 86914338a62a7dcc11038baf34374fa62769ed44 adds Web Template (23), Web Template Field (153), Web Form (6), Web Form Field (40), Website Theme (1), fixed counts and repeated independent functional projections. Acceptance pending. No rendering, route execution, mixed settings export, database artifact publication or live changes.
+
+## 2026-12-19 — Private restoration: 61-table candidate launched (acceptance pending)
+
+GitHub PR #47 review branch now has candidate commit `87875f101cf37d55fd06f9e957f062fc3ddefe87`. Reviewed 56-table acceptance on `1ae2336dcf25e77f35a55b5ce4e3a345f39cc8b4`: native run [50444643368](https://github.com/ccpcerp/ccpc-frappe-deployment/actions/runs/50444643368) and regression [50444643333](https://github.com/ccpcerp/ccpc-frappe-deployment/actions/runs/50444643333) SUCCESS. Native log confirms exact schema, 56 data tables, 771 registered patches, empty non-allowlisted tables, distinct restore credential and revocation, cleanup, and no artifact publication. Actual logged inventory is 737 source base tables; no full baseline is claimed.
+
+The next five explicitly populated native standard configuration tables are `tabPermission Type` (1), `tabWorkflow State` (3), `tabWorkflow Action Master` (3), `tabCurrency Exchange Settings Details` (1), and `tabCurrency Exchange Settings Result` (1). They already have functional comparison/oracle evidence in the native reconstruction stage; the candidate adds a fixed 61-table bound and exact count guards for both source and independently reconstructed target, then retains exact row-projection verification in an isolated restored database. This is **pending** integration, not a 61-table PASS. No user, `__Auth`, `tabSessions`, `tabHas Role`, `tabSingles`, `tabDefaultValue`, `tabDeleted Document`, or confidential records are newly allowlisted. No publication or production/DEVELOPMENT changes.
+
+Launched hosted checks on this candidate: [native integration 50452165602](https://github.com/ccpcerp/ccpc-frappe-deployment/actions/runs/50452165602), [background regression 50452165589](https://github.com/ccpcerp/ccpc-frappe-deployment/actions/runs/50452165589). Both were queued when checked. Verify logs for the exact 61-table restore and all security gates before acceptance; fix failures on this same review branch and retest. After PASS, continue cautious batches with `tabSingles`/`tabDefaultValue`/`tabHas Role` reserved for separately filtered and independently credentialed policies. Do not promote to production readiness or publish a database artifact.
+
+## 2026-12-19 — Private restoration expanded to 27 tables
+
+Accepted native runs: 50420692971 (5 tables, patch markers), 50423829598 (8, module/language/role), 50426683876 (14, DocType metadata), 50429271149 (20, page/report/print), 50431612737 (27, dashboard/chart). Corresponding regression workflows passed. Exact restore, non-allowlisted tables empty and independent credential isolation passed. Candidate d3f3089cb9200b88fa8ffed0bddef6da2998c1f2 expands to 37 tables with user-specific workspace exclusion; pending acceptance. No publication, live deployment, report execution or dashboard calculation clearance.
+
+## 2026-12-19 — Private reference restoration and independent credentials accepted
+
+Native 50417094943 and regression 50417094951 passed on a2d904f5f3a109f3b586df9ada375ed2c12894bd. Exact schema and four reference tables restored; all other tables empty. Native 50419137119 and regression 50419137251 passed on 122d23189d90a1b1dc577bbab7eeb8c0dfef2e1b, including independent restore credentials, mutual database access denial and revocation. Candidate a58096b4c82e7c5f7f01f970217541c0a971dde6 extends private export to native patch markers; acceptance pending. No full baseline or publication. Next review additional explicit table and field allowlists.
+
+## 2026-12-19 — Native fresh-install marker registration accepted
+
+Native 50414149824 and regression 50414149836 succeeded on 748004327a19f93a9a6a433391c244011a2ba36b. Actual logs confirm all three readiness gates and guarded native registration passed, with subsequent populated Docker lifecycle PASS. Exact 771 marker identities and skipped state, schema and record counts verified. Native installer commits per app; this is disposable fresh-install registration only, not existing-site migration or atomic rollback evidence. No publication or full restoration accepted. Next design a credential-free allowlisted export and independently credentialed restoration rehearsal before any reusable artifact publication.
+
+## 2026-12-19 — Sequential publication readiness accepted
+
+Native 50412272784 and regression 50412272672 passed on 02132f9aa1b801add38e82726a9995bd3b7bc404. All three sequential readiness stages passed. Earlier 50411471468 stopped at stage 2 because Session Default was incorrectly classified as transient; corrected to require exact native one-record configuration while actual sessions remain absent. Publication disabled and patch quarantine retained. User approved grouping predefined hosted checks, not autonomous code changes or external paid automation. Next guarded native fresh-install marker registration after all equivalence checks, then independent restore lifecycle.
+
+## 2026-12-19 — Final migration provenance accepted
+
+Native 50409017741 and regression 50409017700 passed on 9e3d529f9ef57777372fbe7fe976abe98c636837. Final pinned migration provenance and deleted history exclusion explicitly passed. All 771 unique declarations match independent fresh-install provenance; target patch markers remain absent and historical deleted documents excluded. Permanent functional boundary also passed on 8e4c2430895d5d1a04960b5519c4a6d45b631a19 (native 50407219720, regression 50407219712). Next: separately guarded fresh-install marker registration and reusable baseline lifecycle, not existing-site migration or live deployment.
+
+## 2026-12-19 — Functional equivalence security gates accepted
+
+Native integration 50311062352 and regression 50311062288 passed on 57aec0c9733e5a4a8456411e3bab0b366e7c940f. All 74 populated equal-count tables now have applicable comparison evidence: 45 exact excluding audit timestamps, 24 generated child identifiers, roles with native set-based User ordering and contiguous indices, scheduled jobs with generated names, installed applications with generated names and branch labels (pins independently checked), independent authentication and singleton security expiry. Final auth identity, distinct credential material, no sessions, singleton equivalence and static security text/expiry passed. Deleted Document and Patch Log remain excluded; no baseline publication or live deployment authorized by these results. Next review migration provenance and final reusable baseline lifecycle. Provide direct active Actions run links whenever available during active conversations.
+
+## 2026-12-18 — Physical equivalence and functional residual diagnostics
+
+Corrective quarantine run 50245477437 passed; patch markers remain absent. Physical schema run 50248528046 passed exact 16,270 columns and 2,207 index rows. Functional diagnostic run 50251920009 compared 74 populated equal-count tables, 45 exact excluding audit timestamps. Child normalization run 50294130163 passed and classified 24 additional tables as generated child-name-only differences, preserving linkage and field values. Five residual tables: __Auth, tabHas Role, tabInstalled Application, tabScheduled Job Type, tabSingles. Commit 4919ec524f3cb3cd1f6b76036990650cc27fd17e adds non-secret column diagnostics; regression 50295972622 passed, native 50295972668 pending. Diagnostics are not migration acceptance; keep patch quarantine and deletion-history exclusion. No live changes.
+
+## 2026-12-18 — Native File folders accepted
+
+Diagnostics run 50239597814 confirmed two folder records, both empty URLs, and 771 distinct patch entries. Native integration 50242147588 and regression 50242147512 passed on 32f6c9c93307db5b17377c125e4e01c3da1a84c8; native log confirms exact File oracle rows=2 and residual counts Deleted Document 11/0, Patch Log 771/0. Preserve deletion-history exclusion. Next establish migration provenance from pinned patch handler and fresh installation semantics; do not fabricate successful patch execution. No live changes.
+
+## 2026-12-18 — Native notification reconstruction accepted
+
+Native run [50206571095](https://github.com/ccpcerp/ccpc-frappe-deployment/actions/runs/50206571095) and regression 50206571244 passed on 2c50a9d31150705ab9143c322a7130b24c7311e3. Native logs explicitly confirm CCPC_NOTIFICATIONS_PASS and independent exact projections for four Notification and five Notification Recipient records. Residual counts (source/target): Deleted Document 11/0, File 2/0, Patch Log 771/0. All 49 settings groups remain accepted. Next inspect pinned native file creation and filesystem consistency, then migration provenance; do not fabricate patch completion or copy deletion history. No reusable database publication or live server changes.
+
+## 2026-12-18 — Native notification reconstruction candidate
+
+Native 50204045069 passed exact five-table residual gate. Commit 2c50a9d31150705ab9143c322a7130b24c7311e3 invokes pinned Frappe install_notification_templates and imports two pinned ERPNext standard notifications under enqueue/email/HTTP guards; checks 4 definitions, 5 recipients, repeat stability and independent SQL projection, and reduces expected residual boundary to three tables. Integration pending; native import behavior and projection not yet accepted. No live server changes.
+
+## 2026-12-18 — Residual baseline quarantine gate
+
+Verified successful native 50201028470 residual counts: Deleted Document 11/0, File 2/0, Notification 4/0, Notification Recipient 5/0, Patch Log 771/0 (source/target). Security Settings security_txt is the sole reported residual singleton field. Commit b665f09fa7f36be7a0b0ffcf9530a892b3891fa3 makes the exact five-table count boundary fail closed; this is not content acceptance or authorization to publish a reusable database. Deleted history must not be copied; files require filesystem consistency; notification definitions require native reconstruction with delivery suppressed; patch history requires migration provenance and must not be fabricated. Next inspect native notification definitions and migration ledger policy. Hosted validation pending. No live changes.
+
+## 2026-12-18 — All 49 settings groups accepted
+
+Native run 50201028470 and regression 50201028396 succeeded on e55ca92867bc6470480cb2745bae81e3c90a618c. Native logs confirm five Installed Applications singleton rows, explicit native checkout versus archive provenance, two exact functional child rows, all 84 defaults, nine-service Docker lifecycle, authenticated realtime isolation and queue/drain safety. Regression suites ran 29+30+8+3=70 tests successfully. Settings acceptance 49/49. This is hosted synthetic acceptance, not production readiness. Next review remaining reusable baseline inventory and reuse/recovery gates before expanding scope. No live server changes.
+
+## 2026-12-18 — Archived runtime branch provenance correction
+
+Native 50200331870 confirmed both source labels version-16 and both target labels UNVERSIONED. Native workflow prepares exact pinned version-16 checkouts and uses git archive HEAD for runtime build sources, omitting Git metadata. Commit e55ca92867bc6470480cb2745bae81e3c90a618c replaces cross-environment branch equality with exact per-environment assertions for both apps; all eight remaining fields still require exact equality. No fabricated branch metadata. Integration pending; acceptance 48/49. No live server changes.
+
+## 2026-12-18 — Child oracle branch provenance mismatch
+
+Native 50199443868 reports git_branch as the sole mismatching field, with two rows in both databases. Commit 9cf1a3e7f260239f2368d3aa9b74610cab3c3421 adds restricted synthetic branch-label diagnostics for frappe and erpnext; exact comparison remains unchanged. Actual branch labels and cause pending. Acceptance 48/49; no live server changes.
+
+## 2026-12-18 — Installed Applications native stage PASS; child oracle pending
+
+Native 50196851137 emitted CCPC_INSTALLED_APPLICATIONS_PASS and passed five singleton oracle rows, then failed exact child projection. Commit 996b5e5b1f4d0751656489bc076776a685bc4c1b adds per-field comparison diagnostics keyed by app name and count-only output, preserving the full exact oracle. No field values or hashes logged. Acceptance remains 48/49 pending child oracle and remaining gates. No live server changes.
+
+## 2026-12-18 — Native System Settings audit metadata
+
+Native 50195431574 passed singleton, persisted and computed setup flags and desktop default, then failed other System Settings comparison. Pinned Frappe database.py set_single_value defaults update_modified=True. Commit f4161094e97276b0b066d82369a4178e968a7e79 excludes only modified and modified_by audit metadata in addition to separately checked setup_complete from the functional before/after comparison. All other fields and independent oracle remain checked. Hypothesis pending integration. Acceptance 48/49; no live server changes.
+
+## 2026-12-18 — Installed Applications setup status isolation
+
+Native 50192689148 passed row identity/flags, versions and repeat snapshot, then failed setup status. Commit 3b12e5113497149b38347f72e8853c51efb58fa6 splits singleton readback, persisted setup flag, computed setup flag, desktop default and other System Settings comparison without weakening assertions. Exact failing condition pending. Acceptance 48/49. No live server changes.
+
+## 2026-12-18 — Installed Applications post-persistence diagnostics
+
+Native 50191269436 passed the new persisted-count assertion (nonempty singleton and exactly two children), then stopped under the repeat label, which also covered later assertions. Commit 30eae6a18f282421738b5bef969560277deb61aa separates row identity/flags, version comparison, repeat snapshot, setup status and protected records. No acceptance checks removed. Exact failing assertion pending. Acceptance remains 48/49; no live server changes.
+
+## 2026-12-18 — Installed Applications persistence and repeat guard
+
+Native 50190175431 passed preflight and returned from native initialization but failed repeat RuntimeError. Regression 50190175424 passed. Reviewed pinned InstalledApplications.update_versions and Document save/child synchronization. Commit a53849b6235346a2a124922be596f0aabeeac258 uses native install context with flag restoration, direct SQL count readback, explicit partial-state rejection, and fixed numeric persistence diagnostics before repeat. Root cause not yet confirmed; independent oracle and protected-record checks remain mandatory. Acceptance 48/49. No live server changes.
+
+## 2026-12-18 — Installed Applications functional preflight
+
+Native 50186326378 reached CCPC_DOMAIN_METADATA_PASS then stopped at installed applications preflight RuntimeError; regression 50186326404 passed. Syntax blockers resolved. Commit 17351d4c11a090fff2efda1dd6c62e0985c61958 isolates registry, metadata, setup and version inventory checks in fixed diagnostic stages and permits native UNVERSIONED branch fallback while preserving exact row and independent oracle comparisons. Exact failing precondition not yet established. Acceptance 48/49. No live server changes.
+
+## 2026-12-18 — Independent oracle physical-line correction
+
+Native run 50183142890 failed parsing line 1267 due to literal newline escapes outside the embedded bootstrap string. Regression 50183142777 passed. Commit e96b8566a31ff0b9fb3459a8647a03ca6b5ff257 restores physical lines in the independent Installed Applications oracle without altering comparisons. Acceptance remains 48/49 pending native execution. No live server changes.
+
+## 2026-12-18 — Nested SQL delimiter correction
+
+Native run 50065737024 failed at outer Python parsing; regression 50065737118 passed. Found unescaped double quotes in six SQL source lines inside the embedded bootstrap string. Escaped all affected delimiters in 5d1ca018dce3b9e36e05874fca729657eb3acf8a without changing SQL or acceptance assertions. Native acceptance remains pending, 48/49. No live server changes.
+
+## 2026-12-17 — Installed Applications integration correction
+
+Native run 50002952371 failed with embedded Python SyntaxError before database assertions. Regression 50002952417 passed. Correction 312e1fe28bc35239cbb1bc67b9213ecbd1c909e0 replaces malformed context-manager continuations with parenthesized syntax and checks persisted setup status before creating app rows (native is_setup_complete uses all() on an empty list). Acceptance remains 48/49; inspect new exact-code native run before acceptance. No live server operations.
+
+## 2026-12-17 — Phase 3 final singleton settings hosted test implementation (pending native acceptance)
+
+Verified original Domain Settings native run [50000894024](https://github.com/ccpcerp/ccpc-frappe-deployment/actions/runs/50000894024) and regression run [50000893955](https://github.com/ccpcerp/ccpc-frappe-deployment/actions/runs/50000893955) both SUCCESS on exact 02f9f287. Native log explicitly passed five Domain Settings rows; 48 of 49 settings groups now accepted, while remaining Installed Applications had five unmatched singleton fields. No claim of full baseline readiness.
+
+The final Installed Applications stage was implemented in `scripts/background_manager/ci-runtime/synthetic_baseline_review.py` on draft PR47 branch `review/production-background-processing-2026-12-11`. Latest implementation head b4d373a9ae93ba6cc60e5500b47e70913a594220. Native pinned `InstalledApplications.update_versions` derives Frappe/ERPNext version and branch dynamically and records `has_setup_wizard=1`, `is_setup_complete=0`, while preserving pending setup wizard, system defaults, roles, credentials, scheduler state and other settings. The fixture performs repeat-safe checks plus independent SQL comparison of five singleton rows and two child app-version/status rows. This is not yet an accepted comparison until a successful exact-commit native run. Latest regression [50002952417](https://github.com/ccpcerp/ccpc-frappe-deployment/actions/runs/50002952417) SUCCESS; native [50002952371](https://github.com/ccpcerp/ccpc-frappe-deployment/actions/runs/50002952371) pending at checkpoint. An earlier native run for superseded implementation was still running; do not mistake it for acceptance. Next inspect exact head native test result and logs, diagnose any failure, fix and rerun before claiming 49/49. No DEVELOPMENT/PRODUCTION operations, merge, migration, cache publication or server access.
+
 ## 2026-12-04 — Step 7A-02 active production database and NAS inspection PASS (operator reported)
 
 Operator supplied PASS for six active identities and isolated network, active DB binding and encryption key presence; event scheduler OFF, 758 database tables, estimated 52.59 MiB, 3 reported non-InnoDB tables (specific engines/table types not yet identified), public/files 4.0K and private/files 24K, host Etc/UTC. System cron backup-reference section empty; not exhaustive proof of no scheduler. Temporary read-only NAS inspection of dedicated production share succeeded: 1.9T total, 364G used, 1.5T available, 20% used; protected original Phase 1 checkpoint 15M present, not an active-target recovery point. Mount cleanup and write ACL/durability not independently evidenced by pasted output. No direct host access by assistant, no new active database dump, backup, restore, timer, retention or service changes reported. Do not repeat completed inspection or previous original backup. Next: review exact non-InnoDB engines and capture consistency/attachment writer boundary; prepare a reusable reviewed active-target backup helper and isolated tests, then obtain explicit scoped authorization for first consistent active recovery checkpoint (bounded maintenance/write hold if needed), local plus independent NAS verification and separate isolated restore. No timer or pruning until actual backup/restore and consistency mechanism tested. Proposed 02:00 Asia/Manila timer and 7/30/12 retention remain pending approval. Preserve old checkpoint; do not rerun cutover. Boot recovery and worker/scheduler activation remain separate pending gates.
