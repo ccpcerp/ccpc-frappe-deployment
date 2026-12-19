@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-20 — Precommit interruption accepted; role completeness candidate
+
+Native 50543861373 and regression 50543861378 passed on f4508f0ff5a2c74900e702ca4ab15aaaec1cd2f7. Logs confirm protected rows rolled back after forced precommit interruption, then concurrent fresh creation succeeded. Candidate d0edab327930248c2c6bc2d068904d980ae5df54 strengthens replay guard with 46 native user roles, direct Administrator System Manager assignment, Guest effective roles and no sessions; tests a synthetic corrupted role with unchanged user/auth counts and restores exact hashes. Pending acceptance; not exhaustive role/auth integrity or every interruption boundary. No live changes or publication.
+
 ## 2026-12-20 — Partial inventory accepted; interrupted initializer candidate
 
 Native 50508076850 and regression 50508076839 passed on 4609b63e15da976e227dc0ca84f04b742503c79f. Actual logs confirm partial inventory rejection with protected rows unchanged and fixture restored. Candidate f4508f0ff5a2c74900e702ca4ab15aaaec1cd2f7 kills a fresh initializer after a native synthetic User insert before explicit commit, compares protected row hashes, then runs existing concurrent fresh creation and replay tests. Pending acceptance; this is one precommit boundary, not proof of recovery at every native installation boundary. No live changes or publication.
