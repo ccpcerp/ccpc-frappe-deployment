@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — Concurrent fresh creation accepted; forced lock timeout candidate
+
+Native 50493079710 and regression 50493079699 passed on 9bebf8c2c998775f6ae8013f0e75ac765d3e61ff. Exactly one fresh creator and one guarded replay. Candidate 246d80af47e32da168fe5ec62582dfd53d61cc1f holds advisory lock in independent process, requires initializer timeout with explicit exit 23, releases lock and verifies retry and unchanged full protected rows. Pending acceptance; partial-state and interrupted creation recovery remain untested. No live changes or publication.
+
 ## 2026-12-19 — Concurrent replay accepted; fresh initialization race candidate
 
 Native 50492203243 and regression 50492203259 passed on 1bc0c062003bbbddeeae490187466c99da948231. Two concurrent replays preserved full protected rows. Candidate 9bebf8c2c998775f6ae8013f0e75ac765d3e61ff replaces initial single account bootstrap with two synchronized independent processes on empty restored user inventory, requires exactly one creator and one guarded replay, retains all subsequent permission and row checks. Pending acceptance; forced lock timeout and partial-state recovery remain untested. No live changes or publication.
