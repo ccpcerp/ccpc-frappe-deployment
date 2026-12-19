@@ -1766,6 +1766,11 @@ finally:
                 need(609<role_count<=677,'Unexpected standard page/report role count')
                 role_projection='SELECT SHA2(JSON_ARRAY(parent,parenttype,parentfield,idx,role),256) FROM '+role_table
                 need(sql(role_projection+' WHERE '+role_filter+' ORDER BY 1',TARGET)==sql(role_projection+' WHERE '+role_filter+' ORDER BY 1',SOURCE),'Standard page/report role oracle differs')
+                remaining_role_query='SELECT parenttype,parentfield,COUNT(*) FROM '+role_table+' WHERE NOT ('+role_filter+') OR parenttype IS NULL OR parentfield IS NULL GROUP BY parenttype,parentfield ORDER BY BINARY parenttype,BINARY parentfield'
+                remaining_roles=sql(remaining_role_query,TARGET)
+                print('Remaining synthetic role scopes: '+repr(remaining_roles),flush=True)
+                need(remaining_roles==sql(remaining_role_query,SOURCE),'Remaining role scope inventory differs')
+                need(sum(int(line.rsplit('\t',1)[1]) for line in remaining_roles.splitlines())==48,'Unexpected remaining role inventory')
                 role_data=Path(temp)/'selected-page-report-roles.sql'
                 export(role_data,['--no-create-info','--skip-extended-insert','--order-by-primary','--where='+role_filter],TARGET,('tabHas Role',))
                 export(data,['--no-create-info','--skip-extended-insert','--order-by-primary'],TARGET,restore_tables)
