@@ -1576,6 +1576,27 @@ finally:
                         else:
                             need(sql('SELECT COUNT(*) FROM '+quoted(table),restore)=='0','Non-allowlisted rows restored: '+table)
                     print('PASS: independent schema and four-table reference restore; all other tables empty',flush=True)
+
+                    restore_account='ci_restore_'+secrets.token_hex(8)
+                    restore_password=secrets.token_hex(32)
+                    restore_identity="'"+restore_account+"'@'%'"
+                    need(restore_account!=account and restore_password!=password,'Restore credential collision')
+                    root_private('CREATE USER '+restore_identity+" IDENTIFIED BY '"+restore_password+"';")
+                    def restored_login(database,secret=restore_password):
+                        return subprocess.run(['mariadb','--no-defaults','--protocol=tcp','--host=127.0.0.1','--port=3306','--user='+restore_account,'--connect-timeout=5','--batch','--skip-column-names','--database='+database],input='SELECT DATABASE();',text=True,env=dict(env,MYSQL_PWD=secret),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=15)
+                    try:
+                        root_private('GRANT ALL PRIVILEGES ON '+quoted(restore)+'.* TO '+restore_identity+';')
+                        login=restored_login(restore)
+                        need(login.returncode==0 and login.stdout.strip()==restore,'Independent restore login failed')
+                        rejected(restored_login(SOURCE),(1044,),'Restore credential accesses original database')
+                        rejected(restored_login(TARGET),(1044,),'Restore credential accesses reconstruction database')
+                        rejected(restored_login(restore,password),(1045,),'Reconstruction password accepted by restore account')
+                        rejected(ordinary('SELECT 1;',db=restore),(1044,),'Reconstruction credential accesses restore database')
+                    finally:
+                        root_private('DROP USER '+restore_identity+';')
+                    rejected(restored_login(restore),(1045,),'Revoked restore credential still authenticates')
+                    print('PASS: independent restore credentials, cross-database denial and revocation',flush=True)
+
                 finally:
                     sql('DROP DATABASE '+restore)
             print('PASS: private reference restore cleanup; no artifact publication',flush=True)
