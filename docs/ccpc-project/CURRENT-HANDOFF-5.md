@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — 204 singleton rows accepted; scoped page/report role candidate
+
+Native 50472029781 and regression 50472029796 passed on 2a850b076ecb6d39b8fb80f3c71bc8b593d56acd. Desktop 1 and Document Naming 3 additional rows, total 204. Global Search and Log had no eligible additions. Candidate 10ca3f62fd1b8d052c33d0eb5afd015c66c8c11b separately exports only tabHas Role parenttype Page/Report and parentfield roles; compares functional oracle including idx, exact restored projection and count, excludes other role scopes. User/auth/session rows remain excluded. Synthetic-only; acceptance pending; no live changes or publication.
+
 ## 2026-12-19 — 200 singleton rows accepted; scalar validation and desk candidate
 
 Native 50470326163 and regression 50470326108 passed on 63f6fb17ded093213cd86cf76eaa510c0ac9a815. Twenty-one additional rows accepted, total 200; exact restore and cleanup passed. Candidate 2a850b076ecb6d39b8fb80f3c71bc8b593d56acd adds stored numeric type checks and guarded Desktop, Global Search, Log and Document Naming Settings. Total must not regress below 200. Synthetic-only, acceptance pending, no live changes or publication.
