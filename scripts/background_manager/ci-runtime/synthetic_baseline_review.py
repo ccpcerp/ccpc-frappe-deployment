@@ -1563,7 +1563,15 @@ finally:
                 restore_tables+=desk_tables
                 navigation_tables=('tabWorkspace','tabWorkspace Chart','tabWorkspace Link','tabWorkspace Number Card','tabWorkspace Shortcut','tabWorkspace Quick List','tabWorkspace Custom Block','tabDesktop Icon','tabWorkspace Sidebar','tabWorkspace Sidebar Item')
                 restore_tables+=navigation_tables
-                need(len(restore_tables)==37 and len(set(restore_tables))==37,'Unexpected restore allowlist')
+                onboarding_tables=('tabForm Tour','tabForm Tour Step','tabOnboarding Step','tabModule Onboarding','tabOnboarding Permission','tabOnboarding Step Map')
+                restore_tables+=onboarding_tables+('tabProperty Setter',)
+                need(len(restore_tables)==44 and len(set(restore_tables))==44,'Unexpected restore allowlist')
+                need(sum(int(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET)) for table in onboarding_tables)==138,'Unexpected onboarding inventory')
+                need(sql('SELECT COUNT(*) FROM '+quoted('tabProperty Setter'),TARGET)=='181','Unexpected property inventory')
+                for table in ('tabOnboarding Step','tabModule Onboarding'):
+                    need(sql('SELECT COUNT(*) FROM '+quoted(table)+' WHERE COALESCE(is_complete,0)<>0',TARGET)=='0','Completed onboarding excluded: '+table)
+                need(sql('SELECT COUNT(*) FROM '+quoted('tabOnboarding Step')+' WHERE COALESCE(is_skipped,0)<>0',TARGET)=='0','Skipped onboarding excluded')
+                # Native synthetic definitions only; no onboarding execution.
                 for table in navigation_tables:
                     need(int(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET))==int(sql('SELECT COUNT(*) FROM '+quoted(table),SOURCE)),'Navigation inventory differs: '+table)
                 for table in ('tabWorkspace','tabWorkspace Sidebar'):
@@ -1608,7 +1616,7 @@ finally:
                             need(sql('SELECT COUNT(*) FROM '+quoted(table),restore)=='0','Non-allowlisted rows restored: '+table)
                     need(sql('SELECT HEX(patch) FROM '+quoted('tabPatch Log')+' ORDER BY BINARY HEX(patch)',restore)==oracle,'Restored patch provenance differs')
                     need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log')+' WHERE COALESCE(skipped,0)<>0',restore)=='0','Restored skipped patch marker')
-                    print('PASS: independent schema and thirty-seven allowlisted tables including 771 native patch markers; all other tables empty',flush=True)
+                    print('PASS: independent schema and forty-four allowlisted tables including 771 native patch markers; all other tables empty',flush=True)
 
                     restore_account='ci_restore_'+secrets.token_hex(8)
                     restore_password=secrets.token_hex(32)
