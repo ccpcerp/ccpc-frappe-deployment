@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — 61-table restoration accepted; 66-table candidate
+
+Native 50452165602 and regression 50452165589 passed on 87875f101cf37d55fd06f9e957f062fc3ddefe87. Actual native logs confirm exact 61-table restoration, 771 patch markers, empty excluded tables, independent credentials, cross-database denial, revocation and cleanup. Candidate 86914338a62a7dcc11038baf34374fa62769ed44 adds Web Template (23), Web Template Field (153), Web Form (6), Web Form Field (40), Website Theme (1), fixed counts and repeated independent functional projections. Acceptance pending. No rendering, route execution, mixed settings export, database artifact publication or live changes.
+
 ## 2026-12-19 — Private restoration: 61-table candidate launched (acceptance pending)
 
 GitHub PR #47 review branch now has candidate commit `87875f101cf37d55fd06f9e957f062fc3ddefe87`. Reviewed 56-table acceptance on `1ae2336dcf25e77f35a55b5ce4e3a345f39cc8b4`: native run [50444643368](https://github.com/ccpcerp/ccpc-frappe-deployment/actions/runs/50444643368) and regression [50444643333](https://github.com/ccpcerp/ccpc-frappe-deployment/actions/runs/50444643333) SUCCESS. Native log confirms exact schema, 56 data tables, 771 registered patches, empty non-allowlisted tables, distinct restore credential and revocation, cleanup, and no artifact publication. Actual logged inventory is 737 source base tables; no full baseline is claimed.
