@@ -2125,7 +2125,29 @@ finally:
 print('CCPC_HTTP_STAGE_CLIENT',flush=True)
 client=Client(application,Response)
 base='http://'+site
-response=client.post('/api/method/login',data={'usr':'Administrator','pwd':fresh},base_url=base)
+# Observe only TypeError propagation coordinates, not exception values or locals.
+from collections import deque
+import re
+type_frames=deque(maxlen=32)
+def observe(frame,event,arg):
+    if event=='exception' and arg[0] is TypeError:
+        match=re.search(r'(?:^|/)frappe/((?:frappe/)?[A-Za-z0-9_/]+[.]py)$',frame.f_code.co_filename)
+        if match:
+            path=match.group(1)
+            if not path.startswith('frappe/'):
+                path='frappe/'+path
+            name=frame.f_code.co_name
+            if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*|<module>',name):
+                type_frames.append((path,frame.f_lineno,name))
+    return observe
+sys.settrace(observe)
+try:
+    response=client.post('/api/method/login',data={'usr':'Administrator','pwd':fresh},base_url=base)
+finally:
+    sys.settrace(None)
+if response.status_code!=200:
+    for path,line,name in dict.fromkeys(type_frames):
+        print('CCPC_HTTP_FRAME '+path+' '+str(line)+' '+name,flush=True)
 print('CCPC_HTTP_LOGIN_STATUS_'+str(response.status_code),flush=True)
 if response.status_code!=200:
     # Frappe JSON errors expose exc_type; never print exception messages or tracebacks.
