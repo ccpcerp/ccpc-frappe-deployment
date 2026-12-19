@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — Repeat guard accepted; actual initializer replay candidate
+
+Native 50490214166 and regression 50490214168 passed on d76e9316bb601c7147343e307eb48f973fa450d1. Protected user/auth/role/session full row hashes unchanged. Candidate 3f6033b77eff51149f764276ec5f3f7b909a41aa integrates inventory guard and database-scoped advisory lock into actual initializer, replays twice and checks full protected rows. Lock released on connection destruction; concurrent execution and partial-state rejection still require dedicated tests. Pending acceptance. No live changes or publication.
+
 ## 2026-12-19 — Native restored permissions accepted; repeat guard candidate
 
 Native 50489018198 and regression 50489018217 passed on a455b9dd71ef8f640498f491f5d0f0c5e63ef3e6. Guest write/create denial, Administrator protected reads, unchanged roles/auth/session counts accepted. Candidate d76e9316bb601c7147343e307eb48f973fa450d1 exercises a separate repeat-account inventory guard twice and compares full protected user/auth/role/session row hashes without logging them. This is a guard rehearsal, not yet integrated into the original account installer or concurrency-tested. Pending acceptance. No live changes or publication.
