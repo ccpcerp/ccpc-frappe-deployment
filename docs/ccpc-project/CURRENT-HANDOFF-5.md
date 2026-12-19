@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — Native import completion race candidate
+
+Native 50494565185 failed at Data Import Partial Success with two logs and no failed-row diagnostics; regression 50494565149 passed. Candidate a18ba48dd7630315b082ce2c2cc6ee6718b76f9e waits for exact RQ job terminal state and requires FINISHED before fresh DB status read, retaining strict Success and exact two-row/log assertions. Intermediate-status race is a hypothesis, not proven. Full forced lock timeout acceptance remains pending. No live changes or publication.
+
 ## 2026-12-19 — Concurrent fresh creation accepted; forced lock timeout candidate
 
 Native 50493079710 and regression 50493079699 passed on 9bebf8c2c998775f6ae8013f0e75ac765d3e61ff. Exactly one fresh creator and one guarded replay. Candidate 246d80af47e32da168fe5ec62582dfd53d61cc1f holds advisory lock in independent process, requires initializer timeout with explicit exit 23, releases lock and verifies retry and unchanged full protected rows. Pending acceptance; partial-state and interrupted creation recovery remain untested. No live changes or publication.
