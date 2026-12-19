@@ -1835,11 +1835,12 @@ finally:
                         rejected(restored_login(restore,password),(1045,),'Reconstruction password accepted by restore account')
                         rejected(ordinary('SELECT 1;',db=restore),(1044,),'Reconstruction credential accesses restore database')
                         # Fresh site config and native account creation, never a user/auth dump.
+                        (Path(temp)/'logs').mkdir(mode=0o700)
                         restore_sites=Path(temp)/'account-sites'
                         restore_sites.mkdir(mode=0o700)
                         restore_site=restore_sites/'ci-restored.localhost'
                         restore_site.mkdir(mode=0o700)
-                        (restore_sites/'apps.txt').write_text('frappe\\nerpnext\\n')
+                        (restore_sites/'apps.txt').write_text('frappe\nerpnext\n')
                         for rel in ('public/files','private/files','private/backups','locks','logs'):
                             (restore_site/rel).mkdir(parents=True,exist_ok=True)
                         write_config(restore_sites/'common_site_config.json',dict(redis_cache=endpoints[0],redis_queue=endpoints[1],redis_socketio=endpoints[1],developer_mode=0))
@@ -1883,7 +1884,7 @@ finally:
     frappe.destroy()
 """
                         compile(account_code,'<restored-accounts>','exec')
-                        account_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',account_code,restore],input=os.environ['CI_ADMIN_PASSWORD']+'\\n',cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=120)
+                        account_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',account_code,restore],input=os.environ['CI_ADMIN_PASSWORD']+'\n',cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=120)
                         if account_result.returncode!=0:
                             print('Restored account bootstrap diagnostic: returncode='+str(account_result.returncode)+' stderr_classes='+repr(re.findall(r'(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):',account_result.stderr)),flush=True)
                         need(account_result.returncode==0 and 'CCPC_RESTORED_ACCOUNTS_PASS' in account_result.stdout.splitlines(),'Restored native account initialization failed')
