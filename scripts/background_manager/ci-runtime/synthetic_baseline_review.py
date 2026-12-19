@@ -1567,7 +1567,13 @@ finally:
                 restore_tables+=onboarding_tables+('tabProperty Setter',)
                 restore_tables+=('tabNotification','tabNotification Recipient','tabFile','tabInstalled Application')
                 restore_tables+=('tabNotification Type','tabIncoterm','tabOperation','tabRole Profile','tabSession Default')
-                need(len(restore_tables)==53 and len(set(restore_tables))==53,'Unexpected restore allowlist')
+                restore_tables+=('tabScheduled Job Type','tabSuccess Action','tabPegged Currency Details')
+                need(len(restore_tables)==56 and len(set(restore_tables))==56,'Unexpected restore allowlist')
+                for table in ('tabScheduled Job Type','tabSuccess Action','tabPegged Currency Details'):
+                    need(int(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET))==int(sql('SELECT COUNT(*) FROM '+quoted(table),SOURCE)),'Native configuration inventory differs: '+table)
+                need(sql(scheduler_query,TARGET)==sql(scheduler_query,SOURCE),'Scheduler definition drift before export')
+                need(sql('SELECT COUNT(*) FROM '+quoted('tabScheduled Job Log'),TARGET)=='0','Scheduled execution history excluded')
+                # No worker or scheduler connects to this private restored database.
                 for table,count in (('tabNotification Type',5),('tabIncoterm',11),('tabOperation',1),('tabRole Profile',5),('tabSession Default',1)):
                     need(int(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET))==count,'Unexpected fixture inventory: '+table)
                 # Session Default is configuration, never a login session.
@@ -1628,7 +1634,7 @@ finally:
                             need(sql('SELECT COUNT(*) FROM '+quoted(table),restore)=='0','Non-allowlisted rows restored: '+table)
                     need(sql('SELECT HEX(patch) FROM '+quoted('tabPatch Log')+' ORDER BY BINARY HEX(patch)',restore)==oracle,'Restored patch provenance differs')
                     need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log')+' WHERE COALESCE(skipped,0)<>0',restore)=='0','Restored skipped patch marker')
-                    print('PASS: independent schema and fifty-three allowlisted tables including 771 native patch markers; all other tables empty',flush=True)
+                    print('PASS: independent schema and fifty-six allowlisted tables including 771 native patch markers; all other tables empty',flush=True)
 
                     restore_account='ci_restore_'+secrets.token_hex(8)
                     restore_password=secrets.token_hex(32)
