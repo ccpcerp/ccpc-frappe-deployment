@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — 629 resolved roles accepted; residual scope inventory candidate
+
+Native 50481378191 and regression 50481378182 passed on 5054e2aadf0ad23995c40802287eba5ba82bd4ce. Exact 629 valid roles restored, two native unresolved assignments excluded, cleanup passed. Candidate 682100692f32b2b256ed7b0dec02f5cd06053cc5 groups remaining 48 assignments (including two quarantined) by parenttype and parentfield, compares independent native inventory and requires exact total. No additional role export or user privileges; results pending. No live changes or publication.
+
 ## 2026-12-19 — Native unresolved role inventory confirmed; quarantine candidate
 
 Native 50480363144 confirmed identical unresolved references in SOURCE and TARGET: Page/Operator 1 and Report/Employee Self Service 1. Strict guard failed as intended; regression 50480363124 passed. Candidate 5054e2aadf0ad23995c40802287eba5ba82bd4ce requires exact known inventory, excludes only those two assignments from private synthetic export, requires 629 resolved rows and zero remaining unresolved references. No role creation or privilege grants; source and target unchanged. This is a synthetic quarantine, not exact native role equivalence or production remediation. Prior 609 count includes two unresolved assignments; revised resolved acceptance pending. No publication or live changes.
