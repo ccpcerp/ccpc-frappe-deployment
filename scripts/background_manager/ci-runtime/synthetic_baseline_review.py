@@ -2038,7 +2038,7 @@ finally:
                         print('PASS: forced account lock timeout fails closed; release permits retry without protected row changes',flush=True)
                         # Temporarily rename only the synthetic Guest row to simulate an incomplete
                         # inventory without deleting credentials or changing role assignments.
-                        need(sql("SELECT COUNT(*) FROM tabUser WHERE name='CCPC-PARTIAL-GUEST'",restore)==[('0',)],'Partial fixture name collision')
+                        need(sql("SELECT COUNT(*) FROM tabUser WHERE name='CCPC-PARTIAL-GUEST'",restore)=='0','Partial fixture name collision')
                         sql("UPDATE tabUser SET name='CCPC-PARTIAL-GUEST' WHERE name='Guest'",restore)
                         try:
                             partial_hashes={table:sql(query,restore) for table,(query,prior) in account_hashes.items()}
