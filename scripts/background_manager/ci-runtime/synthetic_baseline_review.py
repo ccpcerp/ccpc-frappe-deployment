@@ -1892,10 +1892,23 @@ finally:
     frappe.destroy()
 """
                         compile(account_code,'<restored-accounts>','exec')
-                        account_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',account_code,restore],input=os.environ['CI_ADMIN_PASSWORD']+'\n',cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=120)
-                        if account_result.returncode!=0:
-                            print('Restored account bootstrap diagnostic: returncode='+str(account_result.returncode)+' stderr_classes='+repr(re.findall(r'(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):',account_result.stderr)),flush=True)
-                        need(account_result.returncode==0 and 'CCPC_RESTORED_ACCOUNTS_PASS' in account_result.stdout.splitlines(),'Restored native account initialization failed')
+                        from concurrent.futures import ThreadPoolExecutor
+                        from threading import Barrier
+                        fresh_start=Barrier(3,timeout=20)
+                        def fresh_attempt():
+                            fresh_start.wait()
+                            return subprocess.run([str(bench/'env/bin/python'),'-B','-c',account_code,restore],input=os.environ['CI_ADMIN_PASSWORD']+'\n',cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=120)
+                        with ThreadPoolExecutor(max_workers=2) as pool:
+                            fresh_attempts=[pool.submit(fresh_attempt) for _ in range(2)]
+                            fresh_start.wait()
+                            fresh_results=[attempt.result() for attempt in fresh_attempts]
+                        for result in fresh_results:
+                            if result.returncode!=0:
+                                print('Concurrent fresh account diagnostic: returncode='+str(result.returncode)+' stderr_classes='+repr(re.findall(r'(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):',result.stderr)),flush=True)
+                        need(all(result.returncode==0 for result in fresh_results),'Concurrent fresh account initialization failed')
+                        need(sum('CCPC_RESTORED_ACCOUNTS_PASS' in result.stdout.splitlines() for result in fresh_results)==1,'Expected exactly one fresh initializer')
+                        need(sum('CCPC_RESTORED_ACCOUNTS_ALREADY_INITIALIZED' in result.stdout.splitlines() for result in fresh_results)==1,'Expected exactly one guarded initializer')
+                        print('PASS: concurrent fresh account initialization; exactly one creator and one guarded replay',flush=True)
                         need(builtin_roles(restore)==source_roles,'Restored built-in user roles differ')
                         need(sql('SELECT COUNT(*) FROM '+quoted('__Auth'),restore)=='1','Unexpected restored auth inventory')
                         need(sql(role_full_projection+' WHERE '+role_filter+' ORDER BY 1',restore)==sql(role_full_projection+' WHERE '+role_filter+' ORDER BY 1',TARGET),'Account bootstrap changed standard roles')
