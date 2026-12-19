@@ -1771,6 +1771,9 @@ finally:
                 print('Remaining synthetic role scopes: '+repr(remaining_roles),flush=True)
                 need(remaining_roles==sql(remaining_role_query,SOURCE),'Remaining role scope inventory differs')
                 need(sum(int(line.rsplit('\t',1)[1]) for line in remaining_roles.splitlines())==48,'Unexpected remaining role inventory')
+                need(remaining_roles=="Page\troles\t1\nReport\troles\t1\nUser\troles\t46",'Unclassified residual role scope')
+                role_fields=tuple(row[0] for row in rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+TARGET+"' AND TABLE_NAME='tabHas Role' ORDER BY ORDINAL_POSITION"))
+                role_full_projection='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in role_fields)+'),256) FROM '+role_table
                 role_data=Path(temp)/'selected-page-report-roles.sql'
                 export(role_data,['--no-create-info','--skip-extended-insert','--order-by-primary','--where='+role_filter],TARGET,('tabHas Role',))
                 export(data,['--no-create-info','--skip-extended-insert','--order-by-primary'],TARGET,restore_tables)
@@ -1798,6 +1801,11 @@ finally:
                             need(sql(role_projection+' ORDER BY 1',restore)==sql(role_projection+' WHERE '+role_filter+' ORDER BY 1',TARGET),'Page/report role restore differs')
                             need(int(sql('SELECT COUNT(*) FROM '+role_table,restore))==role_count,'Page/report role count differs')
                             need(sql('SELECT COUNT(*) FROM '+role_table+' WHERE NOT ('+role_filter+') OR parenttype IS NULL OR parentfield IS NULL',restore)=='0','Unexpected role scope restored')
+                            need(sql(role_full_projection+' ORDER BY 1',restore)==sql(role_full_projection+' WHERE '+role_filter+' ORDER BY 1',TARGET),'Full restored role row differs')
+                            for parent in role_parents:
+                                need(sql('SELECT COUNT(*) FROM '+role_table+' r LEFT JOIN '+quoted('tab'+parent)+" p ON r.parent=p.name WHERE r.parenttype='"+parent+"' AND p.name IS NULL",restore)=='0','Restored orphan role parent: '+parent)
+                            need(sql('SELECT COUNT(*) FROM '+role_table+' r LEFT JOIN '+quoted('tabRole')+' p ON r.role=p.name WHERE p.name IS NULL',restore)=='0','Restored orphan role reference')
+                            print('PASS: full role row hashes and restored parent/role integrity; all residual scopes classified',flush=True)
                             print('PASS: private standard non-user role assignments; rows='+str(role_count),flush=True)
                         elif table=='tabDefaultValue':
                             fields=tuple(row[0] for row in rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+TARGET+"' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION"))
