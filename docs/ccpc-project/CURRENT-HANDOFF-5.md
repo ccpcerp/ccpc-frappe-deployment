@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — Native fresh-install marker registration accepted
+
+Native 50414149824 and regression 50414149836 succeeded on 748004327a19f93a9a6a433391c244011a2ba36b. Actual logs confirm all three readiness gates and guarded native registration passed, with subsequent populated Docker lifecycle PASS. Exact 771 marker identities and skipped state, schema and record counts verified. Native installer commits per app; this is disposable fresh-install registration only, not existing-site migration or atomic rollback evidence. No publication or full restoration accepted. Next design a credential-free allowlisted export and independently credentialed restoration rehearsal before any reusable artifact publication.
+
 ## 2026-12-19 — Sequential publication readiness accepted
 
 Native 50412272784 and regression 50412272672 passed on 02132f9aa1b801add38e82726a9995bd3b7bc404. All three sequential readiness stages passed. Earlier 50411471468 stopped at stage 2 because Session Default was incorrectly classified as transient; corrected to require exact native one-record configuration while actual sessions remain absent. Publication disabled and patch quarantine retained. User approved grouping predefined hosted checks, not autonomous code changes or external paid automation. Next guarded native fresh-install marker registration after all equivalence checks, then independent restore lifecycle.
