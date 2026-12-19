@@ -1892,6 +1892,36 @@ finally:
                         need(sql('SELECT COUNT(*) FROM '+quoted('__Auth'),restore)=='1','Unexpected restored auth inventory')
                         need(sql(role_full_projection+' WHERE '+role_filter+' ORDER BY 1',restore)==sql(role_full_projection+' WHERE '+role_filter+' ORDER BY 1',TARGET),'Account bootstrap changed standard roles')
                         print('PASS: independent restored native accounts and 46 user roles; fresh password accepted, original/wrong rejected',flush=True)
+                        # Exercise native permission evaluation in the restored site.
+                        permission_code="""import sys
+import frappe
+frappe.init('ci-restored.localhost',sites_path='.')
+frappe.connect()
+try:
+    assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]
+    assert frappe.conf.pause_scheduler==1 and frappe.conf.disable_scheduler==1
+    frappe.set_user('Guest')
+    for dt in ('User','Role','System Settings','Accounts Settings'):
+        assert not frappe.has_permission(dt,ptype='write'), 'Guest write permission: '+dt
+    assert not frappe.has_permission('User',ptype='create')
+    frappe.set_user('Administrator')
+    for dt in ('User','Role','System Settings','Accounts Settings'):
+        assert frappe.has_permission(dt,ptype='read'), 'Administrator read permission: '+dt
+    assert frappe.db.count('Sessions')==0
+    frappe.db.rollback()
+    print('CCPC_RESTORED_PERMISSIONS_PASS',flush=True)
+finally:
+    frappe.destroy()
+"""
+                        compile(permission_code,'<restored-permissions>','exec')
+                        permission_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',permission_code,restore],cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=120)
+                        if permission_result.returncode!=0:
+                            print('Restored permission diagnostic: returncode='+str(permission_result.returncode)+' stderr_classes='+repr(re.findall(r'(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):',permission_result.stderr)),flush=True)
+                        need(permission_result.returncode==0 and 'CCPC_RESTORED_PERMISSIONS_PASS' in permission_result.stdout.splitlines(),'Restored native permission evaluation failed')
+                        need(builtin_roles(restore)==source_roles,'Permission evaluation changed user roles')
+                        need(sql('SELECT COUNT(*) FROM '+quoted('__Auth'),restore)=='1','Permission evaluation changed auth inventory')
+                        need(sql('SELECT COUNT(*) FROM '+quoted('tabSessions'),restore)=='0','Permission evaluation created sessions')
+                        print('PASS: restored native Guest write denial and Administrator read permission; no session or role changes',flush=True)
                     finally:
                         root_private('DROP USER '+restore_identity+';')
                     rejected(restored_login(restore),(1045,),'Revoked restore credential still authenticates')
