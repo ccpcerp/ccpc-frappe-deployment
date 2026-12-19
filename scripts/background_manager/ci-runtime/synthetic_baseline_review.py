@@ -1572,7 +1572,16 @@ finally:
                 # Mixed singletons, users, role assignments, and auth remain excluded.
                 restore_tables+=('tabPermission Type','tabWorkflow State','tabWorkflow Action Master',
                                  'tabCurrency Exchange Settings Details','tabCurrency Exchange Settings Result')
-                need(len(restore_tables)==61 and len(set(restore_tables))==61,'Unexpected restore allowlist')
+                # Pinned standard web definitions; no rendering or route execution.
+                restore_tables+=('tabWeb Template','tabWeb Template Field','tabWeb Form','tabWeb Form Field','tabWebsite Theme')
+                need(len(restore_tables)==66 and len(set(restore_tables))==66,'Unexpected restore allowlist')
+                for table,count in (('tabWeb Template',23),('tabWeb Template Field',153),
+                                    ('tabWeb Form',6),('tabWeb Form Field',40),('tabWebsite Theme',1)):
+                    need(int(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET))==count
+                         and int(sql('SELECT COUNT(*) FROM '+quoted(table),SOURCE))==count,
+                         'Native web definition inventory differs: '+table)
+                for label,query in web_template_projections+web_form_theme_projections:
+                    need(sql(query,TARGET)==sql(query,SOURCE),'Web definition drift before export: '+label)
                 for table,count in (('tabPermission Type',1),('tabWorkflow State',3),
                                     ('tabWorkflow Action Master',3),('tabCurrency Exchange Settings Details',1),
                                     ('tabCurrency Exchange Settings Result',1)):
@@ -1644,7 +1653,7 @@ finally:
                             need(sql('SELECT COUNT(*) FROM '+quoted(table),restore)=='0','Non-allowlisted rows restored: '+table)
                     need(sql('SELECT HEX(patch) FROM '+quoted('tabPatch Log')+' ORDER BY BINARY HEX(patch)',restore)==oracle,'Restored patch provenance differs')
                     need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log')+' WHERE COALESCE(skipped,0)<>0',restore)=='0','Restored skipped patch marker')
-                    print('PASS: independent schema and sixty-one allowlisted tables including 771 native patch markers; all other tables empty',flush=True)
+                    print('PASS: independent schema and sixty-six allowlisted tables including 771 native patch markers; all other tables empty',flush=True)
 
                     restore_account='ci_restore_'+secrets.token_hex(8)
                     restore_password=secrets.token_hex(32)
