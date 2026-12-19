@@ -1896,6 +1896,35 @@ finally:
     frappe.destroy()
 """
                         compile(account_code,'<restored-accounts>','exec')
+                        # Kill a fresh initializer after acquiring its database lock and
+                        # making an uncommitted native account write, before normal bootstrap.
+                        interrupted_code=account_code.replace("    install_basic_docs()", """    frappe.get_doc(dict(doctype='User',email='ccpc-interrupted@example.invalid',first_name='Interrupted',enabled=0,send_welcome_email=0)).insert(ignore_permissions=True)
+    print('CCPC_INTERRUPTED_WRITE_READY',flush=True)
+    sys.stdin.readline()
+    raise RuntimeError('Interruption fixture was not killed')""",1)
+                        compile(interrupted_code,'<interrupted-accounts>','exec')
+                        interruption_tables=('tabUser','__Auth','tabHas Role','tabSessions')
+                        interruption_hashes={}
+                        for table in interruption_tables:
+                            fields=[row[0] for row in rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+restore+"' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION")]
+                            need(bool(fields),'Missing interruption table columns')
+                            query='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+'),256) FROM '+quoted(table)+' ORDER BY 1'
+                            interruption_hashes[table]=(query,sql(query,restore))
+                        interrupted=subprocess.Popen([str(bench/'env/bin/python'),'-B','-c',interrupted_code,restore],cwd=restore_sites,env=child_env,text=True,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+                        try:
+                            import select
+                            need(bool(select.select([interrupted.stdout],[],[],60)[0]),'Interrupted initializer readiness timeout')
+                            need(interrupted.stdout.readline().strip()=='CCPC_INTERRUPTED_WRITE_READY','Interrupted initializer did not reach write boundary')
+                            interrupted.kill()
+                            interrupted.communicate(timeout=30)
+                            need(interrupted.returncode==-9,'Initializer was not forcibly interrupted')
+                        finally:
+                            if interrupted.poll() is None:
+                                interrupted.kill()
+                                interrupted.communicate()
+                        for table,(query,prior) in interruption_hashes.items():
+                            need(sql(query,restore)==prior,'Interrupted initializer left protected rows in '+table)
+                        print('PASS: forced precommit initializer interruption rolled back protected rows',flush=True)
                         from concurrent.futures import ThreadPoolExecutor
                         from threading import Barrier
                         fresh_start=Barrier(3,timeout=20)
