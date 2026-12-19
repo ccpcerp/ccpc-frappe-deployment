@@ -1735,15 +1735,23 @@ finally:
                     clauses.append('('+clause+')')
                 singles_filter=' OR '.join(clauses)
                 singles_count=int(sql('SELECT COUNT(*) FROM '+singles_table+' WHERE '+singles_filter,TARGET))
-                need(200<=singles_count<=sum(map(len,singleton_fields.values())),'Unexpected selected singleton count')
+                need(204<=singles_count<=sum(map(len,singleton_fields.values())),'Unexpected selected singleton count')
                 singles_projection='SELECT SHA2(JSON_ARRAY(doctype,field,value),256) FROM '+singles_table
                 need(sql(singles_projection+' WHERE '+singles_filter+' ORDER BY 1',TARGET)==sql(singles_projection+' WHERE '+singles_filter+' ORDER BY 1',SOURCE),'Selected singleton oracle differs')
                 singles_data=Path(temp)/'selected-singles.sql'
                 export(singles_data,['--no-create-info','--skip-extended-insert','--order-by-primary','--where='+singles_filter],TARGET,('tabSingles',))
+                role_table=quoted('tabHas Role')
+                role_filter="parenttype IN ('Page','Report') AND parentfield='roles'"
+                role_count=int(sql('SELECT COUNT(*) FROM '+role_table+' WHERE '+role_filter,TARGET))
+                need(0<role_count<=677,'Unexpected standard page/report role count')
+                role_projection='SELECT SHA2(JSON_ARRAY(parent,parenttype,parentfield,idx,role),256) FROM '+role_table
+                need(sql(role_projection+' WHERE '+role_filter+' ORDER BY 1',TARGET)==sql(role_projection+' WHERE '+role_filter+' ORDER BY 1',SOURCE),'Standard page/report role oracle differs')
+                role_data=Path(temp)/'selected-page-report-roles.sql'
+                export(role_data,['--no-create-info','--skip-extended-insert','--order-by-primary','--where='+role_filter],TARGET,('tabHas Role',))
                 export(data,['--no-create-info','--skip-extended-insert','--order-by-primary'],TARGET,restore_tables)
                 sql('CREATE DATABASE '+restore+' CHARACTER SET '+charset+' COLLATE '+collation)
                 try:
-                    for path in (schema,data,default_data,singles_data):
+                    for path in (schema,data,default_data,singles_data,role_data):
                         with path.open('rb') as inp:
                             result=subprocess.run(cli+['--database='+restore],stdin=inp,env=env,timeout=60,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
                         need(result.returncode==0,'Private reference restore failed')
@@ -1761,6 +1769,11 @@ finally:
                             need(sql(singles_projection+' ORDER BY 1',restore)==sql(singles_projection+' WHERE '+singles_filter+' ORDER BY 1',TARGET),'Selected singleton restore differs')
                             need(int(sql('SELECT COUNT(*) FROM '+singles_table,restore))==singles_count,'Selected singleton count differs')
                             print('PASS: private selected operational and desk singleton preferences with scalar value validation; rows='+str(singles_count),flush=True)
+                        elif table=='tabHas Role':
+                            need(sql(role_projection+' ORDER BY 1',restore)==sql(role_projection+' WHERE '+role_filter+' ORDER BY 1',TARGET),'Page/report role restore differs')
+                            need(int(sql('SELECT COUNT(*) FROM '+role_table,restore))==role_count,'Page/report role count differs')
+                            need(sql('SELECT COUNT(*) FROM '+role_table+' WHERE NOT ('+role_filter+') OR parenttype IS NULL OR parentfield IS NULL',restore)=='0','Unexpected role scope restored')
+                            print('PASS: private standard page/report role assignments; rows='+str(role_count),flush=True)
                         elif table=='tabDefaultValue':
                             fields=tuple(row[0] for row in rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+TARGET+"' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION"))
                             projection='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+'),256) FROM '+default_table
@@ -1771,7 +1784,7 @@ finally:
                             need(sql('SELECT COUNT(*) FROM '+quoted(table),restore)=='0','Non-allowlisted rows restored: '+table)
                     need(sql('SELECT HEX(patch) FROM '+quoted('tabPatch Log')+' ORDER BY BINARY HEX(patch)',restore)==oracle,'Restored patch provenance differs')
                     need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log')+' WHERE COALESCE(skipped,0)<>0',restore)=='0','Restored skipped patch marker')
-                    print('PASS: independent schema and seventy-three allowlisted tables including 771 native patch markers; separately filtered global defaults and selected singleton fields; all other tables empty',flush=True)
+                    print('PASS: independent schema and seventy-three allowlisted tables including 771 native patch markers; separately filtered global defaults, selected singleton fields and page/report roles; all other tables empty',flush=True)
 
                     restore_account='ci_restore_'+secrets.token_hex(8)
                     restore_password=secrets.token_hex(32)
@@ -1810,7 +1823,7 @@ finally:
          'Fresh target-account cleanup failed')
     rejected(ordinary('SELECT 1;'),(1045,),'Removed account still authenticates')
     print('PASS: exact temporary target DB credential revoked and subsequent authentication denied',flush=True)
-    print('HOLD: partial clone/native accounts, selected fixtures/settings and scheduler registration only; no full site restore, HTTP login or cache publication; no original site config, auth/session/user/role assignment rows or Redis contents exported',flush=True)
+    print('HOLD: partial clone/native accounts, selected fixtures/settings and scheduler registration only; no full site restore, HTTP login or cache publication; no original site config, auth/session/user or user role assignment rows or Redis contents exported',flush=True)
 
 
 if __name__ == '__main__':
