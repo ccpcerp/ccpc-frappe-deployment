@@ -1748,7 +1748,13 @@ finally:
                     count=int(sql('SELECT COUNT(*) FROM '+role_table+' WHERE '+parent_filter,TARGET))
                     print('Selected standard role parent '+parent+' rows='+str(count),flush=True)
                     need(sql('SELECT COUNT(*) FROM '+role_table+' r LEFT JOIN '+quoted('tab'+parent)+' p ON r.parent=p.name WHERE r.parenttype='+ "'"+parent+"' AND r.parentfield='roles' AND p.name IS NULL",TARGET)=='0','Orphan standard role parent: '+parent)
-                need(sql('SELECT COUNT(*) FROM '+role_table+' r LEFT JOIN '+quoted('tabRole')+' p ON r.role=p.name WHERE '+role_filter+' AND p.name IS NULL',TARGET)=='0','Orphan standard role reference')
+                orphan_query='SELECT r.parenttype,r.role,COUNT(*) FROM '+role_table+' r LEFT JOIN '+quoted('tabRole')+' p ON r.role=p.name WHERE '+role_filter+' AND p.name IS NULL GROUP BY r.parenttype,r.role ORDER BY BINARY r.parenttype,BINARY r.role'
+                source_orphans=sql(orphan_query,SOURCE)
+                target_orphans=sql(orphan_query,TARGET)
+                print('Synthetic native unresolved role inventory: '+repr(source_orphans),flush=True)
+                print('Synthetic reconstructed unresolved role inventory: '+repr(target_orphans),flush=True)
+                need(source_orphans==target_orphans,'Reconstruction introduced unresolved role references')
+                need(not target_orphans,'Orphan standard role reference; native inventory requires review')
                 role_count=int(sql('SELECT COUNT(*) FROM '+role_table+' WHERE '+role_filter,TARGET))
                 need(609<role_count<=677,'Unexpected standard page/report role count')
                 role_projection='SELECT SHA2(JSON_ARRAY(parent,parenttype,parentfield,idx,role),256) FROM '+role_table
