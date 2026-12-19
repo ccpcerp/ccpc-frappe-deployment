@@ -1556,7 +1556,8 @@ finally:
             need(sql("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='"+restore+"'")=='0','Restore target already exists')
             with tempfile.TemporaryDirectory(prefix='restore-review-',dir=root) as temp:
                 data=Path(temp)/'reference.sql'
-                export(data,['--no-create-info','--skip-extended-insert','--order-by-primary'],TARGET,REFERENCE)
+                restore_tables=REFERENCE+('tabPatch Log',)
+                export(data,['--no-create-info','--skip-extended-insert','--order-by-primary'],TARGET,restore_tables)
                 sql('CREATE DATABASE '+restore+' CHARACTER SET '+charset+' COLLATE '+collation)
                 try:
                     for path in (schema,data):
@@ -1569,13 +1570,15 @@ finally:
                         sql(ddl,restore)
                     need(layout(restore)==original,'Independent restore schema differs')
                     for table in names:
-                        if table in REFERENCE:
+                        if table in restore_tables:
                             fields=tuple(row[0] for row in rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+TARGET+"' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION"))
                             projection='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+'),256) FROM '+quoted(table)+' ORDER BY 1'
                             need(sql(projection,restore)==sql(projection,TARGET),'Restored reference rows differ: '+table)
                         else:
                             need(sql('SELECT COUNT(*) FROM '+quoted(table),restore)=='0','Non-allowlisted rows restored: '+table)
-                    print('PASS: independent schema and four-table reference restore; all other tables empty',flush=True)
+                    need(sql('SELECT HEX(patch) FROM '+quoted('tabPatch Log')+' ORDER BY BINARY HEX(patch)',restore)==oracle,'Restored patch provenance differs')
+                    need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log')+' WHERE COALESCE(skipped,0)<>0',restore)=='0','Restored skipped patch marker')
+                    print('PASS: independent schema, four reference tables and 771 native patch markers; all other tables empty',flush=True)
 
                     restore_account='ci_restore_'+secrets.token_hex(8)
                     restore_password=secrets.token_hex(32)
