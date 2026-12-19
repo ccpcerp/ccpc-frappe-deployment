@@ -1694,8 +1694,9 @@ finally:
                 # Values must be declared options (or empty); no arbitrary text.
                 for doctype in scalar_groups:
                     option_query="SELECT fieldname,HEX(COALESCE(options,'')) FROM "+quoted('tabDocField')+" WHERE parent='"+doctype+"' AND fieldtype='Select' ORDER BY BINARY fieldname"
-                    options=rows(option_query,SOURCE)
-                    need(options==rows(option_query,TARGET),'Select metadata drift: '+doctype)
+                    options=[line.split('\t',1) for line in sql(option_query,SOURCE).splitlines()]
+                    need(options==[line.split('\t',1) for line in sql(option_query,TARGET).splitlines()],'Select metadata drift: '+doctype)
+                    need(all(len(option)==2 for option in options),'Invalid option metadata projection')
                     eligible=[]
                     for field,encoded in options:
                         if not re.fullmatch(r'[a-z_]+',field) or re.search(r'password|secret|token|credential|api|auth|login|session|permission|security|encrypt|otp|two_factor|access|allow|disable|enable|ignore|bypass',field,re.I):
