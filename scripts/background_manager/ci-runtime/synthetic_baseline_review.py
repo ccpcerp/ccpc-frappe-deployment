@@ -1668,10 +1668,19 @@ finally:
                 need(sql(all_defaults,TARGET)==sql(all_defaults,SOURCE),'Default oracle drift before export')
                 default_data=Path(temp)/'global-defaults.sql'
                 export(default_data,['--no-create-info','--skip-extended-insert','--order-by-primary','--where='+default_filter],TARGET,('tabDefaultValue',))
+                # Start with explicitly reviewed non-secret singleton fields.
+                singles_table=quoted('tabSingles')
+                singles_filter="doctype='Global Defaults' AND field IN ('default_currency','country','disable_rounded_total','disable_in_words','hide_currency_symbol','default_company')"
+                singles_count=int(sql('SELECT COUNT(*) FROM '+singles_table+' WHERE '+singles_filter,TARGET))
+                need(0<singles_count<=6,'Unexpected selected singleton count')
+                singles_projection='SELECT SHA2(JSON_ARRAY(doctype,field,value),256) FROM '+singles_table
+                need(sql(singles_projection+' WHERE '+singles_filter+' ORDER BY 1',TARGET)==sql(singles_projection+' WHERE '+singles_filter+' ORDER BY 1',SOURCE),'Selected singleton oracle differs')
+                singles_data=Path(temp)/'selected-singles.sql'
+                export(singles_data,['--no-create-info','--skip-extended-insert','--order-by-primary','--where='+singles_filter],TARGET,('tabSingles',))
                 export(data,['--no-create-info','--skip-extended-insert','--order-by-primary'],TARGET,restore_tables)
                 sql('CREATE DATABASE '+restore+' CHARACTER SET '+charset+' COLLATE '+collation)
                 try:
-                    for path in (schema,data,default_data):
+                    for path in (schema,data,default_data,singles_data):
                         with path.open('rb') as inp:
                             result=subprocess.run(cli+['--database='+restore],stdin=inp,env=env,timeout=60,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
                         need(result.returncode==0,'Private reference restore failed')
@@ -1685,6 +1694,10 @@ finally:
                             fields=tuple(row[0] for row in rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+TARGET+"' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION"))
                             projection='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+'),256) FROM '+quoted(table)+' ORDER BY 1'
                             need(sql(projection,restore)==sql(projection,TARGET),'Restored reference rows differ: '+table)
+                        elif table=='tabSingles':
+                            need(sql(singles_projection+' ORDER BY 1',restore)==sql(singles_projection+' WHERE '+singles_filter+' ORDER BY 1',TARGET),'Selected singleton restore differs')
+                            need(int(sql('SELECT COUNT(*) FROM '+singles_table,restore))==singles_count,'Selected singleton count differs')
+                            print('PASS: private selected Global Defaults singleton fields; rows='+str(singles_count),flush=True)
                         elif table=='tabDefaultValue':
                             fields=tuple(row[0] for row in rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+TARGET+"' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION"))
                             projection='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+'),256) FROM '+default_table
@@ -1695,7 +1708,7 @@ finally:
                             need(sql('SELECT COUNT(*) FROM '+quoted(table),restore)=='0','Non-allowlisted rows restored: '+table)
                     need(sql('SELECT HEX(patch) FROM '+quoted('tabPatch Log')+' ORDER BY BINARY HEX(patch)',restore)==oracle,'Restored patch provenance differs')
                     need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log')+' WHERE COALESCE(skipped,0)<>0',restore)=='0','Restored skipped patch marker')
-                    print('PASS: independent schema and seventy-three allowlisted tables including 771 native patch markers; separately filtered global defaults; all other tables empty',flush=True)
+                    print('PASS: independent schema and seventy-three allowlisted tables including 771 native patch markers; separately filtered global defaults and selected singleton fields; all other tables empty',flush=True)
 
                     restore_account='ci_restore_'+secrets.token_hex(8)
                     restore_password=secrets.token_hex(32)
