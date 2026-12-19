@@ -1741,9 +1741,16 @@ finally:
                 singles_data=Path(temp)/'selected-singles.sql'
                 export(singles_data,['--no-create-info','--skip-extended-insert','--order-by-primary','--where='+singles_filter],TARGET,('tabSingles',))
                 role_table=quoted('tabHas Role')
-                role_filter="parenttype IN ('Page','Report') AND parentfield='roles'"
+                role_parents=('Page','Report','Role Profile','Dashboard Chart Source','Dashboard Chart','Number Card','Dashboard','Workspace','Desktop Icon','Workspace Sidebar')
+                role_filter="parenttype IN ("+','.join("'"+parent+"'" for parent in role_parents)+") AND parentfield='roles'"
+                for parent in role_parents:
+                    parent_filter=role_filter+" AND parenttype='"+parent+"'"
+                    count=int(sql('SELECT COUNT(*) FROM '+role_table+' WHERE '+parent_filter,TARGET))
+                    print('Selected standard role parent '+parent+' rows='+str(count),flush=True)
+                    need(sql('SELECT COUNT(*) FROM '+role_table+' r LEFT JOIN '+quoted('tab'+parent)+' p ON r.parent=p.name WHERE r.parenttype='+ "'"+parent+"' AND r.parentfield='roles' AND p.name IS NULL",TARGET)=='0','Orphan standard role parent: '+parent)
+                need(sql('SELECT COUNT(*) FROM '+role_table+' r LEFT JOIN '+quoted('tabRole')+' p ON r.role=p.name WHERE '+role_filter+' AND p.name IS NULL',TARGET)=='0','Orphan standard role reference')
                 role_count=int(sql('SELECT COUNT(*) FROM '+role_table+' WHERE '+role_filter,TARGET))
-                need(0<role_count<=677,'Unexpected standard page/report role count')
+                need(609<role_count<=677,'Unexpected standard page/report role count')
                 role_projection='SELECT SHA2(JSON_ARRAY(parent,parenttype,parentfield,idx,role),256) FROM '+role_table
                 need(sql(role_projection+' WHERE '+role_filter+' ORDER BY 1',TARGET)==sql(role_projection+' WHERE '+role_filter+' ORDER BY 1',SOURCE),'Standard page/report role oracle differs')
                 role_data=Path(temp)/'selected-page-report-roles.sql'
@@ -1773,7 +1780,7 @@ finally:
                             need(sql(role_projection+' ORDER BY 1',restore)==sql(role_projection+' WHERE '+role_filter+' ORDER BY 1',TARGET),'Page/report role restore differs')
                             need(int(sql('SELECT COUNT(*) FROM '+role_table,restore))==role_count,'Page/report role count differs')
                             need(sql('SELECT COUNT(*) FROM '+role_table+' WHERE NOT ('+role_filter+') OR parenttype IS NULL OR parentfield IS NULL',restore)=='0','Unexpected role scope restored')
-                            print('PASS: private standard page/report role assignments; rows='+str(role_count),flush=True)
+                            print('PASS: private standard non-user role assignments; rows='+str(role_count),flush=True)
                         elif table=='tabDefaultValue':
                             fields=tuple(row[0] for row in rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+TARGET+"' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION"))
                             projection='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+'),256) FROM '+default_table
@@ -1784,7 +1791,7 @@ finally:
                             need(sql('SELECT COUNT(*) FROM '+quoted(table),restore)=='0','Non-allowlisted rows restored: '+table)
                     need(sql('SELECT HEX(patch) FROM '+quoted('tabPatch Log')+' ORDER BY BINARY HEX(patch)',restore)==oracle,'Restored patch provenance differs')
                     need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log')+' WHERE COALESCE(skipped,0)<>0',restore)=='0','Restored skipped patch marker')
-                    print('PASS: independent schema and seventy-three allowlisted tables including 771 native patch markers; separately filtered global defaults, selected singleton fields and page/report roles; all other tables empty',flush=True)
+                    print('PASS: independent schema and seventy-three allowlisted tables including 771 native patch markers; separately filtered global defaults, selected singleton fields and standard non-user roles; all other tables empty',flush=True)
 
                     restore_account='ci_restore_'+secrets.token_hex(8)
                     restore_password=secrets.token_hex(32)
