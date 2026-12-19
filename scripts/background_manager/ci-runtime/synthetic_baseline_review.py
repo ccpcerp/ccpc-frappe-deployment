@@ -1670,9 +1670,23 @@ finally:
                 export(default_data,['--no-create-info','--skip-extended-insert','--order-by-primary','--where='+default_filter],TARGET,('tabDefaultValue',))
                 # Start with explicitly reviewed non-secret singleton fields.
                 singles_table=quoted('tabSingles')
-                singles_filter="doctype='Global Defaults' AND field IN ('default_currency','country','disable_rounded_total','disable_in_words','hide_currency_symbol','default_company')"
+                singleton_fields={
+                    'Global Defaults':('default_currency','country','disable_rounded_total','disable_in_words','hide_currency_symbol','default_company'),
+                    'Print Settings':('compact_item_print','print_uom_after_quantity','print_taxes_with_zero_amount','with_letterhead','repeat_header_footer','allow_print_for_draft','allow_print_for_cancelled','print_style','font','font_size'),
+                    'Stock Settings':('item_naming_by','item_group','stock_uom','allow_negative_stock','default_warehouse','set_qty_in_transactions_based_on_serial_no_input','use_serial_batch_fields','enable_serial_and_batch_no_for_item'),
+                    'Buying Settings':('supplier_group','supp_master_name','maintain_same_rate','buying_price_list'),
+                    'Selling Settings':('cust_master_name','customer_group','territory','maintain_same_sales_rate','editable_price_list_rate','selling_price_list')}
+                clauses=[]
+                for doctype,fields in singleton_fields.items():
+                    need(all(re.fullmatch(r'[a-z_]+',field) for field in fields),'Invalid selected singleton field')
+                    clause="doctype='"+doctype+"' AND field IN ("+','.join("'"+field+"'" for field in fields)+")"
+                    count=int(sql('SELECT COUNT(*) FROM '+singles_table+' WHERE '+clause,TARGET))
+                    need(0<count<=len(fields),'Unexpected singleton group count: '+doctype)
+                    print('Selected singleton group '+doctype+' rows='+str(count),flush=True)
+                    clauses.append('('+clause+')')
+                singles_filter=' OR '.join(clauses)
                 singles_count=int(sql('SELECT COUNT(*) FROM '+singles_table+' WHERE '+singles_filter,TARGET))
-                need(0<singles_count<=6,'Unexpected selected singleton count')
+                need(6<singles_count<=sum(map(len,singleton_fields.values())),'Unexpected selected singleton count')
                 singles_projection='SELECT SHA2(JSON_ARRAY(doctype,field,value),256) FROM '+singles_table
                 need(sql(singles_projection+' WHERE '+singles_filter+' ORDER BY 1',TARGET)==sql(singles_projection+' WHERE '+singles_filter+' ORDER BY 1',SOURCE),'Selected singleton oracle differs')
                 singles_data=Path(temp)/'selected-singles.sql'
@@ -1697,7 +1711,7 @@ finally:
                         elif table=='tabSingles':
                             need(sql(singles_projection+' ORDER BY 1',restore)==sql(singles_projection+' WHERE '+singles_filter+' ORDER BY 1',TARGET),'Selected singleton restore differs')
                             need(int(sql('SELECT COUNT(*) FROM '+singles_table,restore))==singles_count,'Selected singleton count differs')
-                            print('PASS: private selected Global Defaults singleton fields; rows='+str(singles_count),flush=True)
+                            print('PASS: private selected five-group singleton fields; rows='+str(singles_count),flush=True)
                         elif table=='tabDefaultValue':
                             fields=tuple(row[0] for row in rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+TARGET+"' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION"))
                             projection='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+'),256) FROM '+default_table
