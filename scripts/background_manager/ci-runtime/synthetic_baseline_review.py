@@ -2131,21 +2131,22 @@ if response.status_code!=200:
     # Frappe JSON errors expose exc_type; never print exception messages or tracebacks.
     payload=response.get_json(silent=True)
     if isinstance(payload,dict):
-        # Extract only source locations from the traceback, never source lines,
-        # exception text, locals, paths outside Frappe, or request contents.
         import re,json
         trace=payload.get('exc')
         if isinstance(trace,str):
             try:
-                decoded=json.loads(trace)
+                trace=json.loads(trace)
             except ValueError:
-                decoded=[trace]
-            if isinstance(decoded,list):
-                for entry in decoded[:4]:
-                    if isinstance(entry,str):
-                        frames=re.findall(r'File "([^"]+)", line ([0-9]+), in ([A-Za-z_][A-Za-z0-9_]*|<module>)',entry)
-                        for path,line,func in frames[-12:]:
-                            match=re.search(r'/apps/frappe/(frappe/[A-Za-z0-9_/]+[.]py)
+                trace=[trace]
+        if isinstance(trace,list):
+            for entry in trace[:4]:
+                if isinstance(entry,str):
+                    frames=re.findall(r'File "([^"]+)", line ([0-9]+), in ([A-Za-z_][A-Za-z0-9_]*|<module>)',entry)
+                    for path,line,func in frames[-12:]:
+                        match=re.search(r'/apps/frappe/(frappe/[A-Za-z0-9_/]+[.]py)$',path)
+                        if match:
+                            print('CCPC_HTTP_FRAME '+match.group(1)+' '+line+' '+func,flush=True)
+        kind=payload.get('exc_type')
         if isinstance(kind,str) and kind in {'AssertionError','ModuleNotFoundError','ImportError','FileNotFoundError','OperationalError','ProgrammingError','ValidationError','AttributeError','TypeError','KeyError','RuntimeError','PermissionError','DoesNotExistError','AuthenticationError','SessionStopped','MandatoryError','LinkValidationError','InternalError','DatabaseError','DataError','IntegrityError','NotImplementedError','ValueError','SiteNotSpecifiedError','RedisConnectionError','ConnectionError'}:
             print('CCPC_HTTP_SERVER_EXCEPTION_'+kind,flush=True)
         else:
@@ -2167,66 +2168,6 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                             if re.fullmatch(r'CCPC_HTTP_(?:STAGE_(?:INIT|CLIENT)|(?:LOGIN|IDENTITY|RESOURCE)_STATUS_[1-5][0-9]{2})',line):
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_FRAME frappe/[A-Za-z0-9_/]+[.]py [0-9]{1,6} (?:[A-Za-z_][A-Za-z0-9_]*|<module>)',line):
-                                print(line,flush=True)
-                            elif re.fullmatch(r'CCPC_HTTP_SERVER_(?:NON_JSON|EXCEPTION_(?:AssertionError|ModuleNotFoundError|ImportError|FileNotFoundError|OperationalError|ProgrammingError|ValidationError|AttributeError|TypeError|KeyError|RuntimeError|PermissionError|DoesNotExistError|AuthenticationError|SessionStopped|MandatoryError|LinkValidationError|InternalError|DatabaseError|DataError|IntegrityError|NotImplementedError|ValueError|SiteNotSpecifiedError|RedisConnectionError|ConnectionError|UNCLASSIFIED))',line):
-                                print(line,flush=True)
-                        # Report only a bounded exception class, never traceback text or response data.
-                        for line in http_result.stderr.splitlines():
-                            match=re.fullmatch(r'(?:[A-Za-z_][A-Za-z0-9_]*\.)*([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception))(?::.*)?',line)
-                            if match and match.group(1) in {'AssertionError','ModuleNotFoundError','ImportError','FileNotFoundError','OperationalError','ValidationError','AttributeError','TypeError','KeyError','RuntimeError','PermissionError','DoesNotExistError'}:
-                                print('CCPC_HTTP_EXCEPTION_'+match.group(1),flush=True)
-                        need(http_result.returncode==0 and 'CCPC_RESTORED_HTTP_AUTH_PASS' in http_result.stdout.splitlines(),'Restored HTTP authentication failed; private response withheld')
-                        print('PASS: restored site WSGI login, authenticated identity and User resource read',flush=True)
-                    finally:
-                        root_private('DROP USER '+restore_identity+';')
-                    rejected(restored_login(restore),(1045,),'Revoked restore credential still authenticates')
-                    print('PASS: independent restore credentials, cross-database denial and revocation',flush=True)
-
-                finally:
-                    sql('DROP DATABASE '+restore)
-            print('PASS: private reference restore cleanup; no artifact publication',flush=True)
-
-
-
-        finally:
-            for rid in reversed(redis_ids):
-                subprocess.run(docker+['rm','-f',rid],stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL,timeout=15,check=True)
-    finally:
-        # Only this exact newly created hosted account, never the source.
-        root_private('DROP USER '+identity+';')
-    need(sql("SELECT COUNT(*) FROM mysql.user WHERE User='"+account+"'")=='0',
-         'Fresh target-account cleanup failed')
-    rejected(ordinary('SELECT 1;'),(1045,),'Removed account still authenticates')
-    print('PASS: exact temporary target DB credential revoked and subsequent authentication denied',flush=True)
-    print('HOLD: partial clone/native accounts, selected fixtures/settings and scheduler registration only; no full site restore, HTTP login or cache publication; no original site config, auth/session/user or user role assignment rows or Redis contents exported',flush=True)
-
-
-if __name__ == '__main__':
-    run()
-,path)
-                            if match:
-                                print('CCPC_HTTP_FRAME '+match.group(1)+' '+line+' '+func,flush=True)
-        kind=payload.get('exc_type')
-        if isinstance(kind,str) and kind in {'AssertionError','ModuleNotFoundError','ImportError','FileNotFoundError','OperationalError','ProgrammingError','ValidationError','AttributeError','TypeError','KeyError','RuntimeError','PermissionError','DoesNotExistError','AuthenticationError','SessionStopped','MandatoryError','LinkValidationError','InternalError','DatabaseError','DataError','IntegrityError','NotImplementedError','ValueError','SiteNotSpecifiedError','RedisConnectionError','ConnectionError'}:
-            print('CCPC_HTTP_SERVER_EXCEPTION_'+kind,flush=True)
-        else:
-            print('CCPC_HTTP_SERVER_EXCEPTION_UNCLASSIFIED',flush=True)
-    else:
-        print('CCPC_HTTP_SERVER_NON_JSON',flush=True)
-assert response.status_code==200 and response.get_json().get('message')=='Logged In'
-response=client.get('/api/method/frappe.auth.get_logged_user',base_url=base)
-print('CCPC_HTTP_IDENTITY_STATUS_'+str(response.status_code),flush=True)
-assert response.status_code==200 and response.get_json().get('message')=='Administrator'
-response=client.get('/api/resource/User/Administrator',base_url=base)
-print('CCPC_HTTP_RESOURCE_STATUS_'+str(response.status_code),flush=True)
-assert response.status_code==200 and response.get_json()['data']['name']=='Administrator'
-print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
-"""
-                        compile(http_code,'<restored-http-auth>','exec')
-                        http_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',http_code,restore],cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=120)
-                        for line in http_result.stdout.splitlines():
-                            if re.fullmatch(r'CCPC_HTTP_(?:STAGE_(?:INIT|CLIENT)|(?:LOGIN|IDENTITY|RESOURCE)_STATUS_[1-5][0-9]{2})',line):
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_SERVER_(?:NON_JSON|EXCEPTION_(?:AssertionError|ModuleNotFoundError|ImportError|FileNotFoundError|OperationalError|ProgrammingError|ValidationError|AttributeError|TypeError|KeyError|RuntimeError|PermissionError|DoesNotExistError|AuthenticationError|SessionStopped|MandatoryError|LinkValidationError|InternalError|DatabaseError|DataError|IntegrityError|NotImplementedError|ValueError|SiteNotSpecifiedError|RedisConnectionError|ConnectionError|UNCLASSIFIED))',line):
                                 print(line,flush=True)
