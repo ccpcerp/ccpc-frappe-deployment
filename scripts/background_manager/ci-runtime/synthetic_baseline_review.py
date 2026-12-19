@@ -1556,7 +1556,14 @@ finally:
             need(sql("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='"+restore+"'")=='0','Restore target already exists')
             with tempfile.TemporaryDirectory(prefix='restore-review-',dir=root) as temp:
                 data=Path(temp)/'reference.sql'
-                restore_tables=REFERENCE+('tabPatch Log',)
+                # Narrow structural metadata batch, not mixed DocType fields,
+                # user assignments, settings, or credential-bearing records.
+                restore_tables=REFERENCE+('tabPatch Log','tabModule Def','tabLanguage','tabRole')
+                need(len(restore_tables)==8 and len(set(restore_tables))==8,'Unexpected restore allowlist')
+                for table in ('tabModule Def','tabLanguage','tabRole'):
+                    need(int(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET))>0,'Missing metadata: '+table)
+                    columns=rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+TARGET+"' AND TABLE_NAME='"+table+"'")
+                    need(not any(re.search(r'password|secret|token|api_key|private_key',field,re.I) for field, in columns),'Unreviewed sensitive metadata column: '+table)
                 export(data,['--no-create-info','--skip-extended-insert','--order-by-primary'],TARGET,restore_tables)
                 sql('CREATE DATABASE '+restore+' CHARACTER SET '+charset+' COLLATE '+collation)
                 try:
@@ -1578,7 +1585,7 @@ finally:
                             need(sql('SELECT COUNT(*) FROM '+quoted(table),restore)=='0','Non-allowlisted rows restored: '+table)
                     need(sql('SELECT HEX(patch) FROM '+quoted('tabPatch Log')+' ORDER BY BINARY HEX(patch)',restore)==oracle,'Restored patch provenance differs')
                     need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log')+' WHERE COALESCE(skipped,0)<>0',restore)=='0','Restored skipped patch marker')
-                    print('PASS: independent schema, four reference tables and 771 native patch markers; all other tables empty',flush=True)
+                    print('PASS: independent schema and eight allowlisted tables including 771 native patch markers; all other tables empty',flush=True)
 
                     restore_account='ci_restore_'+secrets.token_hex(8)
                     restore_password=secrets.token_hex(32)
