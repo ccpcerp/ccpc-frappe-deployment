@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — Private restoration expanded to 27 tables
+
+Accepted native runs: 50420692971 (5 tables, patch markers), 50423829598 (8, module/language/role), 50426683876 (14, DocType metadata), 50429271149 (20, page/report/print), 50431612737 (27, dashboard/chart). Corresponding regression workflows passed. Exact restore, non-allowlisted tables empty and independent credential isolation passed. Candidate d3f3089cb9200b88fa8ffed0bddef6da2998c1f2 expands to 37 tables with user-specific workspace exclusion; pending acceptance. No publication, live deployment, report execution or dashboard calculation clearance.
+
 ## 2026-12-19 — Private reference restoration and independent credentials accepted
 
 Native 50417094943 and regression 50417094951 passed on a2d904f5f3a109f3b586df9ada375ed2c12894bd. Exact schema and four reference tables restored; all other tables empty. Native 50419137119 and regression 50419137251 passed on 122d23189d90a1b1dc577bbab7eeb8c0dfef2e1b, including independent restore credentials, mutual database access denial and revocation. Candidate a58096b4c82e7c5f7f01f970217541c0a971dde6 extends private export to native patch markers; acceptance pending. No full baseline or publication. Next review additional explicit table and field allowlists.
