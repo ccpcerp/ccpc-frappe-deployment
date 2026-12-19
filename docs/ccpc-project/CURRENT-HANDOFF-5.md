@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — Native restored permissions accepted; repeat guard candidate
+
+Native 50489018198 and regression 50489018217 passed on a455b9dd71ef8f640498f491f5d0f0c5e63ef3e6. Guest write/create denial, Administrator protected reads, unchanged roles/auth/session counts accepted. Candidate d76e9316bb601c7147343e307eb48f973fa450d1 exercises a separate repeat-account inventory guard twice and compares full protected user/auth/role/session row hashes without logging them. This is a guard rehearsal, not yet integrated into the original account installer or concurrency-tested. Pending acceptance. No live changes or publication.
+
 ## 2026-12-19 — Independent restored accounts accepted; native permission candidate
 
 Native 50487799675 and regression 50487799802 passed on 591fdc5de58292bfe2ca903bedf4e08e7158a947. Administrator/Guest native initialization, fresh password acceptance, original/wrong rejection, 46 user roles and preserved 629 standard roles accepted. Candidate a455b9dd71ef8f640498f491f5d0f0c5e63ef3e6 runs a separate native permission process on restored site, checks Guest write denial and Administrator read permissions on User, Role, System Settings, Accounts Settings, Guest User creation denial, no sessions/auth/role inventory changes. Pending acceptance; not HTTP or full Docker verification. No live changes or publication.
