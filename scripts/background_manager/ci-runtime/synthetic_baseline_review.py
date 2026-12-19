@@ -1863,7 +1863,13 @@ try:
     users=set(frappe.get_all('User',pluck='name'))
     auth=frappe.db.sql('SELECT COUNT(*) FROM '+chr(96)+'__Auth'+chr(96))[0][0]
     if users=={'Administrator','Guest'} and auth==1:
-        assert frappe.db.count('Sessions')==0
+        # A matching user count alone does not establish completed initialization.
+        if (frappe.db.count('Sessions')!=0
+                or frappe.db.count('Has Role',{'parenttype':'User','parentfield':'roles'})!=46
+                or not frappe.db.exists('Has Role',{'parent':'Administrator','parenttype':'User','parentfield':'roles','role':'System Manager'})
+                or set(frappe.get_roles('Guest'))!={'Guest'}):
+            print('CCPC_ACCOUNT_PARTIAL_STATE',flush=True)
+            sys.exit(24)
         print('CCPC_RESTORED_ACCOUNTS_ALREADY_INITIALIZED',flush=True)
         sys.exit(0)
     if users or auth!=0 or frappe.db.count('Sessions')!=0:
@@ -2080,6 +2086,22 @@ finally:
                         for table,(query,prior) in account_hashes.items():
                             need(sql(query,restore)==prior,'Partial fixture cleanup changed '+table)
                         print('PASS: partial account inventory rejected without protected row changes; fixture restored',flush=True)
+                        # Simulate a committed but incomplete role inventory with both users intact.
+                        role_filter="parent='Administrator' AND parenttype='User' AND parentfield='roles' AND role='System Manager'"
+                        need(sql("SELECT COUNT(*) FROM `tabHas Role` WHERE "+role_filter,restore)=='1','Expected unique System Manager assignment')
+                        need(sql("SELECT COUNT(*) FROM `tabHas Role` WHERE role='CCPC-PARTIAL-ROLE'",restore)=='0','Partial role fixture collision')
+                        sql("UPDATE `tabHas Role` SET role='CCPC-PARTIAL-ROLE' WHERE "+role_filter,restore)
+                        try:
+                            partial_hashes={table:sql(query,restore) for table,(query,prior) in account_hashes.items()}
+                            partial=subprocess.run([str(bench/'env/bin/python'),'-B','-c',account_code,restore],input=os.environ['CI_ADMIN_PASSWORD']+'\n',cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=120)
+                            need(partial.returncode==24 and 'CCPC_ACCOUNT_PARTIAL_STATE' in partial.stdout.splitlines(),'Incomplete role inventory accepted as initialized')
+                            for table,(query,prior) in account_hashes.items():
+                                need(sql(query,restore)==partial_hashes[table],'Partial role rejection changed '+table)
+                        finally:
+                            sql("UPDATE `tabHas Role` SET role='System Manager' WHERE parent='Administrator' AND parenttype='User' AND parentfield='roles' AND role='CCPC-PARTIAL-ROLE'",restore)
+                        for table,(query,prior) in account_hashes.items():
+                            need(sql(query,restore)==prior,'Partial role cleanup changed '+table)
+                        print('PASS: incomplete Administrator role inventory rejected despite matching user and auth counts',flush=True)
                     finally:
                         root_private('DROP USER '+restore_identity+';')
                     rejected(restored_login(restore),(1045,),'Revoked restore credential still authenticates')
