@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — 66-table restoration accepted; 71-table candidate
+
+Native 50453437560 and regression 50453437538 passed on 86914338a62a7dcc11038baf34374fa62769ed44. Logs confirm exact 66-table restore, 771 patch markers, empty excluded tables, independent credentials, revocation and cleanup without database artifact publication. Candidate 3cd7b73f7a51e1e54b6113a8037c2aeecde2f71a adds Custom Field (12), Navbar Item (8), Portal Menu Item (13), Repost Allowed Types (5), Letter Head (2), fixed source/target counts and existing independent functional oracles. Acceptance pending. Mixed singleton, user, auth and role assignment data remain excluded. No live changes.
+
 ## 2026-12-19 — 61-table restoration accepted; 66-table candidate
 
 Native 50452165602 and regression 50452165589 passed on 87875f101cf37d55fd06f9e957f062fc3ddefe87. Actual native logs confirm exact 61-table restoration, 771 patch markers, empty excluded tables, independent credentials, cross-database denial, revocation and cleanup. Candidate 86914338a62a7dcc11038baf34374fa62769ed44 adds Web Template (23), Web Template Field (153), Web Form (6), Web Form Field (40), Website Theme (1), fixed counts and repeated independent functional projections. Acceptance pending. No rendering, route execution, mixed settings export, database artifact publication or live changes.
