@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — Private reference restoration and independent credentials accepted
+
+Native 50417094943 and regression 50417094951 passed on a2d904f5f3a109f3b586df9ada375ed2c12894bd. Exact schema and four reference tables restored; all other tables empty. Native 50419137119 and regression 50419137251 passed on 122d23189d90a1b1dc577bbab7eeb8c0dfef2e1b, including independent restore credentials, mutual database access denial and revocation. Candidate a58096b4c82e7c5f7f01f970217541c0a971dde6 extends private export to native patch markers; acceptance pending. No full baseline or publication. Next review additional explicit table and field allowlists.
+
 ## 2026-12-19 — Native fresh-install marker registration accepted
 
 Native 50414149824 and regression 50414149836 succeeded on 748004327a19f93a9a6a433391c244011a2ba36b. Actual logs confirm all three readiness gates and guarded native registration passed, with subsequent populated Docker lifecycle PASS. Exact 771 marker identities and skipped state, schema and record counts verified. Native installer commits per app; this is disposable fresh-install registration only, not existing-site migration or atomic rollback evidence. No publication or full restoration accepted. Next design a credential-free allowlisted export and independently credentialed restoration rehearsal before any reusable artifact publication.
