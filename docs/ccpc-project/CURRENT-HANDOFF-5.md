@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — Filtered defaults accepted; selected singleton candidate
+
+Native 50460288644 and regression 50460288874 passed on 0601b543a0093f01cf278f5bb8985777132b0f6f. Logs confirm 77 filtered defaults, 73 ordinary tables, 771 patch markers, excluded tables empty and private cleanup. Seven defaults remain excluded. Candidate 238779cfb62fe51d920fc641d5548ff3fef15711 adds a separate filtered dump for six explicitly named Global Defaults fields, with exact independent source/target and restored row comparisons. Actual selected count and acceptance pending. No broad singleton export, user/auth data, database publication or live changes.
+
 ## 2026-12-19 — 73-table restore accepted; filtered defaults candidate
 
 Native 50458748113 and regression 50458748106 passed on 645072112b370d2acecf59f808b747f807a4a165. Logs confirm exact 73-table restoration, 771 patches, empty excluded tables, independent credentials, revocation and cleanup. Candidate 0601b543a0093f01cf278f5bb8985777132b0f6f separately dumps synthetic DefaultValue rows scoped to __default/__global, excludes credential-like keys and verifies exact filtered row hashes/counts. This is a private rehearsal, not publication clearance or a complete key-level security policy. Per-user defaults, mixed Singles, roles, users and auth remain excluded. Acceptance pending.
