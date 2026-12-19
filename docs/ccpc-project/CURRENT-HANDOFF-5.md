@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — Expanded roles blocked by unresolved role reference
+
+Native 50478741799 failed the orphan role guard; regression 50478741767 passed. Candidate inventory 631: Page 21, Report 588, Role Profile 15, Dashboard Chart 5, Desktop Icon 2; other selected scopes zero. Candidate bdccd766298f1856d83ac41ef7d325a187710b92 compares grouped unresolved role references in independent native and reconstructed synthetic databases, logs synthetic role names/counts, retains fail-closed guard. No new role acceptance; prior 609 accepted under earlier criteria. No live changes or publication.
+
 ## 2026-12-19 — 609 page/report roles accepted; expanded non-user role candidate
 
 Native 50477474743 and regression 50477474747 passed on 10ca3f62fd1b8d052c33d0eb5afd015c66c8c11b. Actual restored role rows 609 of 677, exact scope and cleanup passed. Candidate a2d022cf4d4baf7468b2952e3f48120b9e53c250 adds Role Profile, Dashboard Chart Source, Dashboard Chart, Number Card, Dashboard, Workspace, Desktop Icon and Workspace Sidebar roles, with parent and role reference guards. User roles excluded. Actual count pending; no live changes or publication.
