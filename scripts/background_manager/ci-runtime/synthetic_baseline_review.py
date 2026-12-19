@@ -2127,6 +2127,17 @@ client=Client(application,Response)
 base='http://'+site
 response=client.post('/api/method/login',data={'usr':'Administrator','pwd':fresh},base_url=base)
 print('CCPC_HTTP_LOGIN_STATUS_'+str(response.status_code),flush=True)
+if response.status_code!=200:
+    # Frappe JSON errors expose exc_type; never print exception messages or tracebacks.
+    payload=response.get_json(silent=True)
+    if isinstance(payload,dict):
+        kind=payload.get('exc_type')
+        if isinstance(kind,str) and kind in {'AssertionError','ModuleNotFoundError','ImportError','FileNotFoundError','OperationalError','ProgrammingError','ValidationError','AttributeError','TypeError','KeyError','RuntimeError','PermissionError','DoesNotExistError','AuthenticationError','SessionStopped','MandatoryError','LinkValidationError','InternalError','DatabaseError','DataError','IntegrityError','NotImplementedError','ValueError','SiteNotSpecifiedError','RedisConnectionError','ConnectionError'}:
+            print('CCPC_HTTP_SERVER_EXCEPTION_'+kind,flush=True)
+        else:
+            print('CCPC_HTTP_SERVER_EXCEPTION_UNCLASSIFIED',flush=True)
+    else:
+        print('CCPC_HTTP_SERVER_NON_JSON',flush=True)
 assert response.status_code==200 and response.get_json().get('message')=='Logged In'
 response=client.get('/api/method/frappe.auth.get_logged_user',base_url=base)
 print('CCPC_HTTP_IDENTITY_STATUS_'+str(response.status_code),flush=True)
@@ -2140,6 +2151,8 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                         http_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',http_code,restore],cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=120)
                         for line in http_result.stdout.splitlines():
                             if re.fullmatch(r'CCPC_HTTP_(?:STAGE_(?:INIT|CLIENT)|(?:LOGIN|IDENTITY|RESOURCE)_STATUS_[1-5][0-9]{2})',line):
+                                print(line,flush=True)
+                            elif re.fullmatch(r'CCPC_HTTP_SERVER_(?:NON_JSON|EXCEPTION_(?:AssertionError|ModuleNotFoundError|ImportError|FileNotFoundError|OperationalError|ProgrammingError|ValidationError|AttributeError|TypeError|KeyError|RuntimeError|PermissionError|DoesNotExistError|AuthenticationError|SessionStopped|MandatoryError|LinkValidationError|InternalError|DatabaseError|DataError|IntegrityError|NotImplementedError|ValueError|SiteNotSpecifiedError|RedisConnectionError|ConnectionError|UNCLASSIFIED))',line):
                                 print(line,flush=True)
                         # Report only a bounded exception class, never traceback text or response data.
                         for line in http_result.stderr.splitlines():
