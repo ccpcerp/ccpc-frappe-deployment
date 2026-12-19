@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — Independent restored accounts accepted; native permission candidate
+
+Native 50487799675 and regression 50487799802 passed on 591fdc5de58292bfe2ca903bedf4e08e7158a947. Administrator/Guest native initialization, fresh password acceptance, original/wrong rejection, 46 user roles and preserved 629 standard roles accepted. Candidate a455b9dd71ef8f640498f491f5d0f0c5e63ef3e6 runs a separate native permission process on restored site, checks Guest write denial and Administrator read permissions on User, Role, System Settings, Accounts Settings, Guest User creation denial, no sessions/auth/role inventory changes. Pending acceptance; not HTTP or full Docker verification. No live changes or publication.
+
 ## 2026-12-19 — Restored account bootstrap filesystem correction
 
 Native 50486490528 failed with FileNotFoundError in restored account bootstrap; regression 50486490550 passed. Review found missing private bench-level logs directory (required by earlier native bootstrap) and double-escaped newline framing in apps.txt and password stdin. Candidate 591fdc5de58292bfe2ca903bedf4e08e7158a947 corrects both. Exact missing file not confirmed by bounded diagnostic; acceptance pending. No live changes or publication.
