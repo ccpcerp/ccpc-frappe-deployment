@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — Forced account lock timeout and native import accepted
+
+Native 50497536490 and regression 50497536405 both passed on a18ba48dd7630315b082ce2c2cc6ee6718b76f9e. Actual native log explicitly confirms forced account lock timeout fails closed, release permits retry without protected row changes, concurrent fresh creation and concurrent replay. Native Data Import and populated Docker lifecycle passed. Next: isolated partial-state rejection and interrupted initialization recovery; neither accepted yet. No live changes or publication.
+
 ## 2026-12-19 — Native import completion race candidate
 
 Native 50494565185 failed at Data Import Partial Success with two logs and no failed-row diagnostics; regression 50494565149 passed. Candidate a18ba48dd7630315b082ce2c2cc6ee6718b76f9e waits for exact RQ job terminal state and requires FINISHED before fresh DB status read, retaining strict Success and exact two-row/log assertions. Intermediate-status race is a hypothesis, not proven. Full forced lock timeout acceptance remains pending. No live changes or publication.
