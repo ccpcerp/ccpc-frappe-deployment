@@ -1566,7 +1566,13 @@ finally:
                 onboarding_tables=('tabForm Tour','tabForm Tour Step','tabOnboarding Step','tabModule Onboarding','tabOnboarding Permission','tabOnboarding Step Map')
                 restore_tables+=onboarding_tables+('tabProperty Setter',)
                 restore_tables+=('tabNotification','tabNotification Recipient','tabFile','tabInstalled Application')
-                need(len(restore_tables)==48 and len(set(restore_tables))==48,'Unexpected restore allowlist')
+                restore_tables+=('tabNotification Type','tabIncoterm','tabOperation','tabRole Profile','tabSession Default')
+                need(len(restore_tables)==53 and len(set(restore_tables))==53,'Unexpected restore allowlist')
+                for table,count in (('tabNotification Type',5),('tabIncoterm',11),('tabOperation',1),('tabRole Profile',5),('tabSession Default',1)):
+                    need(int(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET))==count,'Unexpected fixture inventory: '+table)
+                # Session Default is configuration, never a login session.
+                need(sql('SELECT COUNT(*) FROM '+quoted('tabSessions'),TARGET)=='0','Live sessions excluded')
+                # Role profile definitions only; mixed assignments remain excluded.
                 for table,count in (('tabNotification',4),('tabNotification Recipient',5),('tabFile',2),('tabInstalled Application',2)):
                     need(int(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET))==count,'Unexpected native inventory: '+table)
                 need(sql('SELECT COUNT(*) FROM '+quoted('tabFile')+" WHERE COALESCE(is_folder,0)<>1 OR COALESCE(file_url,'')<>''",TARGET)=='0','Physical file references excluded')
@@ -1622,7 +1628,7 @@ finally:
                             need(sql('SELECT COUNT(*) FROM '+quoted(table),restore)=='0','Non-allowlisted rows restored: '+table)
                     need(sql('SELECT HEX(patch) FROM '+quoted('tabPatch Log')+' ORDER BY BINARY HEX(patch)',restore)==oracle,'Restored patch provenance differs')
                     need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log')+' WHERE COALESCE(skipped,0)<>0',restore)=='0','Restored skipped patch marker')
-                    print('PASS: independent schema and forty-eight allowlisted tables including 771 native patch markers; all other tables empty',flush=True)
+                    print('PASS: independent schema and fifty-three allowlisted tables including 771 native patch markers; all other tables empty',flush=True)
 
                     restore_account='ci_restore_'+secrets.token_hex(8)
                     restore_password=secrets.token_hex(32)
