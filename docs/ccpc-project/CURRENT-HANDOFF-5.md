@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — Restored account bootstrap filesystem correction
+
+Native 50486490528 failed with FileNotFoundError in restored account bootstrap; regression 50486490550 passed. Review found missing private bench-level logs directory (required by earlier native bootstrap) and double-escaped newline framing in apps.txt and password stdin. Candidate 591fdc5de58292bfe2ca903bedf4e08e7158a947 corrects both. Exact missing file not confirmed by bounded diagnostic; acceptance pending. No live changes or publication.
+
 ## 2026-12-19 — Final role integrity accepted; independent restored account candidate
 
 Native 50484145084 and regression 50484145097 passed on d76ba40bd1fd06734c4751f58abe6cff107fe61b. Full role hashes and restored reference checks accepted for 629 standard roles. Candidate 746dd2bf36ba840f483dc803978b3f0903ca9022 creates private restored site configuration with independent DB credentials and scheduler disabled, invokes native standard account creation, assigns native built-in roles, generates fresh password, checks original/wrong password rejection, compares 46 user roles and preserves standard roles. No source user/auth export. Pending native acceptance; partial settings may affect bootstrap. No live changes or publication.
