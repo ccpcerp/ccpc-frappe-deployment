@@ -1561,7 +1561,14 @@ finally:
                 restore_tables=REFERENCE+('tabPatch Log',)+METADATA+('tabPage','tabReport','tabReport Filter','tabDoctype To Sync','tabPrint Format','tabPrint Style')
                 desk_tables=('tabDashboard Chart Source','tabDashboard Chart','tabNumber Card','tabDashboard','tabDashboard Chart Field','tabDashboard Chart Link','tabNumber Card Link')
                 restore_tables+=desk_tables
-                need(len(restore_tables)==27 and len(set(restore_tables))==27,'Unexpected restore allowlist')
+                navigation_tables=('tabWorkspace','tabWorkspace Chart','tabWorkspace Link','tabWorkspace Number Card','tabWorkspace Shortcut','tabWorkspace Quick List','tabWorkspace Custom Block','tabDesktop Icon','tabWorkspace Sidebar','tabWorkspace Sidebar Item')
+                restore_tables+=navigation_tables
+                need(len(restore_tables)==37 and len(set(restore_tables))==37,'Unexpected restore allowlist')
+                for table in navigation_tables:
+                    need(int(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET))==int(sql('SELECT COUNT(*) FROM '+quoted(table),SOURCE)),'Navigation inventory differs: '+table)
+                for table in ('tabWorkspace','tabWorkspace Sidebar'):
+                    need(sql("SELECT COUNT(*) FROM "+quoted(table)+" WHERE COALESCE(for_user,'')<>''",TARGET)=='0','User-specific navigation excluded: '+table)
+                # Only synthetic standard navigation; no mixed role assignments.
                 for table in desk_tables:
                     need(int(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET))==int(sql('SELECT COUNT(*) FROM '+quoted(table),SOURCE)),'Desk metadata count differs: '+table)
                 # Workspace/user-specific navigation and mixed role assignments
@@ -1601,7 +1608,7 @@ finally:
                             need(sql('SELECT COUNT(*) FROM '+quoted(table),restore)=='0','Non-allowlisted rows restored: '+table)
                     need(sql('SELECT HEX(patch) FROM '+quoted('tabPatch Log')+' ORDER BY BINARY HEX(patch)',restore)==oracle,'Restored patch provenance differs')
                     need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log')+' WHERE COALESCE(skipped,0)<>0',restore)=='0','Restored skipped patch marker')
-                    print('PASS: independent schema and twenty-seven allowlisted tables including 771 native patch markers; all other tables empty',flush=True)
+                    print('PASS: independent schema and thirty-seven allowlisted tables including 771 native patch markers; all other tables empty',flush=True)
 
                     restore_account='ci_restore_'+secrets.token_hex(8)
                     restore_password=secrets.token_hex(32)
