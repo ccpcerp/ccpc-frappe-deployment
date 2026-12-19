@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — 159 singleton rows accepted; expanded operational scalar candidate
+
+Native 50466467369 and regression 50466467567 passed on 45d04d267a6c92c2da98d5440bd4cddb957df21b. Actual counts 7/11/23/12/14/41/33/18 = 159; exact restore and cleanup passed. Candidate 8157b3ba191257b8b9f1812634ec72893ec5e11a extends guarded scalar metadata selection to Projects, Delivery, POS, Subscription, Item Variant, Stock Reposting, Support and CRM Settings. Empty eligible groups are permitted; total must increase. Synthetic-only discovery, not final publication allowlist. No live changes or publication.
+
 ## 2026-12-19 — Fifty-five singleton rows accepted; guarded scalar candidate
 
 Native 50465610101 and regression 50465610104 passed on 731d6f3faf4ed4b4812b2f256898c432660cfd65. Actual counts 6/7/7/4/6/8/11/6 = 55; seven candidate fields absent. Exact restore and cleanup passed. Candidate 45d04d267a6c92c2da98d5440bd4cddb957df21b expands eight existing groups with pinned metadata Check/Int/Float/Percent fields, source/target metadata equality, conservative name exclusions and exact restored row comparison. This is synthetic-only discovery, not a final field-level publication allowlist; actual count pending. No live changes or database publication.
