@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — Six singleton fields accepted; five-group candidate
+
+Native 50461259502 and regression 50461259515 passed on 238779cfb62fe51d920fc641d5548ff3fef15711. Logs confirm six selected Global Defaults rows, 73 ordinary tables, filtered defaults, 771 patch markers and private cleanup. Candidate e5fd2dda59b0aa0b83f8a4c4716a2f7885aff9e6 expands explicit field selection to Global Defaults, Print, Stock, Buying and Selling Settings (34 candidate fields). Actual counts and independent exact restore acceptance pending. No broad singleton export, live changes or database publication.
+
 ## 2026-12-19 — Filtered defaults accepted; selected singleton candidate
 
 Native 50460288644 and regression 50460288874 passed on 0601b543a0093f01cf278f5bb8985777132b0f6f. Logs confirm 77 filtered defaults, 73 ordinary tables, 771 patch markers, excluded tables empty and private cleanup. Seven defaults remain excluded. Candidate 238779cfb62fe51d920fc641d5548ff3fef15711 adds a separate filtered dump for six explicitly named Global Defaults fields, with exact independent source/target and restored row comparisons. Actual selected count and acceptance pending. No broad singleton export, user/auth data, database publication or live changes.
