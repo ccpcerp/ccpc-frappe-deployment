@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — All 677 role scopes classified; final role integrity candidate
+
+Native 50482954864 and regression 50482954865 passed on 682100692f32b2b256ed7b0dec02f5cd06053cc5. Remaining inventory exactly Page roles 1, Report roles 1 (quarantined native unresolved references), User roles 46 (excluded for independent initialization). 629 valid standard assignments accepted. Candidate d76ba40bd1fd06734c4751f58abe6cff107fe61b pins residual scope inventory and adds full-column restored role hashes and restored parent/role reference checks. Pending acceptance. Next independent restored-site native account bootstrap; no copied user/auth/session data. No live changes or publication.
+
 ## 2026-12-19 — 629 resolved roles accepted; residual scope inventory candidate
 
 Native 50481378191 and regression 50481378182 passed on 5054e2aadf0ad23995c40802287eba5ba82bd4ce. Exact 629 valid roles restored, two native unresolved assignments excluded, cleanup passed. Candidate 682100692f32b2b256ed7b0dec02f5cd06053cc5 groups remaining 48 assignments (including two quarantined) by parenttype and parentfield, compares independent native inventory and requires exact total. No additional role export or user privileges; results pending. No live changes or publication.
