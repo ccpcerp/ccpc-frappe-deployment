@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-20 — HTTP 500 isolated; server exception classification candidate
+
+Native 50547939864 failed after INIT and CLIENT markers with LOGIN_STATUS_500; regression 50547939905 passed. Child AssertionError is the status assertion, not underlying server exception. Candidate 7117d67c29f49fe1b4a4a427cbd6b790daa47435 classifies only allowlisted JSON exc_type or non-JSON/unclassified marker; no response contents logged. Pending diagnostic run; no functional fix claimed or live changes.
+
 ## 2026-12-20 — Private HTTP failure; bounded diagnostic candidate
 
 Native 50546895574 failed in restored HTTP authentication after prior role checks passed; regression 50546895493 passed. Exact child failure unknown because private response withheld. Candidate 07dcc5719522c447075465b5ab3bd7e5d39f9550 reports allowlisted stage markers, numeric HTTP statuses and bounded exception class only; no response body, password, cookie or traceback disclosure. No functional acceptance criteria relaxed. Pending diagnostic run. No live changes.
