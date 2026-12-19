@@ -2104,13 +2104,14 @@ finally:
                         print('PASS: incomplete Administrator role inventory rejected despite matching user and auth counts',flush=True)
                         # Exercise the real WSGI HTTP request stack on the private restored site.
                         # No listener, external traffic, credential export or session publication.
-                        http_code="""import sys,secrets
+                        http_code="""import sys,secrets,os
 import frappe
 from frappe.utils.password import update_password
 from frappe.app import application
 from werkzeug.test import Client
 from werkzeug.wrappers import Response
 site='ci-restored.localhost'
+print('CCPC_HTTP_STAGE_INIT',flush=True)
 frappe.init(site,sites_path='.')
 frappe.connect()
 try:
@@ -2121,18 +2122,30 @@ try:
     frappe.db.commit()
 finally:
     frappe.destroy()
+print('CCPC_HTTP_STAGE_CLIENT',flush=True)
 client=Client(application,Response)
 base='http://'+site
 response=client.post('/api/method/login',data={'usr':'Administrator','pwd':fresh},base_url=base)
+print('CCPC_HTTP_LOGIN_STATUS_'+str(response.status_code),flush=True)
 assert response.status_code==200 and response.get_json().get('message')=='Logged In'
 response=client.get('/api/method/frappe.auth.get_logged_user',base_url=base)
+print('CCPC_HTTP_IDENTITY_STATUS_'+str(response.status_code),flush=True)
 assert response.status_code==200 and response.get_json().get('message')=='Administrator'
 response=client.get('/api/resource/User/Administrator',base_url=base)
+print('CCPC_HTTP_RESOURCE_STATUS_'+str(response.status_code),flush=True)
 assert response.status_code==200 and response.get_json()['data']['name']=='Administrator'
 print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
 """
                         compile(http_code,'<restored-http-auth>','exec')
                         http_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',http_code,restore],cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=120)
+                        for line in http_result.stdout.splitlines():
+                            if re.fullmatch(r'CCPC_HTTP_(?:STAGE_(?:INIT|CLIENT)|(?:LOGIN|IDENTITY|RESOURCE)_STATUS_[1-5][0-9]{2})',line):
+                                print(line,flush=True)
+                        # Report only a bounded exception class, never traceback text or response data.
+                        for line in http_result.stderr.splitlines():
+                            match=re.fullmatch(r'(?:[A-Za-z_][A-Za-z0-9_]*\.)*([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception))(?::.*)?',line)
+                            if match and match.group(1) in {'AssertionError','ModuleNotFoundError','ImportError','FileNotFoundError','OperationalError','ValidationError','AttributeError','TypeError','KeyError','RuntimeError','PermissionError','DoesNotExistError'}:
+                                print('CCPC_HTTP_EXCEPTION_'+match.group(1),flush=True)
                         need(http_result.returncode==0 and 'CCPC_RESTORED_HTTP_AUTH_PASS' in http_result.stdout.splitlines(),'Restored HTTP authentication failed; private response withheld')
                         print('PASS: restored site WSGI login, authenticated identity and User resource read',flush=True)
                     finally:
