@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — 179 singleton rows accepted; finite-choice candidate
+
+Native 50467707224 and regression 50467707285 passed on 8157b3ba191257b8b9f1812634ec72893ec5e11a. Twenty additional operational scalar rows accepted, total 179; exact restore and cleanup passed. Candidate a1b3150bbb056a88368c19d02d90c888ef3b4f50 adds Select fields within the existing sixteen groups, requiring identical source/target option metadata and stored values within declared options, with sensitive-name exclusions. Actual count and acceptance pending; synthetic-only discovery, not final publication policy. No live changes or publication.
+
 ## 2026-12-19 — 159 singleton rows accepted; expanded operational scalar candidate
 
 Native 50466467369 and regression 50466467567 passed on 45d04d267a6c92c2da98d5440bd4cddb957df21b. Actual counts 7/11/23/12/14/41/33/18 = 159; exact restore and cleanup passed. Candidate 8157b3ba191257b8b9f1812634ec72893ec5e11a extends guarded scalar metadata selection to Projects, Delivery, POS, Subscription, Item Variant, Stock Reposting, Support and CRM Settings. Empty eligible groups are permitted; total must increase. Synthetic-only discovery, not final publication allowlist. No live changes or publication.
