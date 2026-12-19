@@ -1574,7 +1574,22 @@ finally:
                                  'tabCurrency Exchange Settings Details','tabCurrency Exchange Settings Result')
                 # Pinned standard web definitions; no rendering or route execution.
                 restore_tables+=('tabWeb Template','tabWeb Template Field','tabWeb Form','tabWeb Form Field','tabWebsite Theme')
-                need(len(restore_tables)==66 and len(set(restore_tables))==66,'Unexpected restore allowlist')
+                # Native customization and configuration children only; no settings
+                # singleton, role assignment or user data is exported.
+                restore_tables+=('tabCustom Field','tabNavbar Item','tabPortal Menu Item','tabRepost Allowed Types','tabLetter Head')
+                need(len(restore_tables)==71 and len(set(restore_tables))==71,'Unexpected restore allowlist')
+                for table,count in (('tabCustom Field',12),('tabNavbar Item',8),('tabPortal Menu Item',13),
+                                    ('tabRepost Allowed Types',5),('tabLetter Head',2)):
+                    need(int(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET))==count
+                         and int(sql('SELECT COUNT(*) FROM '+quoted(table),SOURCE))==count,
+                         'Native configuration inventory differs: '+table)
+                for label,query in custom_projections+letter_currency_projections:
+                    if label in ('Custom Field','Navbar Item','Letter Head'):
+                        need(sql(query,TARGET)==sql(query,SOURCE),'Configuration drift before export: '+label)
+                need(sql(portal_query,TARGET)==sql(portal_query,SOURCE),'Portal definition drift before export')
+                for label,query,count in account_projections:
+                    if label=='Repost allowed types':
+                        need(sql(query,TARGET)==sql(query,SOURCE),'Repost definition drift before export')
                 for table,count in (('tabWeb Template',23),('tabWeb Template Field',153),
                                     ('tabWeb Form',6),('tabWeb Form Field',40),('tabWebsite Theme',1)):
                     need(int(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET))==count
@@ -1653,7 +1668,7 @@ finally:
                             need(sql('SELECT COUNT(*) FROM '+quoted(table),restore)=='0','Non-allowlisted rows restored: '+table)
                     need(sql('SELECT HEX(patch) FROM '+quoted('tabPatch Log')+' ORDER BY BINARY HEX(patch)',restore)==oracle,'Restored patch provenance differs')
                     need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log')+' WHERE COALESCE(skipped,0)<>0',restore)=='0','Restored skipped patch marker')
-                    print('PASS: independent schema and sixty-six allowlisted tables including 771 native patch markers; all other tables empty',flush=True)
+                    print('PASS: independent schema and seventy-one allowlisted tables including 771 native patch markers; all other tables empty',flush=True)
 
                     restore_account='ci_restore_'+secrets.token_hex(8)
                     restore_password=secrets.token_hex(32)
