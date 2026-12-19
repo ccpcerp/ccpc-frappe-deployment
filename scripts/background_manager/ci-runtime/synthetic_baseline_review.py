@@ -1558,8 +1558,12 @@ finally:
                 data=Path(temp)/'reference.sql'
                 # Narrow structural metadata batch, not mixed DocType fields,
                 # user assignments, settings, or credential-bearing records.
-                restore_tables=REFERENCE+('tabPatch Log',)+METADATA
-                need(len(restore_tables)==14 and len(set(restore_tables))==14,'Unexpected restore allowlist')
+                restore_tables=REFERENCE+('tabPatch Log',)+METADATA+('tabPage','tabReport','tabReport Filter','tabDoctype To Sync','tabPrint Format','tabPrint Style')
+                need(len(restore_tables)==20 and len(set(restore_tables))==20,'Unexpected restore allowlist')
+                # Mixed Has Role remains excluded until a separate filtered
+                # export is reviewed. Report/print code is never executed here.
+                for table in ('tabPage','tabReport','tabReport Filter','tabDoctype To Sync','tabPrint Format','tabPrint Style'):
+                    need(int(sql('SELECT COUNT(*) FROM '+quoted(table),TARGET))>0,'Missing standard definition: '+table)
                 # These six additional tables are pinned application metadata
                 # already reconstructed and compared against the native oracle.
                 # Keep this runner-local: field definitions can contain defaults
@@ -1591,7 +1595,7 @@ finally:
                             need(sql('SELECT COUNT(*) FROM '+quoted(table),restore)=='0','Non-allowlisted rows restored: '+table)
                     need(sql('SELECT HEX(patch) FROM '+quoted('tabPatch Log')+' ORDER BY BINARY HEX(patch)',restore)==oracle,'Restored patch provenance differs')
                     need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log')+' WHERE COALESCE(skipped,0)<>0',restore)=='0','Restored skipped patch marker')
-                    print('PASS: independent schema and fourteen allowlisted tables including 771 native patch markers; all other tables empty',flush=True)
+                    print('PASS: independent schema and twenty allowlisted tables including 771 native patch markers; all other tables empty',flush=True)
 
                     restore_account='ci_restore_'+secrets.token_hex(8)
                     restore_password=secrets.token_hex(32)
