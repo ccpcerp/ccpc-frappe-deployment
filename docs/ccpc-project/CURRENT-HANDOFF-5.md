@@ -1,3 +1,7 @@
+## 2026-12-20 — Login TypeError isolated
+
+Native 50551297312 failed with HTTP 500 and server TypeError; regression 50551297352 passed. Candidate 2f934b78e1ed1c2dd1f2717e782729f4e011c057 extracts only Frappe-relative source file, line and function from JSON traceback, never exception text or locals. Pending diagnostic acceptance; no functional correction claimed. No live changes.
+
 # CCPC ERPNext — CURRENT HANDOFF 5
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
