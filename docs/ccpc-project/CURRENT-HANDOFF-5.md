@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-19 — 71-table restoration accepted; 73-table candidate
+
+Native 50455094163 and regression 50455094206 passed on 3cd7b73f7a51e1e54b6113a8037c2aeecde2f71a. Actual logs confirm exact 71-table restore, 771 patch markers, excluded tables empty, credential isolation/revocation and cleanup without database publication. Candidate 645072112b370d2acecf59f808b747f807a4a165 adds Domain (2) and User Type (2) definitions with exact counts, existing full functional comparison and sensitive-column guards. User-specific Notification Settings remains excluded along with mixed defaults, roles, singleton settings, users, authentication and history. Acceptance pending; no live changes.
+
 ## 2026-12-19 — 66-table restoration accepted; 71-table candidate
 
 Native 50453437560 and regression 50453437538 passed on 86914338a62a7dcc11038baf34374fa62769ed44. Logs confirm exact 66-table restore, 771 patch markers, empty excluded tables, independent credentials, revocation and cleanup without database artifact publication. Candidate 3cd7b73f7a51e1e54b6113a8037c2aeecde2f71a adds Custom Field (12), Navbar Item (8), Portal Menu Item (13), Repost Allowed Types (5), Letter Head (2), fixed source/target counts and existing independent functional oracles. Acceptance pending. Mixed singleton, user, auth and role assignment data remain excluded. No live changes.
