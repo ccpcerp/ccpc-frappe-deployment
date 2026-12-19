@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-20 — Partial inventory accepted; interrupted initializer candidate
+
+Native 50508076850 and regression 50508076839 passed on 4609b63e15da976e227dc0ca84f04b742503c79f. Actual logs confirm partial inventory rejection with protected rows unchanged and fixture restored. Candidate f4508f0ff5a2c74900e702ca4ab15aaaec1cd2f7 kills a fresh initializer after a native synthetic User insert before explicit commit, compares protected row hashes, then runs existing concurrent fresh creation and replay tests. Pending acceptance; this is one precommit boundary, not proof of recovery at every native installation boundary. No live changes or publication.
+
 ## 2026-12-19 — Partial account inventory rejection candidate
 
 Candidate 4609b63e15da976e227dc0ca84f04b742503c79f adds explicit exit 24 for incomplete inventory, temporarily renames synthetic Guest in restored DB, verifies all protected row hashes unchanged on rejection, restores fixture and compares original hashes. Earlier candidate 9476f96 corrected for scalar count return type. Pending hosted integration; interrupted creation recovery still untested. No live changes.
