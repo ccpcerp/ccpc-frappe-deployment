@@ -2,6 +2,10 @@
 
 **Active from 2026-11-22 (Asia/Manila).** Read [GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md](GITHUB-FIRST-DEVELOPMENT-WORKFLOW.md) first, then this compact current checkpoint. Older [CURRENT-HANDOFF-3.md](CURRENT-HANDOFF-3.md) and [CURRENT-HANDOFF-4.md](CURRENT-HANDOFF-4.md) remain historical. Always independently verify actual GitHub/DEVELOPMENT state.
 
+## 2026-12-20 — Role completeness accepted; private HTTP authentication candidate
+
+Native 50545732104 and regression 50545732110 passed on d0edab327930248c2c6bc2d068904d980ae5df54; actual log confirms incomplete Administrator role rejection despite matching counts. Candidate 19f9ad739b23977e0cded6c14a28365692405e8d exercises actual Frappe WSGI login via Werkzeug client, fresh synthetic password, authenticated identity and Administrator resource read on private restored site before database teardown. No network listener or publication; response withheld. Pending acceptance; not full browser/Docker HTTP validation. No live changes.
+
 ## 2026-12-20 — Precommit interruption accepted; role completeness candidate
 
 Native 50543861373 and regression 50543861378 passed on f4508f0ff5a2c74900e702ca4ab15aaaec1cd2f7. Logs confirm protected rows rolled back after forced precommit interruption, then concurrent fresh creation succeeded. Candidate d0edab327930248c2c6bc2d068904d980ae5df54 strengthens replay guard with 46 native user roles, direct Administrator System Manager assignment, Guest effective roles and no sessions; tests a synthetic corrupted role with unchanged user/auth counts and restores exact hashes. Pending acceptance; not exhaustive role/auth integrity or every interruption boundary. No live changes or publication.
