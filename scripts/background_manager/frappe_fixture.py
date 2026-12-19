@@ -221,8 +221,15 @@ def run():
         until(lambda: worker.poll() is None and any(
             conn.hget(k,'pid') == str(worker.pid).encode() for k in conn.smembers('rq:workers')),
             'Native worker registration absent')
-        until(lambda: frappe.db.get_value('Data Import',di.name,'status') in
-              ('Success','Partial Success','Error','Timed Out'), 'Import did not finish')
+        # Partial Success can be visible before the worker commits its final status.
+        # Wait for the exact synthetic RQ job to finish, not an intermediate document state.
+        from rq.job import Job, JobStatus
+        until(lambda: Job.fetch(job_id, connection=conn).get_status(refresh=True) in
+              (JobStatus.FINISHED, JobStatus.FAILED, JobStatus.STOPPED, JobStatus.CANCELED),
+              'Native import job did not finish')
+        require(Job.fetch(job_id, connection=conn).get_status(refresh=True) == JobStatus.FINISHED,
+                'Native import RQ job did not finish successfully')
+        frappe.db.rollback()
         status = frappe.db.get_value('Data Import', di.name, 'status')
         if status != 'Success':
             # Hosted synthetic fixture only: report bounded structural diagnostics.
