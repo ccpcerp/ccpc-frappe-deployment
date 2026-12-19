@@ -1,3 +1,7 @@
+## 2026-12-20 — Runtime TypeError tracing candidate
+
+Native 50553365483 reached login and reproduced HTTP 500 TypeError; syntax repair verified, response traceback yielded no source frames. Regression 50553365575 passed. Candidate 3d4d2de1fd6de769208dd0580c7db040925b6f98 uses temporary sys.settrace during private login only, bounded 32 TypeError coordinates, no exception values or locals, restores tracing in finally. Pending acceptance; no functional correction or live changes.
+
 ## 2026-12-20 — Diagnostic syntax repair
 
 Native 50552315443 failed at parse time (unmatched parenthesis); regression 50552315461 passed. JavaScript replacement-string dollar/apostrophe expansion corrupted the source. Candidate c40e956d52d236cfdf6ea90fb24ed7f842a752a1 rebuilds from 7117d67c29f49fe1b4a4a427cbd6b790daa47435 using literal callback replacements; source length delta 918 and single intact entrypoint checked. Native syntax and runtime acceptance pending. Login TypeError unresolved. No live changes.
