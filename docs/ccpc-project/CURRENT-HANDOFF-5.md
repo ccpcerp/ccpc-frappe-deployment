@@ -1,3 +1,7 @@
+## 2026-12-20 — Diagnostic syntax repair
+
+Native 50552315443 failed at parse time (unmatched parenthesis); regression 50552315461 passed. JavaScript replacement-string dollar/apostrophe expansion corrupted the source. Candidate c40e956d52d236cfdf6ea90fb24ed7f842a752a1 rebuilds from 7117d67c29f49fe1b4a4a427cbd6b790daa47435 using literal callback replacements; source length delta 918 and single intact entrypoint checked. Native syntax and runtime acceptance pending. Login TypeError unresolved. No live changes.
+
 ## 2026-12-20 — Login TypeError isolated
 
 Native 50551297312 failed with HTTP 500 and server TypeError; regression 50551297352 passed. Candidate 2f934b78e1ed1c2dd1f2717e782729f4e011c057 extracts only Frappe-relative source file, line and function from JSON traceback, never exception text or locals. Pending diagnostic acceptance; no functional correction claimed. No live changes.
