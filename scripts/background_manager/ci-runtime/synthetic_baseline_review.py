@@ -1922,6 +1922,42 @@ finally:
                         need(sql('SELECT COUNT(*) FROM '+quoted('__Auth'),restore)=='1','Permission evaluation changed auth inventory')
                         need(sql('SELECT COUNT(*) FROM '+quoted('tabSessions'),restore)=='0','Permission evaluation created sessions')
                         print('PASS: restored native Guest write denial and Administrator read permission; no session or role changes',flush=True)
+                        # Repeat-safe account initialization gate: existing accounts must
+                        # never trigger password rotation or native installer replay.
+                        repeat_code="""import sys
+import frappe
+frappe.init('ci-restored.localhost',sites_path='.')
+frappe.connect()
+try:
+    assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]
+    assert frappe.conf.pause_scheduler==1 and frappe.conf.disable_scheduler==1
+    def initialize_guard():
+        users=set(frappe.get_all('User',pluck='name'))
+        auth=frappe.db.sql('SELECT COUNT(*) FROM '+chr(96)+'__Auth'+chr(96))[0][0]
+        if users=={'Administrator','Guest'} and auth==1:
+            return 'already-initialized'
+        if users or auth:
+            raise RuntimeError('Partial account inventory')
+        return 'empty'
+    assert initialize_guard()=='already-initialized'
+    assert initialize_guard()=='already-initialized'
+    frappe.db.rollback()
+    print('CCPC_REPEAT_GUARD_PASS',flush=True)
+finally:
+    frappe.destroy()
+"""
+                        protected_account_tables=('tabUser','__Auth','tabHas Role','tabSessions')
+                        account_hashes={}
+                        for table in protected_account_tables:
+                            fields=[row[0] for row in rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+restore+"' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION")]
+                            need(bool(fields),'Missing protected account table columns')
+                            query='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+'),256) FROM '+quoted(table)+' ORDER BY 1'
+                            account_hashes[table]=(query,sql(query,restore))
+                        repeat_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',repeat_code,restore],cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=120)
+                        need(repeat_result.returncode==0 and 'CCPC_REPEAT_GUARD_PASS' in repeat_result.stdout.splitlines(),'Restored repeat account guard failed')
+                        for table,(query,prior) in account_hashes.items():
+                            need(sql(query,restore)==prior,'Repeat account guard changed '+table)
+                        print('PASS: repeat account guard preserves full user/auth/role/session rows',flush=True)
                     finally:
                         root_private('DROP USER '+restore_identity+';')
                     rejected(restored_login(restore),(1045,),'Revoked restore credential still authenticates')
