@@ -1675,7 +1675,10 @@ finally:
                     'Print Settings':('compact_item_print','print_uom_after_quantity','print_taxes_with_zero_amount','with_letterhead','repeat_header_footer','allow_print_for_draft','allow_print_for_cancelled','print_style','font','font_size'),
                     'Stock Settings':('item_naming_by','item_group','stock_uom','allow_negative_stock','default_warehouse','set_qty_in_transactions_based_on_serial_no_input','use_serial_batch_fields','enable_serial_and_batch_no_for_item'),
                     'Buying Settings':('supplier_group','supp_master_name','maintain_same_rate','buying_price_list'),
-                    'Selling Settings':('cust_master_name','customer_group','territory','maintain_same_sales_rate','editable_price_list_rate','selling_price_list')}
+                    'Selling Settings':('cust_master_name','customer_group','territory','maintain_same_sales_rate','editable_price_list_rate','selling_price_list'),
+                    'Accounts Settings':('allow_stale', 'stale_days','allow_multi_currency_invoices_against_single_party_account','allow_cost_center_in_entry_of_bs_account','book_asset_depreciation_entry_automatically','automatically_fetch_payment_terms','unlink_payment_on_cancellation_of_invoice','unlink_advance_payment_on_cancellation_of_order','enable_immutable_ledger','enable_common_party_accounting'),
+                    'System Settings':('language','time_zone','date_format','time_format','number_format','float_precision','currency_precision','first_day_of_the_week','country','rounding_method','app_name'),
+                    'Manufacturing Settings':('allow_editing_of_items_and_quantities_in_work_order','allow_continuous_material_consumption','backflush_raw_materials_based_on','overproduction_percentage_for_work_order','capacity_planning_for_days','allow_overtime','allow_production_on_holidays')}
                 clauses=[]
                 for doctype,fields in singleton_fields.items():
                     need(all(re.fullmatch(r'[a-z_]+',field) for field in fields),'Invalid selected singleton field')
@@ -1686,7 +1689,7 @@ finally:
                     clauses.append('('+clause+')')
                 singles_filter=' OR '.join(clauses)
                 singles_count=int(sql('SELECT COUNT(*) FROM '+singles_table+' WHERE '+singles_filter,TARGET))
-                need(6<singles_count<=sum(map(len,singleton_fields.values())),'Unexpected selected singleton count')
+                need(30<singles_count<=sum(map(len,singleton_fields.values())),'Unexpected selected singleton count')
                 singles_projection='SELECT SHA2(JSON_ARRAY(doctype,field,value),256) FROM '+singles_table
                 need(sql(singles_projection+' WHERE '+singles_filter+' ORDER BY 1',TARGET)==sql(singles_projection+' WHERE '+singles_filter+' ORDER BY 1',SOURCE),'Selected singleton oracle differs')
                 singles_data=Path(temp)/'selected-singles.sql'
@@ -1711,7 +1714,7 @@ finally:
                         elif table=='tabSingles':
                             need(sql(singles_projection+' ORDER BY 1',restore)==sql(singles_projection+' WHERE '+singles_filter+' ORDER BY 1',TARGET),'Selected singleton restore differs')
                             need(int(sql('SELECT COUNT(*) FROM '+singles_table,restore))==singles_count,'Selected singleton count differs')
-                            print('PASS: private selected five-group singleton fields; rows='+str(singles_count),flush=True)
+                            print('PASS: private selected eight-group singleton fields; rows='+str(singles_count),flush=True)
                         elif table=='tabDefaultValue':
                             fields=tuple(row[0] for row in rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+TARGET+"' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION"))
                             projection='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+'),256) FROM '+default_table
