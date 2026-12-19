@@ -2102,6 +2102,39 @@ finally:
                         for table,(query,prior) in account_hashes.items():
                             need(sql(query,restore)==prior,'Partial role cleanup changed '+table)
                         print('PASS: incomplete Administrator role inventory rejected despite matching user and auth counts',flush=True)
+                        # Exercise the real WSGI HTTP request stack on the private restored site.
+                        # No listener, external traffic, credential export or session publication.
+                        http_code="""import sys,secrets
+import frappe
+from frappe.utils.password import update_password
+from frappe.app import application
+from werkzeug.test import Client
+from werkzeug.wrappers import Response
+site='ci-restored.localhost'
+frappe.init(site,sites_path='.')
+frappe.connect()
+try:
+    assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]
+    assert frappe.conf.pause_scheduler==1 and frappe.conf.disable_scheduler==1
+    fresh=secrets.token_hex(32)
+    update_password('Administrator',fresh)
+    frappe.db.commit()
+finally:
+    frappe.destroy()
+client=Client(application,Response)
+base='http://'+site
+response=client.post('/api/method/login',data={'usr':'Administrator','pwd':fresh},base_url=base)
+assert response.status_code==200 and response.get_json().get('message')=='Logged In'
+response=client.get('/api/method/frappe.auth.get_logged_user',base_url=base)
+assert response.status_code==200 and response.get_json().get('message')=='Administrator'
+response=client.get('/api/resource/User/Administrator',base_url=base)
+assert response.status_code==200 and response.get_json()['data']['name']=='Administrator'
+print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
+"""
+                        compile(http_code,'<restored-http-auth>','exec')
+                        http_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',http_code,restore],cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=120)
+                        need(http_result.returncode==0 and 'CCPC_RESTORED_HTTP_AUTH_PASS' in http_result.stdout.splitlines(),'Restored HTTP authentication failed; private response withheld')
+                        print('PASS: restored site WSGI login, authenticated identity and User resource read',flush=True)
                     finally:
                         root_private('DROP USER '+restore_identity+';')
                     rejected(restored_login(restore),(1045,),'Revoked restore credential still authenticates')
