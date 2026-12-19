@@ -1856,7 +1856,15 @@ frappe.connect()
 try:
     assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]
     assert frappe.conf.pause_scheduler==1 and frappe.conf.disable_scheduler==1
-    assert frappe.db.count('User')==0 and frappe.db.count('Sessions')==0
+    lock_name='ccpc-restored-accounts:'+sys.argv[1]
+    assert frappe.db.sql('SELECT GET_LOCK(%s,10)',(lock_name,))[0][0]==1
+    users=set(frappe.get_all('User',pluck='name'))
+    auth=frappe.db.sql('SELECT COUNT(*) FROM '+chr(96)+'__Auth'+chr(96))[0][0]
+    if users=={'Administrator','Guest'} and auth==1:
+        assert frappe.db.count('Sessions')==0
+        print('CCPC_RESTORED_ACCOUNTS_ALREADY_INITIALIZED',flush=True)
+        sys.exit(0)
+    assert not users and auth==0 and frappe.db.count('Sessions')==0
     frappe.flags.in_install='frappe'
     install_basic_docs()
     frappe.get_doc('User','Administrator').add_roles(*sorted(AUTOMATIC_ROLES))
@@ -1958,6 +1966,12 @@ finally:
                         for table,(query,prior) in account_hashes.items():
                             need(sql(query,restore)==prior,'Repeat account guard changed '+table)
                         print('PASS: repeat account guard preserves full user/auth/role/session rows',flush=True)
+                        for attempt in range(2):
+                            replay=subprocess.run([str(bench/'env/bin/python'),'-B','-c',account_code,restore],input=os.environ['CI_ADMIN_PASSWORD']+'\n',cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=120)
+                            need(replay.returncode==0 and 'CCPC_RESTORED_ACCOUNTS_ALREADY_INITIALIZED' in replay.stdout.splitlines(),'Actual account initializer replay failed')
+                        for table,(query,prior) in account_hashes.items():
+                            need(sql(query,restore)==prior,'Actual initializer replay changed '+table)
+                        print('PASS: actual account initializer replay preserves full protected rows',flush=True)
                     finally:
                         root_private('DROP USER '+restore_identity+';')
                     rejected(restored_login(restore),(1045,),'Revoked restore credential still authenticates')
