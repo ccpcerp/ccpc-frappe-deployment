@@ -1,3 +1,7 @@
+## 2026-12-21 — Automatic scheduler snapshot reached
+
+Run 50695201914 passed enabled selection, lock, native loop tick and stop, then failed generic AssertionError in automatic snapshot before AUTO_READY. Regression 50695201927 passed. Commit fa6ae5e04c3fb8aff25401c6244facb30a202327 labels database identity, inactive state, fixture, queue and exact singleton row checks and allows only these safe markers. No guard relaxed. Earlier intermittent failure not conclusively resolved. Next inspect exact corrected run. No live changes.
+
 ## 2026-12-21 — Enabled scheduler unlabeled assertion retest
 
 Run 50693032470 failed with generic AssertionError; regression 50693032440 passed. Remaining enabled probe assertions labeled in d9f3b267; output allowlist completed in 41a025d72a295f87cbd84b0e56ee2768770069d6. No functional guard weakened. Root cause remains unknown. Inspect exact corrected commit runs before further changes. No live operations.
