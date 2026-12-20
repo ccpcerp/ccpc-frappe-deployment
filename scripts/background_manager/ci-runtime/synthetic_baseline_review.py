@@ -2449,6 +2449,49 @@ try:
         denied=network.get(url+'/api/resource/User/Administrator',timeout=15,allow_redirects=False)
         assert denied.status_code in (401,403)
     print('CCPC_HTTP_CONTAINER_BACKEND_PASS',flush=True)
+    # Exercise two actual containers together before moving to a private bridge.
+    with tempfile.TemporaryDirectory(prefix='ccpc-restored-proxy-') as tmp:
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1',0))
+            proxy_port=probe.getsockname()[1]
+        config=Path(tmp)/'nginx.conf'
+        config.write_text('pid /tmp/nginx.pid; error_log stderr; events {} http { access_log off; client_body_temp_path /tmp/client; proxy_temp_path /tmp/proxy; fastcgi_temp_path /tmp/fastcgi; uwsgi_temp_path /tmp/uwsgi; scgi_temp_path /tmp/scgi; server { listen 127.0.0.1:'+str(proxy_port)+'; location / { proxy_set_header Host $http_host; proxy_pass http://127.0.0.1:'+str(backend_port)+'; } } }')
+        config.chmod(0o644)
+        proxy_image='nginx@sha256:552e7481ca93ffccd046aa658dbbed22caefbc09c66fa7cd247cbb90b8a5c609'
+        proxy_created=subprocess.run(docker+['create','--network','host','--cap-drop','ALL','--security-opt','no-new-privileges','--user','101:101','--read-only','--tmpfs','/tmp:rw,noexec,nosuid,nodev,mode=1777','--mount','type=bind,src='+str(config)+',dst=/etc/nginx/nginx.conf,readonly','--entrypoint','/usr/sbin/nginx',proxy_image,'-g','daemon off;'],capture_output=True,text=True,timeout=30)
+        assert proxy_created.returncode==0, 'Restored proxy creation failed'
+        proxy_id=proxy_created.stdout.strip()
+        assert re.fullmatch('[0-9a-f]{64}',proxy_id)
+        try:
+            subprocess.run(docker+['start',proxy_id],capture_output=True,check=True,timeout=30)
+            proxy_url='http://127.0.0.1:'+str(proxy_port)
+            with requests.Session() as via_proxy:
+                via_proxy.trust_env=False
+                via_proxy.headers.update({'Host':site})
+                for _ in range(40):
+                    try:
+                        denied=via_proxy.get(proxy_url+'/api/resource/User/Administrator',timeout=2,allow_redirects=False)
+                        if denied.status_code in (401,403):
+                            break
+                    except requests.exceptions.RequestException:
+                        pass
+                    time.sleep(.25)
+                else:
+                    raise RuntimeError('Restored proxy readiness failed')
+                response=via_proxy.post(proxy_url+'/api/method/login',data={'usr':'Administrator','pwd':fresh},timeout=15,allow_redirects=False)
+                assert response.status_code==200 and response.json().get('message')=='Logged In'
+                response=via_proxy.get(proxy_url+'/api/resource/User/Administrator',timeout=15,allow_redirects=False)
+                assert response.status_code==200 and response.json()['data']['name']=='Administrator'
+                response=via_proxy.post(proxy_url+'/api/method/logout',timeout=15,allow_redirects=False)
+                assert response.status_code==200
+                denied=via_proxy.get(proxy_url+'/api/resource/User/Administrator',timeout=15,allow_redirects=False)
+                assert denied.status_code in (401,403)
+            print('CCPC_HTTP_CONTAINER_PROXY_PASS',flush=True)
+            subprocess.run(docker+['stop','-t','15',proxy_id],capture_output=True,check=True,timeout=25)
+            assert subprocess.check_output(docker+['inspect','--format','{{.State.ExitCode}}',proxy_id],text=True,timeout=10).strip()=='0'
+        finally:
+            subprocess.run(docker+['rm','-f',proxy_id],capture_output=True,check=True,timeout=15)
+        print('CCPC_HTTP_CONTAINER_PROXY_STOP_PASS',flush=True)
     subprocess.run(docker+['stop','-t','15',rid],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=25,check=True)
     assert subprocess.check_output(docker+['inspect','--format','{{.State.ExitCode}}',rid],text=True,timeout=10).strip()=='0'
 finally:
@@ -2467,7 +2510,7 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_BACKEND_(?:STAGE_(?:INIT|CREATE|CREATED|STARTED|READY)|(?:READY|LOGIN)_STATUS_[0-9]{1,3}|STATE (?:created|running|exited|dead|restarting) [0-9]{1,3}|DIAG (?:PermissionError|ModuleNotFoundError|FileNotFoundError|OperationalError|TypeError|KeyError|Worker failed to boot|Address already in use))',line):
                                 print(line,flush=True)
-                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS','CCPC_HTTP_NGINX_PASS','CCPC_HTTP_CONTAINER_BACKEND_PASS','CCPC_HTTP_CONTAINER_BACKEND_STOP_PASS'):
+                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS','CCPC_HTTP_NGINX_PASS','CCPC_HTTP_CONTAINER_BACKEND_PASS','CCPC_HTTP_CONTAINER_BACKEND_STOP_PASS','CCPC_HTTP_CONTAINER_PROXY_PASS','CCPC_HTTP_CONTAINER_PROXY_STOP_PASS'):
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_FRAME frappe/[A-Za-z0-9_/]+[.]py [0-9]{1,6} (?:[A-Za-z_][A-Za-z0-9_]*|<module>)',line):
                                 print(line,flush=True)
