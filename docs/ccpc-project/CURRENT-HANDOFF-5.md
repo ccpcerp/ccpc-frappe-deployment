@@ -1,3 +1,7 @@
+## 2026-12-20 — Runtime order accepted; restored Docker backend candidate
+
+Native 50588820143 passed on ac2e43e230b16c442978b982aa6be493a43382bb, all workflow steps including image cache publication passed. Candidate 1a243064132cb2f9a6c435a5bbc8bb04b1af5ed7 runs verified immutable app image as runner UID/GID with cap-drop ALL and no-new-privileges, private host loopback Gunicorn, mounts only synthetic restored sites/logs, uses existing independent DB and Redis endpoints, verifies anonymous denial/login/resource/logout/denial and graceful exit, removes exact container ID. Pending acceptance. Host networking and port race remain intermediate limitations; next internal bridge and container-to-container ingress. No live changes.
+
 ## 2026-12-20 — Correct runtime preparation order
 
 Native 50586961557 failed on 2504ad70b27ea1f73ff62928910ef551bee7b252: actual logs confirm exact immutable application/frontend images available, then RuntimeError: Not a pristine installed synthetic database. Native Data Import had already mutated the source fixture. Candidate ac2e43e230b16c442978b982aa6be493a43382bb moves native asynchronous fixture after restore, retaining image preparation before restore and original native-before-Docker lifecycle order. No guard weakened. Pending integration acceptance; then implement restored container backend. No live changes.
