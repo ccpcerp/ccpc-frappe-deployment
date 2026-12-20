@@ -2835,7 +2835,7 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_NATIVE_DIAG_CCPC_SCHED_(?:INACTIVE_FAIL|QUEUE_CHANGED|PREEXISTING_[0-9]{1,6}|JOB_(?:SEARCH_UPDATE|SEARCH_DELETE|SEARCH_SYNC|DYNAMIC_LINK_CLEANUP|SEARCH_REMOVE|UNKNOWN))',line):
                                 print(line,flush=True)
-                            elif re.fullmatch(r'CCPC_HTTP_NATIVE_(?:STAGE_(?:SUBMIT|WORKER|VERIFY)_(?:PASS|FAIL)|DIAG_(?:ValidationError|PermissionError|AuthenticationError|AssertionError|KeyError|TypeError|ValueError|ImportError|ModuleNotFoundError|AttributeError|NoSuchJobError|ConnectionError|OperationalError))',line):
+                            elif re.fullmatch(r'CCPC_HTTP_NATIVE_(?:STAGE_(?:SUBMIT|WORKER|VERIFY)_(?:PASS|FAIL)|DIAG_(?:LOOP_RUNNING|LOOP_EXITED|SyntaxError|NameError|FileNotFoundError|RuntimeError|ValidationError|PermissionError|AuthenticationError|AssertionError|KeyError|TypeError|ValueError|ImportError|ModuleNotFoundError|AttributeError|NoSuchJobError|ConnectionError|OperationalError))',line):
                                 print(line,flush=True)
                             elif line in ('CCPC_HTTP_BRIDGE_NATIVE_WRITE_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_GUARD_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_NO_ENQUEUE_PASS','CCPC_HTTP_BRIDGE_PENDING_SITE_PASS','CCPC_HTTP_BRIDGE_CLEANUP_TARGET_PASS','CCPC_HTTP_BRIDGE_CLEANUP_DRAIN_PASS','CCPC_HTTP_BRIDGE_SCHEDULED_JOB_PASS','CCPC_HTTP_BRIDGE_PERIODIC_SELECTION_PASS','CCPC_HTTP_BRIDGE_PERIODIC_EXECUTION_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_LOCK_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_LOOP_STOP_PASS','CCPC_HTTP_BRIDGE_LOOP_TICK_PASS'):
                                 print(line,flush=True)
