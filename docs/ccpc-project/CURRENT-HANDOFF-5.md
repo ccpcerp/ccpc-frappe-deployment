@@ -1,3 +1,7 @@
+## 2026-12-20 — Pending job classified; exact cleanup target candidate
+
+Native 50626959723 job 156216935330 and regression 50626959727 passed on b25d1430d868c6ffcc5bd8b397c6896d8b6a37dc. Logs confirm one DYNAMIC_LINK_CLEANUP and restored site ownership. Candidate 54e8721aaf7df9bf8e9889f6f72491cc64e344e8 captures synthetic deleted ToDo identity internally and asserts pending job method/site/doctype/name and record absence. No payload output, execution or deletion of pending job. Payload field assumptions pending CI; only after exact target verification consider guarded worker drain. No live changes. Runs: [{"id":50628071448,"name":"CCPC background processing review","status":"in_progress"},{"id":50628071459,"name":"CCPC native background processing review","status":"in_progress"}]
+
 ## 2026-12-20 — Disabled scheduler negative accepted; pending job inventory
 
 Native 50625916433 job 156213692979 and regression 50625916421 passed on 8d6563da317748e994074a040275be8841af4629. Actual logs confirm PREEXISTING_1, BRIDGE_SCHEDULER_NO_ENQUEUE_PASS and cleanup. Candidate b25d1430d868c6ffcc5bd8b397c6896d8b6a37dc inspects pending job site ownership and fixed allowlisted method categories, without execution/deletion or payload disclosure. Unknown classification remains unresolved and blocks positive scheduler activation. No live changes. Runs: [{"id":50626959727,"name":"CCPC background processing review","status":"queued"},{"id":50626959723,"name":"CCPC native background processing review","status":"in_progress"}]
