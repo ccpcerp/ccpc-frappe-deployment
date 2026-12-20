@@ -1,3 +1,7 @@
+## 2026-12-20 — Native queued read accepted; synthetic write/dedup candidate
+
+Native 50620407533 job 156196539068 and regression 50620407539 passed on d5a2d1556a18d20d181d79394a37101b5d2b5649. Actual logs confirm SUBMIT/WORKER/VERIFY and BRIDGE_NATIVE_JOB_PASS plus config restoration and bridge cleanup. Candidate 84533836581713fcee354b7bfb482f311b12afb6 submits duplicate native frappe.client.insert requests with same unique job ID and deduplicate=True, asserts one queued job, executes separate worker, verifies exactly one synthetic ToDo and matching job result, deletes it and finished job. Tests queued duplicate suppression only, not concurrent submissions or replay after completion; native write acceptance pending. No scheduler or live changes. Runs: [{"id":50622382980,"name":"CCPC background processing review","status":"in_progress"},{"id":50622382988,"name":"CCPC native background processing review","status":"in_progress"}]
+
 ## 2026-12-20 — Native worker submission and process pass; result lookup correction
 
 Native 50619652881 job 156194156036 failed at VERIFY with NoSuchJobError after SUBMIT_PASS and WORKER_PASS; regression 50619652879 passed. Prior ingress/auth/RQ markers passed. Candidate d5a2d1556a18d20d181d79394a37101b5d2b5649 replaces guessed job ID with unique suffix match in actual finished registry, asserts exactly one match and restored site identity in job kwargs, retains expected result and queue drain checks. Worker process success alone does not prove job success; native job acceptance remains pending. No live changes. Runs: []
