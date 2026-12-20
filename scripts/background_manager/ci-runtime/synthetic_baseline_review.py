@@ -2192,12 +2192,37 @@ assert response.status_code==200 and response.get_json().get('message')=='Admini
 response=client.get('/api/resource/User/Administrator',base_url=base)
 print('CCPC_HTTP_RESOURCE_STATUS_'+str(response.status_code),flush=True)
 assert response.status_code==200 and response.get_json()['data']['name']=='Administrator'
+# Independent anonymous and wrong-password clients must not inherit the session.
+anonymous=Client(application,Response)
+denied=anonymous.get('/api/resource/User/Administrator',base_url=base)
+assert denied.status_code in (401,403)
+print('CCPC_HTTP_ANONYMOUS_DENIED',flush=True)
+wrong=Client(application,Response)
+denied=wrong.post('/api/method/login',data={'usr':'Administrator','pwd':secrets.token_hex(32)},base_url=base)
+assert denied.status_code in (401,403)
+denied=wrong.get('/api/resource/User/Administrator',base_url=base)
+assert denied.status_code in (401,403)
+print('CCPC_HTTP_WRONG_PASSWORD_DENIED',flush=True)
+# Replay the old session cookie in a separate client after native logout.
+sid=client.get_cookie('sid',domain=site)
+assert sid and sid.value not in ('','Guest')
+response=client.post('/api/method/logout',base_url=base)
+assert response.status_code==200
+denied=client.get('/api/resource/User/Administrator',base_url=base)
+assert denied.status_code in (401,403)
+replay=Client(application,Response)
+replay.set_cookie('sid',sid.value,domain=site)
+denied=replay.get('/api/resource/User/Administrator',base_url=base)
+assert denied.status_code in (401,403)
+print('CCPC_HTTP_LOGOUT_REPLAY_DENIED',flush=True)
 print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
 """
                         compile(http_code,'<restored-http-auth>','exec')
                         http_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',http_code,restore],cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=120)
                         for line in http_result.stdout.splitlines():
                             if re.fullmatch(r'CCPC_HTTP_(?:STAGE_(?:INIT|CLIENT)|(?:LOGIN|IDENTITY|RESOURCE)_STATUS_[1-5][0-9]{2})',line):
+                                print(line,flush=True)
+                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED'):
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_FRAME frappe/[A-Za-z0-9_/]+[.]py [0-9]{1,6} (?:[A-Za-z_][A-Za-z0-9_]*|<module>)',line):
                                 print(line,flush=True)
