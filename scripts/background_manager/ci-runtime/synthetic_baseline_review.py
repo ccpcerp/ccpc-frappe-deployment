@@ -2243,6 +2243,34 @@ replay.set_cookie('sid',sid.value,domain=site)
 denied=replay.get('/api/resource/User/Administrator',base_url=base)
 assert denied.status_code in (401,403)
 print('CCPC_HTTP_LOGOUT_REPLAY_DENIED',flush=True)
+# Exercise an actual loopback TCP listener, not just Werkzeug's in-process client.
+from werkzeug.serving import make_server
+import threading
+import requests
+server=make_server('127.0.0.1',0,application)
+thread=threading.Thread(target=server.serve_forever,daemon=True)
+thread.start()
+try:
+    url='http://127.0.0.1:'+str(server.server_port)
+    with requests.Session() as network:
+        network.trust_env=False
+        network.headers.update({'Host':site})
+        denied=network.get(url+'/api/resource/User/Administrator',timeout=15,allow_redirects=False)
+        assert denied.status_code in (401,403)
+        response=network.post(url+'/api/method/login',data={'usr':'Administrator','pwd':fresh},timeout=15,allow_redirects=False)
+        assert response.status_code==200 and response.json().get('message')=='Logged In'
+        response=network.get(url+'/api/method/frappe.auth.get_logged_user',timeout=15,allow_redirects=False)
+        assert response.status_code==200 and response.json().get('message')=='Administrator'
+        response=network.post(url+'/api/method/logout',timeout=15,allow_redirects=False)
+        assert response.status_code==200
+        denied=network.get(url+'/api/resource/User/Administrator',timeout=15,allow_redirects=False)
+        assert denied.status_code in (401,403)
+    print('CCPC_HTTP_LOOPBACK_PASS',flush=True)
+finally:
+    server.shutdown()
+    thread.join(timeout=10)
+    server.server_close()
+    assert not thread.is_alive()
 print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
 """
                         compile(http_code,'<restored-http-auth>','exec')
@@ -2250,7 +2278,7 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                         for line in http_result.stdout.splitlines():
                             if re.fullmatch(r'CCPC_HTTP_(?:STAGE_(?:INIT|CLIENT)|(?:LOGIN|IDENTITY|RESOURCE)_STATUS_[1-5][0-9]{2})',line):
                                 print(line,flush=True)
-                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED'):
+                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS'):
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_FRAME frappe/[A-Za-z0-9_/]+[.]py [0-9]{1,6} (?:[A-Za-z_][A-Za-z0-9_]*|<module>)',line):
                                 print(line,flush=True)
