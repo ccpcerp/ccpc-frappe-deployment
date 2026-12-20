@@ -2271,6 +2271,52 @@ finally:
     thread.join(timeout=10)
     server.server_close()
     assert not thread.is_alive()
+# Real Gunicorn worker process on an inherited private loopback socket.
+import socket,subprocess,time
+from pathlib import Path
+with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
+    listener.bind(('127.0.0.1',0))
+    listener.listen(128)
+    port=listener.getsockname()[1]
+    fd=listener.fileno()
+    gunicorn=Path(sys.executable).parent/'gunicorn'
+    assert gunicorn.is_file()
+    with open(os.devnull,'wb') as sink:
+        process=subprocess.Popen([str(gunicorn),'--bind','fd://'+str(fd),'--workers','1','--timeout','30','frappe.app:application'],pass_fds=(fd,),stdout=sink,stderr=sink)
+        try:
+            url='http://127.0.0.1:'+str(port)
+            with requests.Session() as network:
+                network.trust_env=False
+                network.headers.update({'Host':site})
+                for attempt in range(30):
+                    assert process.poll() is None
+                    try:
+                        denied=network.get(url+'/api/resource/User/Administrator',timeout=2,allow_redirects=False)
+                        break
+                    except requests.exceptions.RequestException:
+                        time.sleep(.25)
+                else:
+                    raise RuntimeError('Gunicorn readiness failed')
+                assert denied.status_code in (401,403)
+                response=network.post(url+'/api/method/login',data={'usr':'Administrator','pwd':fresh},timeout=15,allow_redirects=False)
+                assert response.status_code==200 and response.json().get('message')=='Logged In'
+                response=network.get(url+'/api/resource/User/Administrator',timeout=15,allow_redirects=False)
+                assert response.status_code==200 and response.json()['data']['name']=='Administrator'
+                response=network.post(url+'/api/method/logout',timeout=15,allow_redirects=False)
+                assert response.status_code==200
+                denied=network.get(url+'/api/resource/User/Administrator',timeout=15,allow_redirects=False)
+                assert denied.status_code in (401,403)
+            print('CCPC_HTTP_GUNICORN_PASS',flush=True)
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+                raise RuntimeError('Gunicorn graceful shutdown failed')
+            assert process.returncode==0
+print('CCPC_HTTP_GUNICORN_STOP_PASS',flush=True)
 print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
 """
                         compile(http_code,'<restored-http-auth>','exec')
@@ -2278,7 +2324,7 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                         for line in http_result.stdout.splitlines():
                             if re.fullmatch(r'CCPC_HTTP_(?:STAGE_(?:INIT|CLIENT)|(?:LOGIN|IDENTITY|RESOURCE)_STATUS_[1-5][0-9]{2})',line):
                                 print(line,flush=True)
-                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS'):
+                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS'):
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_FRAME frappe/[A-Za-z0-9_/]+[.]py [0-9]{1,6} (?:[A-Za-z_][A-Za-z0-9_]*|<module>)',line):
                                 print(line,flush=True)
