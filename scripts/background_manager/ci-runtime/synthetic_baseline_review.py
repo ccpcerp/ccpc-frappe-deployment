@@ -2282,7 +2282,7 @@ with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
     gunicorn=Path(sys.executable).parent/'gunicorn'
     assert gunicorn.is_file()
     with open(os.devnull,'wb') as sink:
-        process=subprocess.Popen([str(gunicorn),'--bind','fd://'+str(fd),'--workers','1','--timeout','30','frappe.app:application'],pass_fds=(fd,),stdout=sink,stderr=sink)
+        process=subprocess.Popen([str(gunicorn),'--bind','fd://'+str(fd),'--workers','2','--timeout','30','--max-requests','1','frappe.app:application'],pass_fds=(fd,),stdout=sink,stderr=sink)
         try:
             url='http://127.0.0.1:'+str(port)
             with requests.Session() as network:
@@ -2300,8 +2300,11 @@ with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
                 assert denied.status_code in (401,403)
                 response=network.post(url+'/api/method/login',data={'usr':'Administrator','pwd':fresh},timeout=15,allow_redirects=False)
                 assert response.status_code==200 and response.json().get('message')=='Logged In'
-                response=network.get(url+'/api/resource/User/Administrator',timeout=15,allow_redirects=False)
-                assert response.status_code==200 and response.json()['data']['name']=='Administrator'
+                # max_requests=1 forces worker recycling between requests.
+                for _ in range(4):
+                    response=network.get(url+'/api/resource/User/Administrator',timeout=15,allow_redirects=False)
+                    assert response.status_code==200 and response.json()['data']['name']=='Administrator'
+                print('CCPC_HTTP_GUNICORN_RECYCLE_PASS',flush=True)
                 response=network.post(url+'/api/method/logout',timeout=15,allow_redirects=False)
                 assert response.status_code==200
                 denied=network.get(url+'/api/resource/User/Administrator',timeout=15,allow_redirects=False)
@@ -2324,7 +2327,7 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                         for line in http_result.stdout.splitlines():
                             if re.fullmatch(r'CCPC_HTTP_(?:STAGE_(?:INIT|CLIENT)|(?:LOGIN|IDENTITY|RESOURCE)_STATUS_[1-5][0-9]{2})',line):
                                 print(line,flush=True)
-                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS'):
+                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS'):
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_FRAME frappe/[A-Za-z0-9_/]+[.]py [0-9]{1,6} (?:[A-Za-z_][A-Za-z0-9_]*|<module>)',line):
                                 print(line,flush=True)
