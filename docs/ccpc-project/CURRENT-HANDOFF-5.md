@@ -1,3 +1,7 @@
+## 2026-12-20 — Worker PID acceptance; Docker nginx ingress candidate
+
+Native 50570439816 and regression 50570439863 passed on 53dae136fcc6b605a3c7b28b4aafb88613f84f89; actual logs confirm PID change, recycle and graceful stop. Candidate 7fef488b43ba932e098ffc08aef4ae9c4d3d9116 uses pinned nginx base digest observed in runtime logs, hosted Linux Docker host networking with loopback-only listener, private config mount, native Gunicorn upstream, anonymous denial/login/resource/logout/denial and exact container cleanup. Pending acceptance. Port selection has bind race; not full bridge-network Docker backend or production config. No live changes.
+
 ## 2026-12-20 — Worker recycling configuration accepted; PID observation candidate
 
 Native 50567603901 and regression 50567603896 passed on d32f00e8793c2c15c625349598c3e32b1428e5c0; actual logs confirm recycle, Gunicorn and stop PASS markers. Candidate 53dae136fcc6b605a3c7b28b4aafb88613f84f89 observes Linux master child PIDs around authenticated reads, requires at least three distinct observed workers and a new PID, bounded polling. Does not identify which PID served each request. Pending acceptance; Docker ingress remains next. No live changes.
