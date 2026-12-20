@@ -2384,8 +2384,18 @@ with socket.socket() as probe:
     backend_port=probe.getsockname()[1]
 root=Path.cwd()
 bench_root='/home/frappe/frappe-bench'
+# Match the previously accepted runtime UID. Grant access only to the
+# disposable restored tree, retaining private file modes.
+assert os.getuid()!=0
+assert root.name=='account-sites' and root.parent.name.startswith('restore-review-')
+assert not any(p.is_symlink() for p in root.rglob('*'))
+ownership_paths=[root,root.parent/'logs',*root.rglob('*'),*(root.parent/'logs').rglob('*')]
+# ACLs preserve host ownership and grant only the known container identity.
+subprocess.run(['setfacl','-m','u:1000:rwx',str(root),str(root.parent/'logs')],check=True,capture_output=True,timeout=15)
+for path in ownership_paths[2:]:
+    subprocess.run(['setfacl','-m','u:1000:'+('rwx' if path.is_dir() else 'rw-'),str(path)],check=True,capture_output=True,timeout=15)
 print('CCPC_HTTP_BACKEND_STAGE_CREATE',flush=True)
-created=subprocess.run(docker+['create','--network','host','--cap-drop','ALL','--security-opt','no-new-privileges','--user',str(os.getuid())+':'+str(os.getgid()),'--env','HOME=/tmp','--mount','type=bind,src='+str(root)+',dst='+bench_root+'/sites','--mount','type=bind,src='+str(root.parent/'logs')+',dst='+bench_root+'/logs','--workdir',bench_root,'--entrypoint',bench_root+'/env/bin/python',image,'-m','gunicorn','--chdir',bench_root+'/sites','--bind','127.0.0.1:'+str(backend_port),'--workers','1','--timeout','30','frappe.app:application'],text=True,capture_output=True,timeout=30)
+created=subprocess.run(docker+['create','--network','host','--cap-drop','ALL','--security-opt','no-new-privileges','--user','1000:1000','--env','HOME=/tmp','--mount','type=bind,src='+str(root)+',dst='+bench_root+'/sites','--mount','type=bind,src='+str(root.parent/'logs')+',dst='+bench_root+'/logs','--workdir',bench_root,'--entrypoint',bench_root+'/env/bin/python',image,'-m','gunicorn','--chdir',bench_root+'/sites','--bind','127.0.0.1:'+str(backend_port),'--workers','1','--timeout','30','frappe.app:application'],text=True,capture_output=True,timeout=30)
 if created.returncode:
     print('CCPC_HTTP_BACKEND_CREATE_EXIT_'+str(created.returncode),flush=True)
     for token,kind in (('invalid mount config','MOUNT_CONFIG'),('bind source path does not exist','MOUNT_MISSING'),('permission denied','PERMISSION'),('no such file or directory','FILE_MISSING'),('unable to find user','USER'),('executable file not found','EXECUTABLE'),('address already in use','ADDRESS'),('no such image','IMAGE'),('invalid reference format','IMAGE_FORMAT'),('OCI runtime create failed','OCI'),('not a directory','NOT_DIRECTORY')):
