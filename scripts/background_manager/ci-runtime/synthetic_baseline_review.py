@@ -2375,6 +2375,7 @@ with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
             assert process.returncode==0
 print('CCPC_HTTP_GUNICORN_STOP_PASS',flush=True)
 # First containerized backend gate: private host loopback only.
+print('CCPC_HTTP_BACKEND_STAGE_INIT',flush=True)
 image=os.environ['CCPC_POPULATED_IMAGE']
 assert re.fullmatch('sha256:[0-9a-f]{64}',image)
 docker=['docker','--host','unix:///var/run/docker.sock']
@@ -2383,24 +2384,38 @@ with socket.socket() as probe:
     backend_port=probe.getsockname()[1]
 root=Path.cwd()
 bench_root='/home/frappe/frappe-bench'
+print('CCPC_HTTP_BACKEND_STAGE_CREATE',flush=True)
 rid=subprocess.check_output(docker+['run','-d','--network','host','--cap-drop','ALL','--security-opt','no-new-privileges','--user',str(os.getuid())+':'+str(os.getgid()),'--env','HOME=/tmp','--mount','type=bind,src='+str(root)+',dst='+bench_root+'/sites','--mount','type=bind,src='+str(root.parent/'logs')+',dst='+bench_root+'/logs','--workdir',bench_root+'/sites','--entrypoint',bench_root+'/env/bin/gunicorn',image,'--bind','127.0.0.1:'+str(backend_port),'--workers','1','--timeout','30','frappe.app:application'],text=True,stderr=subprocess.DEVNULL,timeout=30).strip()
 assert re.fullmatch('[0-9a-f]{64}',rid)
+print('CCPC_HTTP_BACKEND_STAGE_CREATED',flush=True)
 try:
     url='http://127.0.0.1:'+str(backend_port)
     with requests.Session() as network:
         network.trust_env=False
         network.headers.update({'Host':site})
+        last_status=0
         for _ in range(40):
             try:
                 denied=network.get(url+'/api/resource/User/Administrator',timeout=2,allow_redirects=False)
+                last_status=denied.status_code
                 if denied.status_code in (401,403):
                     break
             except requests.exceptions.RequestException:
                 pass
             time.sleep(.25)
         else:
+            print('CCPC_HTTP_BACKEND_READY_STATUS_'+str(last_status),flush=True)
+            state=subprocess.check_output(docker+['inspect','--format','{{.State.Status}} {{.State.ExitCode}}',rid],text=True,timeout=10).strip()
+            if re.fullmatch(r'(?:created|running|exited|dead|restarting) [0-9]{1,3}',state):
+                print('CCPC_HTTP_BACKEND_STATE '+state,flush=True)
+            logs=subprocess.run(docker+['logs','--tail','100',rid],capture_output=True,text=True,timeout=10)
+            for kind in ('PermissionError','ModuleNotFoundError','FileNotFoundError','OperationalError','TypeError','KeyError','Worker failed to boot','Address already in use'):
+                if kind in logs.stdout or kind in logs.stderr:
+                    print('CCPC_HTTP_BACKEND_DIAG '+kind,flush=True)
             raise RuntimeError('Container backend readiness failed')
+        print('CCPC_HTTP_BACKEND_STAGE_READY',flush=True)
         response=network.post(url+'/api/method/login',data={'usr':'Administrator','pwd':fresh},timeout=15,allow_redirects=False)
+        print('CCPC_HTTP_BACKEND_LOGIN_STATUS_'+str(response.status_code),flush=True)
         assert response.status_code==200 and response.json().get('message')=='Logged In'
         response=network.get(url+'/api/resource/User/Administrator',timeout=15,allow_redirects=False)
         assert response.status_code==200 and response.json()['data']['name']=='Administrator'
@@ -2421,6 +2436,8 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                         for line in http_result.stdout.splitlines():
                             if re.fullmatch(r'CCPC_HTTP_(?:STAGE_(?:INIT|CLIENT)|(?:LOGIN|IDENTITY|RESOURCE)_STATUS_[1-5][0-9]{2})',line):
                                 print(line,flush=True)
+                            elif re.fullmatch(r'CCPC_HTTP_BACKEND_(?:STAGE_(?:INIT|CREATE|CREATED|READY)|(?:READY|LOGIN)_STATUS_[0-9]{1,3}|STATE (?:created|running|exited|dead|restarting) [0-9]{1,3}|DIAG (?:PermissionError|ModuleNotFoundError|FileNotFoundError|OperationalError|TypeError|KeyError|Worker failed to boot|Address already in use))',line):
+                                print(line,flush=True)
                             elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS','CCPC_HTTP_NGINX_PASS','CCPC_HTTP_CONTAINER_BACKEND_PASS','CCPC_HTTP_CONTAINER_BACKEND_STOP_PASS'):
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_FRAME frappe/[A-Za-z0-9_/]+[.]py [0-9]{1,6} (?:[A-Za-z_][A-Za-z0-9_]*|<module>)',line):
@@ -2429,8 +2446,8 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                                 print(line,flush=True)
                         # Report only a bounded exception class, never traceback text or response data.
                         for line in http_result.stderr.splitlines():
-                            match=re.fullmatch(r'(?:[A-Za-z_][A-Za-z0-9_]*\.)*([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception))(?::.*)?',line)
-                            if match and match.group(1) in {'AssertionError','ModuleNotFoundError','ImportError','FileNotFoundError','OperationalError','ValidationError','AttributeError','TypeError','KeyError','RuntimeError','PermissionError','DoesNotExistError'}:
+                            match=re.fullmatch(r'(?:[A-Za-z_][A-Za-z0-9_]*\.)*([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Expired))(?::.*)?',line)
+                            if match and match.group(1) in {'AssertionError','ModuleNotFoundError','ImportError','FileNotFoundError','OperationalError','ValidationError','AttributeError','TypeError','KeyError','RuntimeError','PermissionError','DoesNotExistError','CalledProcessError','TimeoutExpired'}:
                                 print('CCPC_HTTP_EXCEPTION_'+match.group(1),flush=True)
                         need(http_result.returncode==0 and 'CCPC_RESTORED_HTTP_AUTH_PASS' in http_result.stdout.splitlines(),'Restored HTTP authentication failed; private response withheld')
                         print('PASS: restored site WSGI login, authenticated identity and User resource read',flush=True)
