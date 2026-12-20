@@ -206,13 +206,6 @@ jobs:
           # Only this fresh hosted fixture switches to the unused test queue.
           bench set-config -g redis_queue redis://127.0.0.1:11001
           bench set-config -g redis_socketio redis://127.0.0.1:11001
-      - name: Rehearse synthetic schema and allowlisted reference-data restore
-        timeout-minutes: 5
-        env:
-          CCPC_CI_DB_ID: ${{ job.services.mariadb.id }}
-        run: |
-          set -euo pipefail
-          python -I -B "$GITHUB_WORKSPACE/scripts/background_manager/ci-runtime/synthetic_baseline_review.py"
       - name: Native asynchronous Data Import and scheduler singleton
         timeout-minutes: 5
         shell: bash
@@ -353,6 +346,16 @@ jobs:
           print('Resolved Python package inventory: '+json.dumps(packages,separators=(',',':')))
           print('Resolved runtime inputs: '+(root/'inputs.json').read_text())
           PY
+      - name: Rehearse synthetic schema and allowlisted reference-data restore
+        timeout-minutes: 8
+        env:
+          CCPC_CI_DB_ID: ${{ job.services.mariadb.id }}
+        run: |
+          set -euo pipefail
+          test "$(docker image inspect "$CCPC_POPULATED_IMAGE" --format '{{.Id}}')" = "$CCPC_POPULATED_IMAGE"
+          test "$(docker image inspect "$CCPC_FRONTEND_IMAGE" --format '{{.Id}}')" = "$CCPC_FRONTEND_IMAGE"
+          echo "PASS: immutable application and frontend images available before restore"
+          python -I -B "$GITHUB_WORKSPACE/scripts/background_manager/ci-runtime/synthetic_baseline_review.py"
       - name: Actual populated Docker scheduler and worker lifecycle
         timeout-minutes: 6
         env:
