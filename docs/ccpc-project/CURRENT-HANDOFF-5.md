@@ -1,3 +1,7 @@
+## 2026-12-20 — Dedicated restore Redis accepted; stronger isolation candidate
+
+Native 50559310514 and regression 50559310513 passed on 17dd5061b70eb0c6f2717c81db8b475419ecc4d6; logs confirm dedicated endpoints, empty initial state, no new target keys and HTTP negative security. Candidate 49a9f04180371b0ac58672ecfb22c656e846b7c1 compares target command counters excluding INFO/SCAN/DUMP probes and private surviving value SHA256 digests. Expiry allowed; not a complete security boundary or proof against counter reset. Pending native acceptance. No live changes.
+
 ## 2026-12-20 — HTTP negative security accepted; dedicated Redis candidate
 
 Native 50557491989 and regression 50557491990 passed on 55479eb31ca91f8d2b3f84061c40fdb63d38eb3b; actual markers confirm anonymous denial, wrong password denial and logout cookie replay denial. Candidate 17dd5061b70eb0c6f2717c81db8b475419ecc4d6 provisions four distinct loopback Redis endpoints, dedicated restore cache/queue initially empty, checks target key inventory has no new keys and restored cache exercised. Key inventory subset check does not prove existing values unchanged or absence of transient writes. Pending native acceptance. No live changes.
