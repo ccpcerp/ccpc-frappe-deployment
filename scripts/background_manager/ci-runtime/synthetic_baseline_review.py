@@ -2374,6 +2374,46 @@ with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
                 raise RuntimeError('Gunicorn graceful shutdown failed')
             assert process.returncode==0
 print('CCPC_HTTP_GUNICORN_STOP_PASS',flush=True)
+# First containerized backend gate: private host loopback only.
+image=os.environ['CCPC_POPULATED_IMAGE']
+assert re.fullmatch('sha256:[0-9a-f]{64}',image)
+docker=['docker','--host','unix:///var/run/docker.sock']
+with socket.socket() as probe:
+    probe.bind(('127.0.0.1',0))
+    backend_port=probe.getsockname()[1]
+root=Path.cwd()
+bench_root='/home/frappe/frappe-bench'
+rid=subprocess.check_output(docker+['run','-d','--network','host','--cap-drop','ALL','--security-opt','no-new-privileges','--user',str(os.getuid())+':'+str(os.getgid()),'--env','HOME=/tmp','--mount','type=bind,src='+str(root)+',dst='+bench_root+'/sites','--mount','type=bind,src='+str(root.parent/'logs')+',dst='+bench_root+'/logs','--workdir',bench_root+'/sites','--entrypoint',bench_root+'/env/bin/gunicorn',image,'--bind','127.0.0.1:'+str(backend_port),'--workers','1','--timeout','30','frappe.app:application'],text=True,stderr=subprocess.DEVNULL,timeout=30).strip()
+assert re.fullmatch('[0-9a-f]{64}',rid)
+try:
+    url='http://127.0.0.1:'+str(backend_port)
+    with requests.Session() as network:
+        network.trust_env=False
+        network.headers.update({'Host':site})
+        for _ in range(40):
+            try:
+                denied=network.get(url+'/api/resource/User/Administrator',timeout=2,allow_redirects=False)
+                if denied.status_code in (401,403):
+                    break
+            except requests.exceptions.RequestException:
+                pass
+            time.sleep(.25)
+        else:
+            raise RuntimeError('Container backend readiness failed')
+        response=network.post(url+'/api/method/login',data={'usr':'Administrator','pwd':fresh},timeout=15,allow_redirects=False)
+        assert response.status_code==200 and response.json().get('message')=='Logged In'
+        response=network.get(url+'/api/resource/User/Administrator',timeout=15,allow_redirects=False)
+        assert response.status_code==200 and response.json()['data']['name']=='Administrator'
+        response=network.post(url+'/api/method/logout',timeout=15,allow_redirects=False)
+        assert response.status_code==200
+        denied=network.get(url+'/api/resource/User/Administrator',timeout=15,allow_redirects=False)
+        assert denied.status_code in (401,403)
+    print('CCPC_HTTP_CONTAINER_BACKEND_PASS',flush=True)
+    subprocess.run(docker+['stop','-t','15',rid],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=25,check=True)
+    assert subprocess.check_output(docker+['inspect','--format','{{.State.ExitCode}}',rid],text=True,timeout=10).strip()=='0'
+finally:
+    subprocess.run(docker+['rm','-f',rid],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15,check=True)
+print('CCPC_HTTP_CONTAINER_BACKEND_STOP_PASS',flush=True)
 print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
 """
                         compile(http_code,'<restored-http-auth>','exec')
@@ -2381,7 +2421,7 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                         for line in http_result.stdout.splitlines():
                             if re.fullmatch(r'CCPC_HTTP_(?:STAGE_(?:INIT|CLIENT)|(?:LOGIN|IDENTITY|RESOURCE)_STATUS_[1-5][0-9]{2})',line):
                                 print(line,flush=True)
-                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS','CCPC_HTTP_NGINX_PASS'):
+                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS','CCPC_HTTP_NGINX_PASS','CCPC_HTTP_CONTAINER_BACKEND_PASS','CCPC_HTTP_CONTAINER_BACKEND_STOP_PASS'):
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_FRAME frappe/[A-Za-z0-9_/]+[.]py [0-9]{1,6} (?:[A-Za-z_][A-Za-z0-9_]*|<module>)',line):
                                 print(line,flush=True)
