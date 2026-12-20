@@ -2636,6 +2636,7 @@ try:
                         print('CCPC_HTTP_NATIVE_STAGE_'+stage+'_FAIL',flush=True)
                         raise RuntimeError('Native job stage failed')
                     print('CCPC_HTTP_NATIVE_STAGE_'+stage+'_PASS',flush=True)
+                    return result.stdout
                 native_queue='short'
                 native_job='ccpc-native-job-'+secrets.token_hex(8)
                 submit_code="import frappe,sys; from frappe.utils.background_jobs import enqueue; frappe.init(sys.argv[1],sites_path='.'); frappe.connect(); assert frappe.db.sql('SELECT DATABASE()')[0][0]==frappe.conf.db_name; assert __import__('frappe.utils.background_jobs',fromlist=['get_queue']).get_queue(sys.argv[2]).count==0; frappe.set_user('Administrator'); enqueue('frappe.db.get_value',doctype='User',filters='Administrator',fieldname='name',queue=sys.argv[2],job_id=sys.argv[3],timeout=30); frappe.db.commit(); frappe.destroy()"
@@ -2668,8 +2669,11 @@ try:
                 bridge_containers.append(worker_id)
                 subprocess.run(docker+['start',worker_id],capture_output=True,check=True,timeout=30)
                 assert subprocess.check_output(docker+['wait',worker_id],text=True,timeout=60).strip()=='0'
-                write_verify="import frappe,sys; from frappe.utils.background_jobs import get_queue; from rq.job import Job; from rq.registry import FinishedJobRegistry; frappe.init(sys.argv[1],sites_path='.'); frappe.connect(); frappe.set_user('Administrator'); q=get_queue(sys.argv[2]); registry=FinishedJobRegistry(queue=q); ids=[i for i in registry.get_job_ids() if i.endswith(sys.argv[3])]; assert len(ids)==1; j=Job.fetch(ids[0],connection=q.connection); assert j.kwargs.get('site')==sys.argv[1] and j.is_finished and q.count==0; rows=frappe.get_all('ToDo',filters={'description':sys.argv[4]},pluck='name'); assert len(rows)==1 and j.return_value()['name']==rows[0]; frappe.delete_doc('ToDo',rows[0]); frappe.db.commit(); assert not frappe.db.exists('ToDo',{'description':sys.argv[4]}); registry.remove(j,delete_job=True); frappe.destroy()"
-                native_checked(docker+['exec','--workdir',bench_root+'/sites',app_id,bench_root+'/env/bin/python','-B','-c',write_verify,site,native_queue,write_job,description],'VERIFY')
+                write_verify="import frappe,sys; from frappe.utils.background_jobs import get_queue; from rq.job import Job; from rq.registry import FinishedJobRegistry; frappe.init(sys.argv[1],sites_path='.'); frappe.connect(); frappe.set_user('Administrator'); q=get_queue(sys.argv[2]); registry=FinishedJobRegistry(queue=q); ids=[i for i in registry.get_job_ids() if i.endswith(sys.argv[3])]; assert len(ids)==1; j=Job.fetch(ids[0],connection=q.connection); assert j.kwargs.get('site')==sys.argv[1] and j.is_finished and q.count==0; rows=frappe.get_all('ToDo',filters={'description':sys.argv[4]},pluck='name'); assert len(rows)==1 and j.return_value()['name']==rows[0]; print('CCPC_TODO_ID_'+rows[0],flush=True); frappe.delete_doc('ToDo',rows[0]); frappe.db.commit(); assert not frappe.db.exists('ToDo',{'description':sys.argv[4]}); registry.remove(j,delete_job=True); frappe.destroy()"
+                write_output=native_checked(docker+['exec','--workdir',bench_root+'/sites',app_id,bench_root+'/env/bin/python','-B','-c',write_verify,site,native_queue,write_job,description],'VERIFY')
+                todo_ids=[line[len('CCPC_TODO_ID_'):] for line in write_output.splitlines() if line.startswith('CCPC_TODO_ID_')]
+                assert len(todo_ids)==1 and re.fullmatch(r'[A-Za-z0-9_-]{1,140}',todo_ids[0])
+                deleted_todo=todo_ids[0]
                 subprocess.run(docker+['rm',worker_id],capture_output=True,check=True,timeout=15)
                 bridge_containers.remove(worker_id)
                 print('CCPC_HTTP_BRIDGE_NATIVE_WRITE_PASS',flush=True)
@@ -2688,6 +2692,11 @@ try:
                 inventory_code="import frappe,sys; from frappe.utils.background_jobs import get_queue; from rq.job import Job; frappe.init(sys.argv[1],sites_path='.'); frappe.connect(); jobs=[Job.fetch(i,connection=get_queue(n).connection) for n in ('short','default','long') for i in get_queue(n).job_ids]; assert all(j.kwargs.get('site')==sys.argv[1] for j in jobs); methods=[j.kwargs.get('method') for j in jobs]; allowed={'frappe.utils.global_search.update_global_search':'SEARCH_UPDATE','frappe.utils.global_search.delete_global_search':'SEARCH_DELETE','frappe.utils.global_search.sync_global_search':'SEARCH_SYNC','frappe.model.delete_doc.delete_dynamic_links':'DYNAMIC_LINK_CLEANUP','frappe.utils.global_search.remove_global_search':'SEARCH_REMOVE'}; [print('CCPC_SCHED_JOB_'+allowed.get(m,'UNKNOWN') if isinstance(m,str) else 'CCPC_SCHED_JOB_UNKNOWN',flush=True) for m in methods]; frappe.destroy()"
                 native_checked(docker+['exec','--workdir',bench_root+'/sites',app_id,bench_root+'/env/bin/python','-B','-c',inventory_code,site],'VERIFY')
                 print('CCPC_HTTP_BRIDGE_PENDING_SITE_PASS',flush=True)
+                # Verify the cleanup target against the exact synthetic record
+                # removed by the preceding write test, without running the job.
+                target_probe="import frappe,sys; from frappe.utils.background_jobs import get_queue; from rq.job import Job; frappe.init(sys.argv[1],sites_path='.'); frappe.connect(); jobs=[Job.fetch(i,connection=get_queue(n).connection) for n in ('short','default','long') for i in get_queue(n).job_ids]; assert len(jobs)==1; j=jobs[0]; assert j.kwargs.get('site')==sys.argv[1] and j.kwargs.get('method')=='frappe.model.delete_doc.delete_dynamic_links'; payload=j.kwargs.get('kwargs',{}); assert payload.get('doctype')=='ToDo'; assert payload.get('name')==sys.argv[2]; assert not frappe.db.exists('ToDo',sys.argv[2]); frappe.destroy()"
+                native_checked(docker+['exec','--workdir',bench_root+'/sites',app_id,bench_root+'/env/bin/python','-B','-c',target_probe,site,deleted_todo],'VERIFY')
+                print('CCPC_HTTP_BRIDGE_CLEANUP_TARGET_PASS',flush=True)
                 subprocess.run(docker+['stop','-t','15',app_id],capture_output=True,check=True,timeout=25)
                 assert subprocess.check_output(docker+['inspect','--format','{{.State.ExitCode}}',app_id],text=True,timeout=10).strip()=='0'
             finally:
@@ -2726,7 +2735,7 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_NATIVE_(?:STAGE_(?:SUBMIT|WORKER|VERIFY)_(?:PASS|FAIL)|DIAG_(?:ValidationError|PermissionError|AuthenticationError|AssertionError|KeyError|TypeError|ValueError|ImportError|ModuleNotFoundError|AttributeError|NoSuchJobError|ConnectionError|OperationalError))',line):
                                 print(line,flush=True)
-                            elif line in ('CCPC_HTTP_BRIDGE_NATIVE_WRITE_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_GUARD_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_NO_ENQUEUE_PASS','CCPC_HTTP_BRIDGE_PENDING_SITE_PASS'):
+                            elif line in ('CCPC_HTTP_BRIDGE_NATIVE_WRITE_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_GUARD_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_NO_ENQUEUE_PASS','CCPC_HTTP_BRIDGE_PENDING_SITE_PASS','CCPC_HTTP_BRIDGE_CLEANUP_TARGET_PASS'):
                                 print(line,flush=True)
                             elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS','CCPC_HTTP_NGINX_PASS','CCPC_HTTP_CONTAINER_BACKEND_PASS','CCPC_HTTP_CONTAINER_BACKEND_STOP_PASS','CCPC_HTTP_CONTAINER_PROXY_PASS','CCPC_HTTP_CONTAINER_PROXY_STOP_PASS','CCPC_HTTP_PRIVATE_BRIDGE_PASS','CCPC_HTTP_PRIVATE_BRIDGE_CLEANUP_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_DETACHED_PASS','CCPC_HTTP_BRIDGE_RESTORED_AUTH_PASS','CCPC_HTTP_BRIDGE_RESTORED_CONFIG_PASS','CCPC_HTTP_BRIDGE_RESTORED_INGRESS_PASS','CCPC_HTTP_BRIDGE_RESTORED_INGRESS_STOP_PASS','CCPC_HTTP_BRIDGE_RESTORED_RQ_PASS','CCPC_HTTP_BRIDGE_NATIVE_JOB_PASS'):
                                 print(line,flush=True)
