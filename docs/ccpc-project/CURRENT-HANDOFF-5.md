@@ -1,3 +1,7 @@
+## 2026-12-20 — Docker run failure isolated
+
+Native 50595003262 failed on f1a072eec8b22cb0191e4afed87268641b26300d; regression 50595003269 passed. Actual logs show BACKEND_STAGE_INIT, BACKEND_STAGE_CREATE, CalledProcessError, no CREATED marker. Candidate 26d3e1193468cc2506328fb00a5f2908d03c1bc5 captures Docker run stderr privately and emits only exit code and fixed mount/permission/image/OCI diagnostic tokens. Pending root cause. Docker run may leave a failed container until hosted runner cleanup; improve exact ID cleanup with create/start split next. No live changes.
+
 ## 2026-12-20 — Restored Docker backend failure; bounded diagnostics
 
 Native 50593706963 failed on 1a243064132cb2f9a6c435a5bbc8bb04b1af5ed7; regression 50593706942 passed. Actual logs confirm all previous HTTP markers through GUNICORN_STOP_PASS, no container backend PASS; precise cause withheld. Candidate f1a072eec8b22cb0191e4afed87268641b26300d adds allowlisted stage markers, readiness/login status, container state/exit code and fixed diagnostic class tokens from private logs, plus subprocess exception classification. No raw response or logs published. Pending diagnosis; no functional fix claimed. No live changes.
