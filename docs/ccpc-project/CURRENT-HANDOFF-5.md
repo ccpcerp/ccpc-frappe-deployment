@@ -1,3 +1,7 @@
+## 2026-12-20 — Loopback HTTP accepted; Gunicorn candidate
+
+Native 50562432390 and regression 50562432503 passed on 838aa4a3f1950b22b9ef179e8f6a7c7516af07b9; actual logs confirm CCPC_HTTP_LOOPBACK_PASS and enhanced Redis isolation. Candidate 8dc41cedab4bee8bcf263e1c8cce2135f53ca9d7 starts pinned bench Gunicorn with one worker and inherited ephemeral loopback socket, tests anonymous denial, login, protected resource, logout and denial, requires graceful exit. Private subprocess output discarded; failure diagnostics limited. Pending acceptance; not yet Docker/nginx ingress. No live changes.
+
 ## 2026-12-20 — Enhanced Redis isolation accepted; loopback HTTP candidate
 
 Native 50561385838 and regression 50561385891 passed on 49a9f04180371b0ac58672ecfb22c656e846b7c1; logs confirm unchanged monitored target command counters and identical surviving value digests. Candidate 838aa4a3f1950b22b9ef179e8f6a7c7516af07b9 adds ephemeral loopback Werkzeug TCP listener, real requests session with explicit site Host, anonymous denial, login, identity, logout and denial; proxy environment disabled, bounded requests and listener cleanup. Pending acceptance; not Gunicorn/nginx or Docker ingress. No live changes.
