@@ -2323,6 +2323,46 @@ with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as listener:
                 assert response.status_code==200
                 denied=network.get(url+'/api/resource/User/Administrator',timeout=15,allow_redirects=False)
                 assert denied.status_code in (401,403)
+            # Hosted Linux Docker nginx, host networking only for loopback upstream.
+            # No external listener, no site files or credentials mounted.
+            import tempfile
+            docker=['docker','--host','unix:///var/run/docker.sock']
+            image='nginx@sha256:552e7481ca93ffccd046aa658dbbed22caefbc09c66fa7cd247cbb90b8a5c609'
+            with tempfile.TemporaryDirectory(prefix='ccpc-nginx-') as tmp:
+                with socket.socket() as probe:
+                    probe.bind(('127.0.0.1',0))
+                    proxy_port=probe.getsockname()[1]
+                config=Path(tmp)/'nginx.conf'
+                config.write_text('events {} http { access_log off; server { listen 127.0.0.1:'+str(proxy_port)+'; location / { proxy_set_header Host $http_host; proxy_pass http://127.0.0.1:'+str(port)+'; } } }')
+                config.chmod(0o644)
+                rid=subprocess.check_output(docker+['run','-d','--rm','--network','host','--mount','type=bind,src='+str(config)+',dst=/etc/nginx/nginx.conf,readonly',image],stderr=subprocess.DEVNULL,text=True,timeout=90).strip()
+                assert re.fullmatch('[0-9a-f]{64}',rid)
+                try:
+                    proxy='http://127.0.0.1:'+str(proxy_port)
+                    with requests.Session() as network:
+                        network.trust_env=False
+                        network.headers.update({'Host':site})
+                        for _ in range(30):
+                            try:
+                                denied=network.get(proxy+'/api/resource/User/Administrator',timeout=2,allow_redirects=False)
+                                if denied.status_code in (401,403):
+                                    break
+                            except requests.exceptions.RequestException:
+                                pass
+                            time.sleep(.25)
+                        else:
+                            raise RuntimeError('Private nginx readiness failed')
+                        response=network.post(proxy+'/api/method/login',data={'usr':'Administrator','pwd':fresh},timeout=15,allow_redirects=False)
+                        assert response.status_code==200 and response.json().get('message')=='Logged In'
+                        response=network.get(proxy+'/api/resource/User/Administrator',timeout=15,allow_redirects=False)
+                        assert response.status_code==200 and response.json()['data']['name']=='Administrator'
+                        response=network.post(proxy+'/api/method/logout',timeout=15,allow_redirects=False)
+                        assert response.status_code==200
+                        denied=network.get(proxy+'/api/resource/User/Administrator',timeout=15,allow_redirects=False)
+                        assert denied.status_code in (401,403)
+                    print('CCPC_HTTP_NGINX_PASS',flush=True)
+                finally:
+                    subprocess.run(docker+['rm','-f',rid],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15,check=True)
             print('CCPC_HTTP_GUNICORN_PASS',flush=True)
         finally:
             process.terminate()
@@ -2337,11 +2377,11 @@ print('CCPC_HTTP_GUNICORN_STOP_PASS',flush=True)
 print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
 """
                         compile(http_code,'<restored-http-auth>','exec')
-                        http_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',http_code,restore],cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=120)
+                        http_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',http_code,restore],cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=300)
                         for line in http_result.stdout.splitlines():
                             if re.fullmatch(r'CCPC_HTTP_(?:STAGE_(?:INIT|CLIENT)|(?:LOGIN|IDENTITY|RESOURCE)_STATUS_[1-5][0-9]{2})',line):
                                 print(line,flush=True)
-                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS'):
+                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS','CCPC_HTTP_NGINX_PASS'):
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_FRAME frappe/[A-Za-z0-9_/]+[.]py [0-9]{1,6} (?:[A-Za-z_][A-Za-z0-9_]*|<module>)',line):
                                 print(line,flush=True)
