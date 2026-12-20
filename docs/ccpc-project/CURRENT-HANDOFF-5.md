@@ -1,3 +1,7 @@
+## 2026-12-20 — Restored native HTTP login accepted
+
+Native 50555412208 and regression 50555412241 passed on cd392f1a9645d324c87b8ad19a332d40f96170ef. Actual logs show login, identity and protected resource HTTP 200; native policy correction accepted. Candidate 55479eb31ca91f8d2b3f84061c40fdb63d38eb3b adds independent anonymous and incorrect-password denial, native logout and old-cookie replay denial. Pending acceptance; WSGI only, not network ingress or full Docker restored site. No live changes.
+
 ## 2026-12-20 — Login policy omission correction candidate
 
 Native 50554355735 traced TypeError to pinned frappe/auth.py:511 get_login_attempt_tracker; regression 50554355733 passed. Pinned System Settings JSON defines allow_consecutive_login_attempts=10 and allow_login_after_fail=60. Existing generic export excludes login/allow names. Candidate cd392f1a9645d324c87b8ad19a332d40f96170ef explicitly selects these two non-secret synthetic fields, requires exact source/target defaults and asserts restored native values before HTTP login. No bypass or live security settings copied. Pending native acceptance; further HTTP omissions possible.
