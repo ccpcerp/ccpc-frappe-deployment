@@ -2646,7 +2646,7 @@ try:
                     print('CCPC_HTTP_NATIVE_STAGE_WORKER_FAIL',flush=True)
                     raise RuntimeError('Native worker failed')
                 print('CCPC_HTTP_NATIVE_STAGE_WORKER_PASS',flush=True)
-                verify_code="import frappe,sys; from frappe.utils.background_jobs import get_queue; from rq.job import Job; from rq.registry import FinishedJobRegistry; frappe.init(sys.argv[1],sites_path='.'); q=get_queue(sys.argv[2]); j=Job.fetch(sys.argv[1]+'::'+sys.argv[3],connection=q.connection); assert j.is_finished and j.return_value()=={'name':'Administrator'} and q.count==0; FinishedJobRegistry(queue=q).remove(j,delete_job=True)"
+                verify_code="import frappe,sys; from frappe.utils.background_jobs import get_queue; from rq.job import Job; from rq.registry import FinishedJobRegistry; frappe.init(sys.argv[1],sites_path='.'); q=get_queue(sys.argv[2]); registry=FinishedJobRegistry(queue=q); ids=[i for i in registry.get_job_ids() if i.endswith(sys.argv[3])]; assert len(ids)==1; j=Job.fetch(ids[0],connection=q.connection); assert j.kwargs.get('site')==sys.argv[1]; assert j.is_finished and j.return_value()=={'name':'Administrator'} and q.count==0; FinishedJobRegistry(queue=q).remove(j,delete_job=True)"
                 native_checked(docker+['exec','--workdir',bench_root+'/sites',app_id,bench_root+'/env/bin/python','-B','-c',verify_code,site,native_queue,native_job],'VERIFY')
                 subprocess.run(docker+['rm',worker_id],capture_output=True,check=True,timeout=15)
                 bridge_containers.remove(worker_id)
