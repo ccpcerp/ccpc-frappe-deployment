@@ -1859,6 +1859,26 @@ finally:
                             # key inventory only, never log key names or values.
                             return subprocess.check_output(docker+['exec',rid,'redis-cli','--scan'],timeout=10).splitlines()
                         target_keys=[sorted(redis_fingerprint(rid)) for rid in redis_ids[:2]]
+                        # These dedicated synthetic target services should be idle.
+                        # Track every command count except our own read-only probes.
+                        def command_counts(rid):
+                            raw=subprocess.check_output(docker+['exec',rid,'redis-cli','INFO','commandstats'],text=True,timeout=10)
+                            result={}
+                            for line in raw.splitlines():
+                                match=re.fullmatch(r'cmdstat_([^:]+):calls=([0-9]+),.*',line)
+                                if match and match.group(1) not in ('info','scan','dump'):
+                                    result[match.group(1)]=int(match.group(2))
+                            return result
+                        def key_values(rid):
+                            # Binary-safe Redis DUMP via Python client in the pinned bench.
+                            # Only digest maps are returned to the private parent process.
+                            idx=redis_ids.index(rid)
+                            code="import redis,sys,hashlib,json; r=redis.Redis.from_url(sys.argv[1]); print(json.dumps({k.hex():hashlib.sha256(v).hexdigest() for k in r.scan_iter() if (v:=r.dump(k)) is not None},sort_keys=True))"
+                            result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',code,endpoints[idx]],capture_output=True,text=True,timeout=30)
+                            need(result.returncode==0,'Private Redis value digest failed')
+                            return json.loads(result.stdout)
+                        target_values=[key_values(rid) for rid in redis_ids[:2]]
+                        target_commands=[command_counts(rid) for rid in redis_ids[:2]]
                         write_config(restore_site/'site_config.json',dict(db_name=restore,db_user=restore_account,db_password=restore_password,db_type='mariadb',db_host='127.0.0.1',db_port=3306,developer_mode=0,pause_scheduler=1,disable_scheduler=1))
                         account_code="""import sys,secrets
 import frappe
@@ -2246,6 +2266,13 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                         # Existing target key inventory must not acquire restore keys.
                         for rid,prior in zip(redis_ids[:2],target_keys):
                             need(set(redis_fingerprint(rid)).issubset(set(prior)),'Unexpected target Redis keys during restore')
+                        # Check command counters before opening another digest client.
+                        for rid,prior in zip(redis_ids[:2],target_commands):
+                            need(command_counts(rid)==prior,'Unexpected target Redis command activity during restore')
+                        for rid,prior in zip(redis_ids[:2],target_values):
+                            after=key_values(rid)
+                            need(all(key in prior and prior[key]==value for key,value in after.items()),'Target Redis value changed during restore')
+                        print('PASS: target Redis command counters unchanged and surviving value digests identical',flush=True)
                         need(bool(redis_fingerprint(redis_ids[2])),'Restored cache was not exercised')
                         print('PASS: dedicated restored Redis endpoints, empty initial state and no new target keys',flush=True)
                     finally:
