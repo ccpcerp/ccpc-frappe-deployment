@@ -1,3 +1,7 @@
+## 2026-12-20 — Enhanced Redis isolation accepted; loopback HTTP candidate
+
+Native 50561385838 and regression 50561385891 passed on 49a9f04180371b0ac58672ecfb22c656e846b7c1; logs confirm unchanged monitored target command counters and identical surviving value digests. Candidate 838aa4a3f1950b22b9ef179e8f6a7c7516af07b9 adds ephemeral loopback Werkzeug TCP listener, real requests session with explicit site Host, anonymous denial, login, identity, logout and denial; proxy environment disabled, bounded requests and listener cleanup. Pending acceptance; not Gunicorn/nginx or Docker ingress. No live changes.
+
 ## 2026-12-20 — Dedicated restore Redis accepted; stronger isolation candidate
 
 Native 50559310514 and regression 50559310513 passed on 17dd5061b70eb0c6f2717c81db8b475419ecc4d6; logs confirm dedicated endpoints, empty initial state, no new target keys and HTTP negative security. Candidate 49a9f04180371b0ac58672ecfb22c656e846b7c1 compares target command counters excluding INFO/SCAN/DUMP probes and private surviving value SHA256 digests. Expiry allowed; not a complete security boundary or proof against counter reset. Pending native acceptance. No live changes.
