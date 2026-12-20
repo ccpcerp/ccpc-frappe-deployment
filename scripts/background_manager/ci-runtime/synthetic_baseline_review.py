@@ -2667,6 +2667,11 @@ try:
                 subprocess.run(docker+['rm',worker_id],capture_output=True,check=True,timeout=15)
                 bridge_containers.remove(worker_id)
                 print('CCPC_HTTP_BRIDGE_NATIVE_WRITE_PASS',flush=True)
+                # Read-only native scheduler eligibility check on restored site.
+                # Do not enable the scheduler or enqueue periodic business jobs.
+                scheduler_probe="import frappe,sys; from frappe.utils.scheduler import is_scheduler_inactive; frappe.init(sys.argv[1],sites_path='.'); frappe.connect(); assert frappe.db.sql('SELECT DATABASE()')[0][0]==frappe.conf.db_name; assert is_scheduler_inactive(); assert frappe.db.count('Scheduled Job Type')>0; frappe.destroy()"
+                native_checked(docker+['exec','--workdir',bench_root+'/sites',app_id,bench_root+'/env/bin/python','-B','-c',scheduler_probe,site],'VERIFY')
+                print('CCPC_HTTP_BRIDGE_SCHEDULER_GUARD_PASS',flush=True)
                 subprocess.run(docker+['stop','-t','15',app_id],capture_output=True,check=True,timeout=25)
                 assert subprocess.check_output(docker+['inspect','--format','{{.State.ExitCode}}',app_id],text=True,timeout=10).strip()=='0'
             finally:
@@ -2703,7 +2708,7 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_NATIVE_(?:STAGE_(?:SUBMIT|WORKER|VERIFY)_(?:PASS|FAIL)|DIAG_(?:ValidationError|PermissionError|AuthenticationError|AssertionError|KeyError|TypeError|ValueError|ImportError|ModuleNotFoundError|AttributeError|NoSuchJobError|ConnectionError|OperationalError))',line):
                                 print(line,flush=True)
-                            elif line == 'CCPC_HTTP_BRIDGE_NATIVE_WRITE_PASS':
+                            elif line in ('CCPC_HTTP_BRIDGE_NATIVE_WRITE_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_GUARD_PASS'):
                                 print(line,flush=True)
                             elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS','CCPC_HTTP_NGINX_PASS','CCPC_HTTP_CONTAINER_BACKEND_PASS','CCPC_HTTP_CONTAINER_BACKEND_STOP_PASS','CCPC_HTTP_CONTAINER_PROXY_PASS','CCPC_HTTP_CONTAINER_PROXY_STOP_PASS','CCPC_HTTP_PRIVATE_BRIDGE_PASS','CCPC_HTTP_PRIVATE_BRIDGE_CLEANUP_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_DETACHED_PASS','CCPC_HTTP_BRIDGE_RESTORED_AUTH_PASS','CCPC_HTTP_BRIDGE_RESTORED_CONFIG_PASS','CCPC_HTTP_BRIDGE_RESTORED_INGRESS_PASS','CCPC_HTTP_BRIDGE_RESTORED_INGRESS_STOP_PASS','CCPC_HTTP_BRIDGE_RESTORED_RQ_PASS','CCPC_HTTP_BRIDGE_NATIVE_JOB_PASS'):
                                 print(line,flush=True)
