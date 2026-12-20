@@ -2534,6 +2534,34 @@ try:
         else:
             raise RuntimeError('Private bridge HTTP failed')
         print('CCPC_HTTP_PRIVATE_BRIDGE_PASS',flush=True)
+        # Attach only the exact hosted DB and dedicated restored Redis IDs.
+        # The existing host endpoints remain intact; detach in reverse order.
+        dependencies=[os.environ['CCPC_CI_DB_ID'],*sys.argv[2:4]]
+        assert len(dependencies)==3 and len(set(dependencies))==3
+        attached=[]
+        originals={}
+        try:
+            for cid,alias in zip(dependencies,('database','restore-cache','restore-queue')):
+                assert re.fullmatch('[0-9a-f]{64}',cid)
+                obj,=json.loads(subprocess.check_output(docker+['inspect',cid],timeout=10))
+                assert obj['Id']==cid and obj['State']['Running']
+                originals[cid]=set(obj['NetworkSettings']['Networks'])
+                assert bridge_name not in originals[cid]
+                subprocess.run(docker+['network','connect','--alias',alias,bridge_id,cid],capture_output=True,check=True,timeout=20)
+                attached.append(cid)
+            net,=json.loads(subprocess.check_output(docker+['network','inspect',bridge_id],timeout=10))
+            assert set(net['Containers'])=={backend,proxy,*dependencies}
+            # Read-only protocol probes: no database credentials, no Redis writes.
+            probe_code="import socket,redis; s=socket.create_connection(('database',3306),5); assert len(s.recv(4))==4; s.close(); assert redis.Redis(host='restore-cache',socket_timeout=5).ping(); assert redis.Redis(host='restore-queue',socket_timeout=5).ping()"
+            subprocess.run(docker+['exec',backend,bench_root+'/env/bin/python','-B','-c',probe_code],capture_output=True,check=True,timeout=20)
+            print('CCPC_HTTP_BRIDGE_DEPENDENCIES_PASS',flush=True)
+        finally:
+            for cid in reversed(attached):
+                subprocess.run(docker+['network','disconnect',bridge_id,cid],capture_output=True,check=True,timeout=20)
+            for cid in attached:
+                obj,=json.loads(subprocess.check_output(docker+['inspect',cid],timeout=10))
+                assert set(obj['NetworkSettings']['Networks'])==originals[cid] and obj['State']['Running']
+        print('CCPC_HTTP_BRIDGE_DEPENDENCIES_DETACHED_PASS',flush=True)
 finally:
     for cid in reversed(bridge_containers):
         subprocess.run(docker+['rm','-f',cid],capture_output=True,check=True,timeout=15)
@@ -2542,7 +2570,7 @@ print('CCPC_HTTP_PRIVATE_BRIDGE_CLEANUP_PASS',flush=True)
 print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
 """
                         compile(http_code,'<restored-http-auth>','exec')
-                        http_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',http_code,restore],cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=300)
+                        http_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',http_code,restore,*redis_ids[2:]],cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=300)
                         for line in http_result.stdout.splitlines():
                             if re.fullmatch(r'CCPC_HTTP_(?:STAGE_(?:INIT|CLIENT)|(?:LOGIN|IDENTITY|RESOURCE)_STATUS_[1-5][0-9]{2})',line):
                                 print(line,flush=True)
@@ -2552,7 +2580,7 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_BACKEND_(?:STAGE_(?:INIT|CREATE|CREATED|STARTED|READY)|(?:READY|LOGIN)_STATUS_[0-9]{1,3}|STATE (?:created|running|exited|dead|restarting) [0-9]{1,3}|DIAG (?:PermissionError|ModuleNotFoundError|FileNotFoundError|OperationalError|TypeError|KeyError|Worker failed to boot|Address already in use))',line):
                                 print(line,flush=True)
-                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS','CCPC_HTTP_NGINX_PASS','CCPC_HTTP_CONTAINER_BACKEND_PASS','CCPC_HTTP_CONTAINER_BACKEND_STOP_PASS','CCPC_HTTP_CONTAINER_PROXY_PASS','CCPC_HTTP_CONTAINER_PROXY_STOP_PASS','CCPC_HTTP_PRIVATE_BRIDGE_PASS','CCPC_HTTP_PRIVATE_BRIDGE_CLEANUP_PASS'):
+                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS','CCPC_HTTP_NGINX_PASS','CCPC_HTTP_CONTAINER_BACKEND_PASS','CCPC_HTTP_CONTAINER_BACKEND_STOP_PASS','CCPC_HTTP_CONTAINER_PROXY_PASS','CCPC_HTTP_CONTAINER_PROXY_STOP_PASS','CCPC_HTTP_PRIVATE_BRIDGE_PASS','CCPC_HTTP_PRIVATE_BRIDGE_CLEANUP_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_DETACHED_PASS'):
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_FRAME frappe/[A-Za-z0-9_/]+[.]py [0-9]{1,6} (?:[A-Za-z_][A-Za-z0-9_]*|<module>)',line):
                                 print(line,flush=True)
