@@ -1,3 +1,7 @@
+## 2026-12-21 — Enabled scheduler unlabeled assertion retest
+
+Run 50693032470 failed with generic AssertionError; regression 50693032440 passed. Remaining enabled probe assertions labeled in d9f3b267; output allowlist completed in 41a025d72a295f87cbd84b0e56ee2768770069d6. No functional guard weakened. Root cause remains unknown. Inspect exact corrected commit runs before further changes. No live operations.
+
 ## 2026-12-21 — Intermittent enabled scheduler failure; diagnostic correction
 
 Native run 50691230828 failed before automatic loop; prior periodic selection/execution passed. All five enabled assertion labels were falsely emitted because traceback source contains the entire inline script. Correction 010f8d8024f8fc799a257027c9c7c5d4cae21125 matches exact AssertionError message and labels eligible/empty checks. Root cause remains unverified; enabled acceptance is provisional pending repeatability. Automatic candidate retained. Next inspect corrected native run, fix actual failing assertion cause, then accept automatic loop only on actual markers. No live changes. Runs observed: [{"id":50691230828,"status":"completed","conclusion":"failure","sha":"c76b07dc6bbaf9ba0a662a0628978585b75ca47a"},{"id":50691230806,"status":"completed","conclusion":"success","sha":"c76b07dc6bbaf9ba0a662a0628978585b75ca47a"},{"id":50689656216,"status":"completed","conclusion":"success","sha":"0fcc7e7c1fd920dc4a01b7ef4a049e26447fcbe0"},{"id":50689656289,"status":"completed","conclusion":"success","sha":"0fcc7e7c1fd920dc4a01b7ef4a049e26447fcbe0"}].
