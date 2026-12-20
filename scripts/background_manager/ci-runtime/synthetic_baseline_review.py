@@ -2627,7 +2627,7 @@ try:
                         if marker in result.stderr:
                             print('CCPC_HTTP_NATIVE_DIAG_'+marker,flush=True)
                     for line in result.stdout.splitlines():
-                        if re.fullmatch(r'CCPC_SCHED_PREEXISTING_[0-9]{1,6}',line):
+                        if re.fullmatch(r'CCPC_SCHED_(?:PREEXISTING_[0-9]{1,6}|JOB_(?:SEARCH_UPDATE|SEARCH_DELETE|SEARCH_SYNC|DYNAMIC_LINK_CLEANUP|SEARCH_REMOVE|UNKNOWN))',line):
                             print('CCPC_HTTP_NATIVE_DIAG_'+line,flush=True)
                     if result.returncode:
                         for kind in ('ValidationError','PermissionError','AuthenticationError','AssertionError','KeyError','TypeError','ValueError','ImportError','ModuleNotFoundError','AttributeError','NoSuchJobError','ConnectionError','OperationalError'):
@@ -2683,6 +2683,11 @@ try:
                 scheduler_negative="import frappe,sys; from frappe.utils.scheduler import enqueue_events_for_site,is_scheduler_inactive; from frappe.utils.background_jobs import get_queue; frappe.init(sys.argv[1],sites_path='.'); frappe.connect(); assert is_scheduler_inactive(); before={n:tuple(get_queue(n).job_ids) for n in ('short','default','long')}; print('CCPC_SCHED_PREEXISTING_'+str(sum(map(len,before.values()))),flush=True); frappe.destroy(); enqueue_events_for_site(sys.argv[1]); frappe.init(sys.argv[1],sites_path='.'); frappe.connect(); assert is_scheduler_inactive(), 'CCPC_SCHED_INACTIVE_FAIL'; after={n:tuple(get_queue(n).job_ids) for n in before}; assert after==before, 'CCPC_SCHED_QUEUE_CHANGED'; frappe.destroy()"
                 native_checked(docker+['exec','--workdir',bench_root+'/sites',app_id,bench_root+'/env/bin/python','-B','-c',scheduler_negative,site],'VERIFY')
                 print('CCPC_HTTP_BRIDGE_SCHEDULER_NO_ENQUEUE_PASS',flush=True)
+                # Inspect pending job metadata without executing or deleting it.
+                # Emit only fixed categories, never job payloads or identifiers.
+                inventory_code="import frappe,sys; from frappe.utils.background_jobs import get_queue; from rq.job import Job; frappe.init(sys.argv[1],sites_path='.'); frappe.connect(); jobs=[Job.fetch(i,connection=get_queue(n).connection) for n in ('short','default','long') for i in get_queue(n).job_ids]; assert all(j.kwargs.get('site')==sys.argv[1] for j in jobs); methods=[j.kwargs.get('method') for j in jobs]; allowed={'frappe.utils.global_search.update_global_search':'SEARCH_UPDATE','frappe.utils.global_search.delete_global_search':'SEARCH_DELETE','frappe.utils.global_search.sync_global_search':'SEARCH_SYNC','frappe.model.delete_doc.delete_dynamic_links':'DYNAMIC_LINK_CLEANUP','frappe.utils.global_search.remove_global_search':'SEARCH_REMOVE'}; [print('CCPC_SCHED_JOB_'+allowed.get(m,'UNKNOWN') if isinstance(m,str) else 'CCPC_SCHED_JOB_UNKNOWN',flush=True) for m in methods]; frappe.destroy()"
+                native_checked(docker+['exec','--workdir',bench_root+'/sites',app_id,bench_root+'/env/bin/python','-B','-c',inventory_code,site],'VERIFY')
+                print('CCPC_HTTP_BRIDGE_PENDING_SITE_PASS',flush=True)
                 subprocess.run(docker+['stop','-t','15',app_id],capture_output=True,check=True,timeout=25)
                 assert subprocess.check_output(docker+['inspect','--format','{{.State.ExitCode}}',app_id],text=True,timeout=10).strip()=='0'
             finally:
@@ -2717,11 +2722,11 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_BACKEND_(?:STAGE_(?:INIT|CREATE|CREATED|STARTED|READY)|(?:READY|LOGIN)_STATUS_[0-9]{1,3}|STATE (?:created|running|exited|dead|restarting) [0-9]{1,3}|DIAG (?:PermissionError|ModuleNotFoundError|FileNotFoundError|OperationalError|TypeError|KeyError|Worker failed to boot|Address already in use))',line):
                                 print(line,flush=True)
-                            elif re.fullmatch(r'CCPC_HTTP_NATIVE_DIAG_CCPC_SCHED_(?:INACTIVE_FAIL|QUEUE_CHANGED|PREEXISTING_[0-9]{1,6})',line):
+                            elif re.fullmatch(r'CCPC_HTTP_NATIVE_DIAG_CCPC_SCHED_(?:INACTIVE_FAIL|QUEUE_CHANGED|PREEXISTING_[0-9]{1,6}|JOB_(?:SEARCH_UPDATE|SEARCH_DELETE|SEARCH_SYNC|DYNAMIC_LINK_CLEANUP|SEARCH_REMOVE|UNKNOWN))',line):
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_NATIVE_(?:STAGE_(?:SUBMIT|WORKER|VERIFY)_(?:PASS|FAIL)|DIAG_(?:ValidationError|PermissionError|AuthenticationError|AssertionError|KeyError|TypeError|ValueError|ImportError|ModuleNotFoundError|AttributeError|NoSuchJobError|ConnectionError|OperationalError))',line):
                                 print(line,flush=True)
-                            elif line in ('CCPC_HTTP_BRIDGE_NATIVE_WRITE_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_GUARD_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_NO_ENQUEUE_PASS'):
+                            elif line in ('CCPC_HTTP_BRIDGE_NATIVE_WRITE_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_GUARD_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_NO_ENQUEUE_PASS','CCPC_HTTP_BRIDGE_PENDING_SITE_PASS'):
                                 print(line,flush=True)
                             elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS','CCPC_HTTP_NGINX_PASS','CCPC_HTTP_CONTAINER_BACKEND_PASS','CCPC_HTTP_CONTAINER_BACKEND_STOP_PASS','CCPC_HTTP_CONTAINER_PROXY_PASS','CCPC_HTTP_CONTAINER_PROXY_STOP_PASS','CCPC_HTTP_PRIVATE_BRIDGE_PASS','CCPC_HTTP_PRIVATE_BRIDGE_CLEANUP_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_DETACHED_PASS','CCPC_HTTP_BRIDGE_RESTORED_AUTH_PASS','CCPC_HTTP_BRIDGE_RESTORED_CONFIG_PASS','CCPC_HTTP_BRIDGE_RESTORED_INGRESS_PASS','CCPC_HTTP_BRIDGE_RESTORED_INGRESS_STOP_PASS','CCPC_HTTP_BRIDGE_RESTORED_RQ_PASS','CCPC_HTTP_BRIDGE_NATIVE_JOB_PASS'):
                                 print(line,flush=True)
