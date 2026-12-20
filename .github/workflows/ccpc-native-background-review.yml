@@ -206,24 +206,6 @@ jobs:
           # Only this fresh hosted fixture switches to the unused test queue.
           bench set-config -g redis_queue redis://127.0.0.1:11001
           bench set-config -g redis_socketio redis://127.0.0.1:11001
-      - name: Native asynchronous Data Import and scheduler singleton
-        timeout-minutes: 5
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$BENCH_DIR/sites"
-          # Frappe CI mode enables test flags in background jobs. Exercise ordinary mode.
-          root="$RUNNER_TEMP/ccpc-native-singleton-root"
-          view="$RUNNER_TEMP/ccpc-native-singleton-view"
-          test ! -e "$root" && test ! -e "$view"
-          sudo install -d -o root -g root -m 0755 "$root" "$view"
-          sudo install -o root -g root -m 0444 /dev/null "$root/scheduler.lock"
-          sudo mount --bind "$root" "$view"
-          trap 'sudo umount "$view"' EXIT
-          sudo mount -o remount,bind,ro "$view"
-          export CCPC_NATIVE_LOCK_DIR="$view"
-          export CCPC_NATIVE_LOCK_ID="$(stat -c '%d %i' "$root" "$root/scheduler.lock" | xargs)"
-          env -u CI "$BENCH_DIR/env/bin/python" -B "$GITHUB_WORKSPACE/scripts/background_manager/frappe_fixture.py"
       - name: Resolve exact hosted runtime build inputs
         id: runtime-inputs
         timeout-minutes: 15
@@ -356,6 +338,24 @@ jobs:
           test "$(docker image inspect "$CCPC_FRONTEND_IMAGE" --format '{{.Id}}')" = "$CCPC_FRONTEND_IMAGE"
           echo "PASS: immutable application and frontend images available before restore"
           python -I -B "$GITHUB_WORKSPACE/scripts/background_manager/ci-runtime/synthetic_baseline_review.py"
+      - name: Native asynchronous Data Import and scheduler singleton
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$BENCH_DIR/sites"
+          # Frappe CI mode enables test flags in background jobs. Exercise ordinary mode.
+          root="$RUNNER_TEMP/ccpc-native-singleton-root"
+          view="$RUNNER_TEMP/ccpc-native-singleton-view"
+          test ! -e "$root" && test ! -e "$view"
+          sudo install -d -o root -g root -m 0755 "$root" "$view"
+          sudo install -o root -g root -m 0444 /dev/null "$root/scheduler.lock"
+          sudo mount --bind "$root" "$view"
+          trap 'sudo umount "$view"' EXIT
+          sudo mount -o remount,bind,ro "$view"
+          export CCPC_NATIVE_LOCK_DIR="$view"
+          export CCPC_NATIVE_LOCK_ID="$(stat -c '%d %i' "$root" "$root/scheduler.lock" | xargs)"
+          env -u CI "$BENCH_DIR/env/bin/python" -B "$GITHUB_WORKSPACE/scripts/background_manager/frappe_fixture.py"
       - name: Actual populated Docker scheduler and worker lifecycle
         timeout-minutes: 6
         env:
