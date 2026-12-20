@@ -2812,9 +2812,76 @@ try:
                 subprocess.run(docker+['run','--rm']+lock_args+[release_code],capture_output=True,check=True,timeout=20)
                 native_checked(docker+['exec','--workdir',bench_root+'/sites',app_id,bench_root+'/env/bin/python','-B','-c',drain_verify,site,deleted_todo],'VERIFY')
                 print('CCPC_HTTP_BRIDGE_SCHEDULER_LOOP_STOP_PASS',flush=True)
-                # Remove only the synthetic scheduler definition and its two
+                # Native automatic enabled-site scheduling. The only discoverable
+                # site is the disposable restored site; the only eligible job is
+                # our exact harmless fixture. Persist temporary DB settings so
+                # the separate native scheduler process can actually observe them.
+                assert sorted(x.name for x in root.iterdir() if x.is_dir() and not x.is_symlink() and (x/'site_config.json').exists())==[site]
+                auto_exec=docker+['exec','--workdir',bench_root+'/sites',app_id,bench_root+'/env/bin/python','-B','-c']
+                auto_snapshot="import frappe,sys,json; from frappe.utils.scheduler import is_scheduler_inactive; from frappe.utils.background_jobs import get_queue; frappe.init(sys.argv[1],sites_path='.'); frappe.connect(); assert frappe.conf.db_name==sys.argv[3] and frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[3]; assert is_scheduler_inactive(); d=frappe.get_doc('Scheduled Job Type',sys.argv[2]); assert d.method=='frappe.utils.now_datetime' and d.stopped==1 and d.last_execution; assert not any(get_queue(n).count for n in ('short','default','long')); rows=frappe.db.sql(\\\"SELECT value FROM tabSingles WHERE doctype='System Settings' AND field='enable_scheduler'\\\"); assert len(rows)==1 and str(rows[0][0]) in ('0','1'); before={x.name:x.stopped for x in frappe.get_all('Scheduled Job Type',fields=['name','stopped'])}; print('CCPC_AUTO_SNAPSHOT_'+json.dumps({'enabled':str(rows[0][0]),'stopped':before,'last':str(d.last_execution)}),flush=True); frappe.destroy()"
+                snap_output=native_checked(auto_exec+[auto_snapshot,site,scheduled_id,sys.argv[1]],'VERIFY')
+                snap_lines=[x[len('CCPC_AUTO_SNAPSHOT_'):] for x in snap_output.splitlines() if x.startswith('CCPC_AUTO_SNAPSHOT_')]
+                assert len(snap_lines)==1
+                auto_saved=json.loads(snap_lines[0])
+                assert auto_saved['stopped'][scheduled_id]==1 and auto_saved['enabled'] in ('0','1')
+                auto_config=site_path.read_bytes()
+                auto_settings=json.loads(auto_config)
+                assert auto_settings['db_name']==sys.argv[1] and auto_settings['pause_scheduler']==1 and auto_settings['disable_scheduler']==1
+                auto_prepare="import frappe,sys,json; from frappe.utils.scheduler import is_scheduler_inactive; from frappe.utils.background_jobs import get_queue; from frappe.utils import add_to_date,now_datetime; frappe.init(sys.argv[1],sites_path='.'); frappe.connect(); frappe.set_user('Administrator'); before=json.loads(sys.argv[3]); assert is_scheduler_inactive(); assert {x.name:x.stopped for x in frappe.get_all('Scheduled Job Type',fields=['name','stopped'])}==before['stopped']; assert not any(get_queue(n).count for n in ('short','default','long')); frappe.db.set_value('Scheduled Job Type',{'name':['!=',sys.argv[2]]},'stopped',1,update_modified=False); frappe.db.set_value('Scheduled Job Type',sys.argv[2],{'stopped':0,'last_execution':add_to_date(now_datetime(),hours=-2)},update_modified=False); assert frappe.get_all('Scheduled Job Type',filters={'stopped':0},pluck='name')==[sys.argv[2]]; frappe.db.set_single_value('System Settings','enable_scheduler',1); frappe.db.commit(); frappe.clear_document_cache('System Settings','System Settings'); frappe.local.system_settings=None; frappe.destroy()"
+                auto_restore="import frappe,sys,json; from frappe.utils.scheduler import is_scheduler_inactive; frappe.init(sys.argv[1],sites_path='.'); frappe.connect(); frappe.set_user('Administrator'); before=json.loads(sys.argv[3]); current={x.name:x.stopped for x in frappe.get_all('Scheduled Job Type',fields=['name','stopped'])}; assert set(current)==set(before['stopped']); [frappe.db.set_value('Scheduled Job Type',k,'stopped',v,update_modified=False) for k,v in before['stopped'].items() if current[k]!=v]; frappe.db.set_value('Scheduled Job Type',sys.argv[2],'last_execution',before['last'],update_modified=False); frappe.db.set_single_value('System Settings','enable_scheduler',int(before['enabled'])); frappe.db.commit(); frappe.clear_document_cache('System Settings','System Settings'); frappe.local.system_settings=None; assert is_scheduler_inactive(); assert {x.name:x.stopped for x in frappe.get_all('Scheduled Job Type',fields=['name','stopped'])}==before['stopped']; assert str(frappe.db.get_value('Scheduled Job Type',sys.argv[2],'last_execution'))==before['last']; assert str(frappe.db.sql(\\\"SELECT value FROM tabSingles WHERE doctype='System Settings' AND field='enable_scheduler'\\\")[0][0])==before['enabled']; frappe.destroy()"
+                auto_ready="import frappe,sys; from frappe.utils.scheduler import is_scheduler_inactive; from frappe.utils.background_jobs import get_queue; from frappe.utils import get_sites; assert get_sites('.')==[sys.argv[1]]; frappe.init(sys.argv[1],sites_path='.'); frappe.connect(); assert not is_scheduler_inactive(); assert frappe.get_all('Scheduled Job Type',filters={'stopped':0},pluck='name')==[sys.argv[2]]; assert not any(get_queue(n).count for n in ('short','default','long')); frappe.destroy()"
+                auto_queued="import frappe,sys; from frappe.utils.scheduler import is_scheduler_inactive; from frappe.utils.background_jobs import get_queue; from rq.job import Job; frappe.init(sys.argv[1],sites_path='.'); frappe.connect(); assert not is_scheduler_inactive(); q=get_queue('default'); assert q.count==1 and not get_queue('short').count and not get_queue('long').count; j=Job.fetch(q.job_ids[0],connection=q.connection); assert j.kwargs.get('site')==sys.argv[1] and j.kwargs.get('method')=='frappe.core.doctype.scheduled_job_type.scheduled_job_type.run_scheduled_job' and j.kwargs.get('kwargs',{}).get('scheduled_job_type')==sys.argv[2]; frappe.destroy()"
+                auto_loop_id=None
+                try:
+                    native_checked(auto_exec+[auto_prepare,site,scheduled_id,json.dumps(auto_saved)],'VERIFY')
+                    auto_settings.update(pause_scheduler=0,disable_scheduler=0,maintenance_mode=0)
+                    site_path.write_text(json.dumps(auto_settings))
+                    native_checked(auto_exec+[auto_ready,site,scheduled_id],'VERIFY')
+                    print('CCPC_HTTP_BRIDGE_AUTO_READY_PASS',flush=True)
+                    # Observe completed native ticks, without replacing selection,
+                    # site discovery, scheduler guard or enqueue implementation.
+                    auto_loop_code="import signal,sys; from pathlib import Path; import frappe.utils.scheduler as s; p=Path('/ccpc-lock'); s._get_scheduler_lock_file=lambda:str(p/'scheduler_process'); s.get_scheduler_tick=lambda:1; original=s.enqueue_events_for_all_sites; marker=p/'auto_ticks'; s.enqueue_events_for_all_sites=lambda:(original(),marker.write_text(str(int(marker.read_text())+1 if marker.exists() else 1))); signal.signal(signal.SIGTERM,lambda *_:sys.exit(0)); s.start_scheduler()"
+                    auto_loop_id=subprocess.check_output(docker+['create']+loop_args+[auto_loop_code],text=True,timeout=30).strip()
+                    assert re.fullmatch('[0-9a-f]{64}',auto_loop_id)
+                    bridge_containers.append(auto_loop_id)
+                    subprocess.run(docker+['start',auto_loop_id],capture_output=True,check=True,timeout=30)
+                    for _ in range(100):
+                        ticks=(lock_dir/'auto_ticks').read_text().strip() if (lock_dir/'auto_ticks').exists() else ''
+                        if ticks.isdigit() and int(ticks)>=2:
+                            break
+                        time.sleep(.2)
+                    else:
+                        raise AssertionError('automatic scheduler ticks not observed')
+                    subprocess.run(docker+['stop','--time','10',auto_loop_id],capture_output=True,check=True,timeout=20)
+                    assert subprocess.check_output(docker+['wait',auto_loop_id],text=True,timeout=15).strip()=='0'
+                    subprocess.run(docker+['rm',auto_loop_id],capture_output=True,check=True,timeout=15)
+                    bridge_containers.remove(auto_loop_id)
+                    auto_loop_id=None
+                    subprocess.run(docker+['run','--rm']+lock_args+[release_code],capture_output=True,check=True,timeout=20)
+                    native_checked(auto_exec+[auto_queued,site,scheduled_id],'VERIFY')
+                    print('CCPC_HTTP_BRIDGE_AUTO_QUEUE_PASS',flush=True)
+                finally:
+                    if auto_loop_id is not None:
+                        subprocess.run(docker+['rm','-f',auto_loop_id],capture_output=True,check=True,timeout=15)
+                        bridge_containers.remove(auto_loop_id)
+                    site_path.write_bytes(auto_config)
+                    assert site_path.read_bytes()==auto_config
+                    native_checked(auto_exec+[auto_restore,site,scheduled_id,json.dumps(auto_saved)],'VERIFY')
+                print('CCPC_HTTP_BRIDGE_AUTO_RESTORE_PASS',flush=True)
+                # Drain exactly the automatically queued job after disabling
+                # scheduling again, then require a fourth successful DB log.
+                worker_id=subprocess.check_output(docker+['create','--network',bridge_name,'--cap-drop','ALL','--security-opt','no-new-privileges','--user','1000:1000','--env','HOME=/tmp','--mount','type=bind,src='+str(root)+',dst='+bench_root+'/sites','--mount','type=bind,src='+str(root.parent/'logs')+',dst='+bench_root+'/logs','--workdir',bench_root+'/sites','--entrypoint',bench_root+'/env/bin/python',image,'-B','-c',scheduled_worker,site,scheduled_id],text=True,timeout=30).strip()
+                assert re.fullmatch('[0-9a-f]{64}',worker_id)
+                bridge_containers.append(worker_id)
+                subprocess.run(docker+['start',worker_id],capture_output=True,check=True,timeout=30)
+                assert subprocess.check_output(docker+['wait',worker_id],text=True,timeout=60).strip()=='0'
+                subprocess.run(docker+['rm',worker_id],capture_output=True,check=True,timeout=15)
+                bridge_containers.remove(worker_id)
+                native_checked(auto_exec+[scheduled_verify.replace("==['Complete']","==['Complete','Complete','Complete','Complete']"),site,scheduled_id],'VERIFY')
+                print('CCPC_HTTP_BRIDGE_AUTO_EXECUTION_PASS',flush=True)
+                # Remove only the synthetic scheduler definition and its four
                 # verified logs; preserve every other scheduled definition.
-                cleanup_schedule="import frappe,sys; from frappe.utils.background_jobs import get_queue; from frappe.utils.scheduler import is_scheduler_inactive; frappe.init(sys.argv[1],sites_path='.'); frappe.connect(); frappe.set_user('Administrator'); assert is_scheduler_inactive(); d=frappe.get_doc('Scheduled Job Type',sys.argv[2]); assert d.method=='frappe.utils.now_datetime' and d.stopped; before=set(frappe.get_all('Scheduled Job Type',pluck='name')); logs=frappe.get_all('Scheduled Job Log',filters={'scheduled_job_type':d.name},fields=['name','status']); assert len(logs)==3 and all(x.status=='Complete' for x in logs); frappe.db.delete('Scheduled Job Log',{'scheduled_job_type':d.name}); frappe.db.delete('Scheduled Job Type',{'name':d.name,'method':d.method}); assert set(frappe.get_all('Scheduled Job Type',pluck='name'))==before-{d.name}; assert not frappe.db.exists('Scheduled Job Log',{'scheduled_job_type':d.name}); assert not any(get_queue(n).count for n in ('short','default','long')); frappe.db.commit(); frappe.destroy()"
+                cleanup_schedule="import frappe,sys; from frappe.utils.background_jobs import get_queue; from frappe.utils.scheduler import is_scheduler_inactive; frappe.init(sys.argv[1],sites_path='.'); frappe.connect(); frappe.set_user('Administrator'); assert is_scheduler_inactive(); d=frappe.get_doc('Scheduled Job Type',sys.argv[2]); assert d.method=='frappe.utils.now_datetime' and d.stopped; before=set(frappe.get_all('Scheduled Job Type',pluck='name')); logs=frappe.get_all('Scheduled Job Log',filters={'scheduled_job_type':d.name},fields=['name','status']); assert len(logs)==4 and all(x.status=='Complete' for x in logs); frappe.db.delete('Scheduled Job Log',{'scheduled_job_type':d.name}); frappe.db.delete('Scheduled Job Type',{'name':d.name,'method':d.method}); assert set(frappe.get_all('Scheduled Job Type',pluck='name'))==before-{d.name}; assert not frappe.db.exists('Scheduled Job Log',{'scheduled_job_type':d.name}); assert not any(get_queue(n).count for n in ('short','default','long')); frappe.db.commit(); frappe.destroy()"
                 native_checked(docker+['exec','--workdir',bench_root+'/sites',app_id,bench_root+'/env/bin/python','-B','-c',cleanup_schedule,site,scheduled_id],'VERIFY')
                 cleanup_schedule_verify="import frappe,sys; from frappe.utils.scheduler import is_scheduler_inactive; frappe.init(sys.argv[1],sites_path='.'); frappe.connect(); assert is_scheduler_inactive(); assert not frappe.db.exists('Scheduled Job Type',sys.argv[2]); assert not frappe.db.exists('Scheduled Job Log',{'scheduled_job_type':sys.argv[2]}); frappe.destroy()"
                 native_checked(docker+['exec','--workdir',bench_root+'/sites',app_id,bench_root+'/env/bin/python','-B','-c',cleanup_schedule_verify,site,scheduled_id],'VERIFY')
@@ -2843,7 +2910,7 @@ print('CCPC_HTTP_PRIVATE_BRIDGE_CLEANUP_PASS',flush=True)
 print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
 """
                         compile(http_code,'<restored-http-auth>','exec')
-                        http_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',http_code,restore,*redis_ids[2:]],cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=420)
+                        http_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',http_code,restore,*redis_ids[2:]],cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=540)
                         for line in http_result.stdout.splitlines():
                             if re.fullmatch(r'CCPC_HTTP_(?:STAGE_(?:INIT|CLIENT)|(?:LOGIN|IDENTITY|RESOURCE)_STATUS_[1-5][0-9]{2})',line):
                                 print(line,flush=True)
@@ -2857,7 +2924,7 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_NATIVE_(?:STAGE_(?:SUBMIT|WORKER|VERIFY)_(?:PASS|FAIL)|DIAG_(?:CCPC_ENABLED_GUARD|CCPC_ENABLED_SELECT|CCPC_ENABLED_DUPLICATE|CCPC_ENABLED_QUEUE|CCPC_ENABLED_RESTORE|LOOP_RUNNING|LOOP_EXITED|SyntaxError|NameError|FileNotFoundError|RuntimeError|ValidationError|PermissionError|AuthenticationError|AssertionError|KeyError|TypeError|ValueError|ImportError|ModuleNotFoundError|AttributeError|NoSuchJobError|ConnectionError|OperationalError))',line):
                                 print(line,flush=True)
-                            elif line in ('CCPC_HTTP_BRIDGE_NATIVE_WRITE_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_GUARD_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_NO_ENQUEUE_PASS','CCPC_HTTP_BRIDGE_PENDING_SITE_PASS','CCPC_HTTP_BRIDGE_CLEANUP_TARGET_PASS','CCPC_HTTP_BRIDGE_CLEANUP_DRAIN_PASS','CCPC_HTTP_BRIDGE_SCHEDULED_JOB_PASS','CCPC_HTTP_BRIDGE_PERIODIC_SELECTION_PASS','CCPC_HTTP_BRIDGE_PERIODIC_EXECUTION_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_LOCK_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_LOOP_STOP_PASS','CCPC_HTTP_BRIDGE_LOOP_TICK_PASS','CCPC_HTTP_BRIDGE_SCHEDULE_FIXTURE_CLEANUP_PASS','CCPC_HTTP_BRIDGE_ENABLED_SELECTION_PASS'):
+                            elif line in ('CCPC_HTTP_BRIDGE_NATIVE_WRITE_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_GUARD_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_NO_ENQUEUE_PASS','CCPC_HTTP_BRIDGE_PENDING_SITE_PASS','CCPC_HTTP_BRIDGE_CLEANUP_TARGET_PASS','CCPC_HTTP_BRIDGE_CLEANUP_DRAIN_PASS','CCPC_HTTP_BRIDGE_SCHEDULED_JOB_PASS','CCPC_HTTP_BRIDGE_PERIODIC_SELECTION_PASS','CCPC_HTTP_BRIDGE_PERIODIC_EXECUTION_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_LOCK_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_LOOP_STOP_PASS','CCPC_HTTP_BRIDGE_LOOP_TICK_PASS','CCPC_HTTP_BRIDGE_SCHEDULE_FIXTURE_CLEANUP_PASS','CCPC_HTTP_BRIDGE_ENABLED_SELECTION_PASS','CCPC_HTTP_BRIDGE_AUTO_READY_PASS','CCPC_HTTP_BRIDGE_AUTO_QUEUE_PASS','CCPC_HTTP_BRIDGE_AUTO_RESTORE_PASS','CCPC_HTTP_BRIDGE_AUTO_EXECUTION_PASS'):
                                 print(line,flush=True)
                             elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS','CCPC_HTTP_NGINX_PASS','CCPC_HTTP_CONTAINER_BACKEND_PASS','CCPC_HTTP_CONTAINER_BACKEND_STOP_PASS','CCPC_HTTP_CONTAINER_PROXY_PASS','CCPC_HTTP_CONTAINER_PROXY_STOP_PASS','CCPC_HTTP_PRIVATE_BRIDGE_PASS','CCPC_HTTP_PRIVATE_BRIDGE_CLEANUP_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_DETACHED_PASS','CCPC_HTTP_BRIDGE_RESTORED_AUTH_PASS','CCPC_HTTP_BRIDGE_RESTORED_CONFIG_PASS','CCPC_HTTP_BRIDGE_RESTORED_INGRESS_PASS','CCPC_HTTP_BRIDGE_RESTORED_INGRESS_STOP_PASS','CCPC_HTTP_BRIDGE_RESTORED_RQ_PASS','CCPC_HTTP_BRIDGE_NATIVE_JOB_PASS'):
                                 print(line,flush=True)
