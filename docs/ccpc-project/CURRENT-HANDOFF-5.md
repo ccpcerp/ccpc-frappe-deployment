@@ -1,3 +1,7 @@
+## 2026-12-20 — Gunicorn accepted; worker recycling candidate
+
+Native 50566367012 and regression 50566366997 passed on 8dc41cedab4bee8bcf263e1c8cce2135f53ca9d7; actual logs confirm CCPC_HTTP_GUNICORN_PASS and CCPC_HTTP_GUNICORN_STOP_PASS. Candidate d32f00e8793c2c15c625349598c3e32b1428e5c0 uses two Gunicorn workers with max_requests=1 and four consecutive authenticated protected-resource reads, logout and denial. Worker recycling configured but individual PIDs not independently observed. Pending acceptance; not Docker/nginx ingress. No live changes.
+
 ## 2026-12-20 — Loopback HTTP accepted; Gunicorn candidate
 
 Native 50562432390 and regression 50562432503 passed on 838aa4a3f1950b22b9ef179e8f6a7c7516af07b9; actual logs confirm CCPC_HTTP_LOOPBACK_PASS and enhanced Redis isolation. Candidate 8dc41cedab4bee8bcf263e1c8cce2135f53ca9d7 starts pinned bench Gunicorn with one worker and inherited ephemeral loopback socket, tests anonymous denial, login, protected resource, logout and denial, requires graceful exit. Private subprocess output discarded; failure diagnostics limited. Pending acceptance; not yet Docker/nginx ingress. No live changes.
