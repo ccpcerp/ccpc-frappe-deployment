@@ -1,3 +1,7 @@
+## 2026-12-20 — Restored Docker backend failure; bounded diagnostics
+
+Native 50593706963 failed on 1a243064132cb2f9a6c435a5bbc8bb04b1af5ed7; regression 50593706942 passed. Actual logs confirm all previous HTTP markers through GUNICORN_STOP_PASS, no container backend PASS; precise cause withheld. Candidate f1a072eec8b22cb0191e4afed87268641b26300d adds allowlisted stage markers, readiness/login status, container state/exit code and fixed diagnostic class tokens from private logs, plus subprocess exception classification. No raw response or logs published. Pending diagnosis; no functional fix claimed. No live changes.
+
 ## 2026-12-20 — Runtime order accepted; restored Docker backend candidate
 
 Native 50588820143 passed on ac2e43e230b16c442978b982aa6be493a43382bb, all workflow steps including image cache publication passed. Candidate 1a243064132cb2f9a6c435a5bbc8bb04b1af5ed7 runs verified immutable app image as runner UID/GID with cap-drop ALL and no-new-privileges, private host loopback Gunicorn, mounts only synthetic restored sites/logs, uses existing independent DB and Redis endpoints, verifies anonymous denial/login/resource/logout/denial and graceful exit, removes exact container ID. Pending acceptance. Host networking and port race remain intermediate limitations; next internal bridge and container-to-container ingress. No live changes.
