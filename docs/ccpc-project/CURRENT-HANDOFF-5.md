@@ -1,3 +1,7 @@
+## 2026-12-20 — OCI execution permission; runtime UID alignment
+
+Native 50598285292 failed on bd09b085c068176d81491af26be0659baf2ff483; regression 50598285252 passed. CREATED marker passed, START_EXIT_1 with PERMISSION/EXEC/OCI. Candidate 8032969921f43795f66506a807a99a6be0d0bb5e matches previously accepted populated Docker UID/GID 1000:1000 and grants named UID ACLs only on disposable restored sites/logs, checks path and symlinks. Root cause hypothesis, not confirmed; setfacl availability and ACL behavior pending. No root container or privilege relaxation. No live changes.
+
 ## 2026-12-20 — Docker exit 126 permission failure; safer startup candidate
 
 Native 50596889218 failed on 26d3e1193468cc2506328fb00a5f2908d03c1bc5; regression 50596889203 passed. Actual markers CREATE_EXIT_126 and CREATE_DIAG_PERMISSION. Candidate bd09b085c068176d81491af26be0659baf2ff483 separates docker create/start with exact ID finally cleanup, uses verified env/bin/python -m gunicorn rather than executable wrapper, starts from image bench directory and Gunicorn --chdir sites. Preserves nonroot UID/GID, cap drop and no-new-privileges. Adds fixed start diagnostic tokens. Exact permission root cause not established; candidate tests wrapper/workdir hypotheses. No live changes.
