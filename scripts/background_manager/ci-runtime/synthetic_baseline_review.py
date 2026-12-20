@@ -359,7 +359,7 @@ def run():
         redis_ids=[]
         try:
             endpoints=[]
-            for purpose in ('cache','queue'):
+            for purpose in ('cache','queue','restore-cache','restore-queue'):
                 rid=subprocess.check_output(docker+['run','-d','--rm','--network','bridge',
                     '--publish','127.0.0.1::6379','--label','ccpc.ci.baseline='+purpose,
                     image,'redis-server','--save','','--appendonly','no'],
@@ -382,7 +382,7 @@ def run():
                     raise RuntimeError('Isolated Redis readiness failed')
                 need(subprocess.check_output(docker+['exec',rid,'redis-cli','DBSIZE'],
                     text=True,timeout=5).strip()=='0','Isolated Redis not empty')
-            need(len(set(endpoints))==2,'Redis endpoints overlap')
+            need(len(set(endpoints))==4,'Redis endpoints overlap')
             with tempfile.TemporaryDirectory(prefix='native-site-',dir=root) as temp:
                 # Frappe's bench-level logger uses ../logs relative to sites.
                 # Keep both directories within the private temporary tree;
@@ -1850,7 +1850,15 @@ finally:
                         (restore_sites/'apps.txt').write_text('frappe\nerpnext\n')
                         for rel in ('public/files','private/files','private/backups','locks','logs'):
                             (restore_site/rel).mkdir(parents=True,exist_ok=True)
-                        write_config(restore_sites/'common_site_config.json',dict(redis_cache=endpoints[0],redis_queue=endpoints[1],redis_socketio=endpoints[1],developer_mode=0))
+                        # Dedicated Redis processes for the restored site; never reuse target cache/queue.
+                        write_config(restore_sites/'common_site_config.json',dict(redis_cache=endpoints[2],redis_queue=endpoints[3],redis_socketio=endpoints[3],developer_mode=0))
+                        for rid in redis_ids[2:]:
+                            need(subprocess.check_output(docker+['exec',rid,'redis-cli','DBSIZE'],text=True,timeout=5).strip()=='0','Restore Redis not empty before native initialization')
+                        def redis_fingerprint(rid):
+                            # Redis DEBUG DIGEST is disabled by default; use private
+                            # key inventory only, never log key names or values.
+                            return subprocess.check_output(docker+['exec',rid,'redis-cli','--scan'],timeout=10).splitlines()
+                        target_keys=[sorted(redis_fingerprint(rid)) for rid in redis_ids[:2]]
                         write_config(restore_site/'site_config.json',dict(db_name=restore,db_user=restore_account,db_password=restore_password,db_type='mariadb',db_host='127.0.0.1',db_port=3306,developer_mode=0,pause_scheduler=1,disable_scheduler=1))
                         account_code="""import sys,secrets
 import frappe
@@ -2235,6 +2243,11 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                                 print('CCPC_HTTP_EXCEPTION_'+match.group(1),flush=True)
                         need(http_result.returncode==0 and 'CCPC_RESTORED_HTTP_AUTH_PASS' in http_result.stdout.splitlines(),'Restored HTTP authentication failed; private response withheld')
                         print('PASS: restored site WSGI login, authenticated identity and User resource read',flush=True)
+                        # Existing target key inventory must not acquire restore keys.
+                        for rid,prior in zip(redis_ids[:2],target_keys):
+                            need(set(redis_fingerprint(rid)).issubset(set(prior)),'Unexpected target Redis keys during restore')
+                        need(bool(redis_fingerprint(redis_ids[2])),'Restored cache was not exercised')
+                        print('PASS: dedicated restored Redis endpoints, empty initial state and no new target keys',flush=True)
                     finally:
                         root_private('DROP USER '+restore_identity+';')
                     rejected(restored_login(restore),(1045,),'Revoked restore credential still authenticates')
