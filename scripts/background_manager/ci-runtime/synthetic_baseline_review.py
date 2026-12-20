@@ -2497,6 +2497,48 @@ try:
 finally:
     subprocess.run(docker+['rm','-f',rid],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=15,check=True)
 print('CCPC_HTTP_CONTAINER_BACKEND_STOP_PASS',flush=True)
+# Verify private bridge DNS, membership and HTTP with the same immutable images
+# before attaching any database or Redis service to a new network.
+import json
+bridge_name='ccpc-restore-'+secrets.token_hex(8)
+bridge_id=subprocess.check_output(docker+['network','create','--driver','bridge','--internal',bridge_name],text=True,timeout=20).strip()
+assert re.fullmatch('[0-9a-f]{64}',bridge_id)
+bridge_containers=[]
+try:
+    with tempfile.TemporaryDirectory(prefix='ccpc-bridge-proxy-') as tmp:
+        config=Path(tmp)/'nginx.conf'
+        config.write_text('pid /tmp/nginx.pid; error_log stderr; events {} http { access_log off; client_body_temp_path /tmp/client; proxy_temp_path /tmp/proxy; fastcgi_temp_path /tmp/fastcgi; uwsgi_temp_path /tmp/uwsgi; scgi_temp_path /tmp/scgi; server { listen 8080; location / { proxy_pass http://backend:8000; } } }')
+        config.chmod(0o644)
+        def bridge_create(args):
+            cid=subprocess.check_output(docker+['create','--network',bridge_name,'--cap-drop','ALL','--security-opt','no-new-privileges','--read-only']+args,text=True,timeout=30).strip()
+            assert re.fullmatch('[0-9a-f]{64}',cid)
+            bridge_containers.append(cid)
+            return cid
+        # No site files, credentials or service endpoints are mounted in this gate.
+        backend=bridge_create(['--network-alias','backend','--user','1000:1000','--workdir',bench_root,'--entrypoint',bench_root+'/env/bin/python',image,'-B','-c',"from http.server import BaseHTTPRequestHandler,HTTPServer; H=type('H',(BaseHTTPRequestHandler,),{'do_GET':lambda self:(self.send_response(200),self.end_headers(),self.wfile.write(b'ccpc-bridge-ok'))}); HTTPServer(('0.0.0.0',8000),H).serve_forever()"])
+        subprocess.run(docker+['start',backend],capture_output=True,check=True,timeout=30)
+        proxy=bridge_create(['--network-alias','frontend','--user','101:101','--tmpfs','/tmp:rw,noexec,nosuid,nodev,mode=1777','--mount','type=bind,src='+str(config)+',dst=/etc/nginx/nginx.conf,readonly','--entrypoint','/usr/sbin/nginx',proxy_image,'-g','daemon off;'])
+        subprocess.run(docker+['start',proxy],capture_output=True,check=True,timeout=30)
+        net,=json.loads(subprocess.check_output(docker+['network','inspect',bridge_id],timeout=10))
+        assert net['Id']==bridge_id and net['Internal'] and net['Driver']=='bridge'
+        assert set(net['Containers'])=={backend,proxy}
+        for cid in bridge_containers:
+            obj,=json.loads(subprocess.check_output(docker+['inspect',cid],timeout=10))
+            assert obj['State']['Running'] and set(obj['NetworkSettings']['Networks'])=={bridge_name}
+            assert not obj['HostConfig']['PortBindings']
+        for _ in range(30):
+            check=subprocess.run(docker+['exec',backend,bench_root+'/env/bin/python','-B','-c',"import urllib.request; assert urllib.request.urlopen('http://frontend:8080/',timeout=2).read()==b'ccpc-bridge-ok'"],capture_output=True,timeout=5)
+            if check.returncode==0:
+                break
+            time.sleep(.25)
+        else:
+            raise RuntimeError('Private bridge HTTP failed')
+        print('CCPC_HTTP_PRIVATE_BRIDGE_PASS',flush=True)
+finally:
+    for cid in reversed(bridge_containers):
+        subprocess.run(docker+['rm','-f',cid],capture_output=True,check=True,timeout=15)
+    subprocess.run(docker+['network','rm',bridge_id],capture_output=True,check=True,timeout=15)
+print('CCPC_HTTP_PRIVATE_BRIDGE_CLEANUP_PASS',flush=True)
 print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
 """
                         compile(http_code,'<restored-http-auth>','exec')
@@ -2510,7 +2552,7 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_BACKEND_(?:STAGE_(?:INIT|CREATE|CREATED|STARTED|READY)|(?:READY|LOGIN)_STATUS_[0-9]{1,3}|STATE (?:created|running|exited|dead|restarting) [0-9]{1,3}|DIAG (?:PermissionError|ModuleNotFoundError|FileNotFoundError|OperationalError|TypeError|KeyError|Worker failed to boot|Address already in use))',line):
                                 print(line,flush=True)
-                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS','CCPC_HTTP_NGINX_PASS','CCPC_HTTP_CONTAINER_BACKEND_PASS','CCPC_HTTP_CONTAINER_BACKEND_STOP_PASS','CCPC_HTTP_CONTAINER_PROXY_PASS','CCPC_HTTP_CONTAINER_PROXY_STOP_PASS'):
+                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS','CCPC_HTTP_NGINX_PASS','CCPC_HTTP_CONTAINER_BACKEND_PASS','CCPC_HTTP_CONTAINER_BACKEND_STOP_PASS','CCPC_HTTP_CONTAINER_PROXY_PASS','CCPC_HTTP_CONTAINER_PROXY_STOP_PASS','CCPC_HTTP_PRIVATE_BRIDGE_PASS','CCPC_HTTP_PRIVATE_BRIDGE_CLEANUP_PASS'):
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_FRAME frappe/[A-Za-z0-9_/]+[.]py [0-9]{1,6} (?:[A-Za-z_][A-Za-z0-9_]*|<module>)',line):
                                 print(line,flush=True)
