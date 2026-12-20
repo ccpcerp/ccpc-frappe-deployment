@@ -2385,7 +2385,14 @@ with socket.socket() as probe:
 root=Path.cwd()
 bench_root='/home/frappe/frappe-bench'
 print('CCPC_HTTP_BACKEND_STAGE_CREATE',flush=True)
-rid=subprocess.check_output(docker+['run','-d','--network','host','--cap-drop','ALL','--security-opt','no-new-privileges','--user',str(os.getuid())+':'+str(os.getgid()),'--env','HOME=/tmp','--mount','type=bind,src='+str(root)+',dst='+bench_root+'/sites','--mount','type=bind,src='+str(root.parent/'logs')+',dst='+bench_root+'/logs','--workdir',bench_root+'/sites','--entrypoint',bench_root+'/env/bin/gunicorn',image,'--bind','127.0.0.1:'+str(backend_port),'--workers','1','--timeout','30','frappe.app:application'],text=True,stderr=subprocess.DEVNULL,timeout=30).strip()
+created=subprocess.run(docker+['run','-d','--network','host','--cap-drop','ALL','--security-opt','no-new-privileges','--user',str(os.getuid())+':'+str(os.getgid()),'--env','HOME=/tmp','--mount','type=bind,src='+str(root)+',dst='+bench_root+'/sites','--mount','type=bind,src='+str(root.parent/'logs')+',dst='+bench_root+'/logs','--workdir',bench_root+'/sites','--entrypoint',bench_root+'/env/bin/gunicorn',image,'--bind','127.0.0.1:'+str(backend_port),'--workers','1','--timeout','30','frappe.app:application'],text=True,capture_output=True,timeout=30)
+if created.returncode:
+    print('CCPC_HTTP_BACKEND_CREATE_EXIT_'+str(created.returncode),flush=True)
+    for token,kind in (('invalid mount config','MOUNT_CONFIG'),('bind source path does not exist','MOUNT_MISSING'),('permission denied','PERMISSION'),('no such file or directory','FILE_MISSING'),('unable to find user','USER'),('executable file not found','EXECUTABLE'),('address already in use','ADDRESS'),('no such image','IMAGE'),('invalid reference format','IMAGE_FORMAT'),('OCI runtime create failed','OCI'),('not a directory','NOT_DIRECTORY')):
+        if token in created.stderr.lower():
+            print('CCPC_HTTP_BACKEND_CREATE_DIAG_'+kind,flush=True)
+    raise RuntimeError('Container backend creation failed')
+rid=created.stdout.strip()
 assert re.fullmatch('[0-9a-f]{64}',rid)
 print('CCPC_HTTP_BACKEND_STAGE_CREATED',flush=True)
 try:
@@ -2435,6 +2442,8 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                         http_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',http_code,restore],cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=300)
                         for line in http_result.stdout.splitlines():
                             if re.fullmatch(r'CCPC_HTTP_(?:STAGE_(?:INIT|CLIENT)|(?:LOGIN|IDENTITY|RESOURCE)_STATUS_[1-5][0-9]{2})',line):
+                                print(line,flush=True)
+                            elif re.fullmatch(r'CCPC_HTTP_BACKEND_CREATE_(?:EXIT_[0-9]{1,3}|DIAG_(?:MOUNT_CONFIG|MOUNT_MISSING|PERMISSION|FILE_MISSING|USER|EXECUTABLE|ADDRESS|IMAGE|IMAGE_FORMAT|OCI|NOT_DIRECTORY))',line):
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_BACKEND_(?:STAGE_(?:INIT|CREATE|CREATED|READY)|(?:READY|LOGIN)_STATUS_[0-9]{1,3}|STATE (?:created|running|exited|dead|restarting) [0-9]{1,3}|DIAG (?:PermissionError|ModuleNotFoundError|FileNotFoundError|OperationalError|TypeError|KeyError|Worker failed to boot|Address already in use))',line):
                                 print(line,flush=True)
