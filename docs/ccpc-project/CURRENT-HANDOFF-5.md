@@ -1,3 +1,7 @@
+## 2026-12-20 — Native worker submission and process pass; result lookup correction
+
+Native 50619652881 job 156194156036 failed at VERIFY with NoSuchJobError after SUBMIT_PASS and WORKER_PASS; regression 50619652879 passed. Prior ingress/auth/RQ markers passed. Candidate d5a2d1556a18d20d181d79394a37101b5d2b5649 replaces guessed job ID with unique suffix match in actual finished registry, asserts exactly one match and restored site identity in job kwargs, retains expected result and queue drain checks. Worker process success alone does not prove job success; native job acceptance remains pending. No live changes. Runs: []
+
 ## 2026-12-20 — Native worker correction
 
 Native run 50618208245 job 156189684914 failed after BRIDGE_RESTORED_RQ_PASS with CalledProcessError; prior ingress/auth/RQ passed. Exact failing subprocess was not exposed. Candidate 5566de99967dad466ed13e2fa70e44005140b11f uses standard short queue with empty preflight, explicit Administrator context, bounded submit/worker/verify markers and allowlisted exception classes. Custom queue incompatibility is a hypothesis, not verified root cause. No scheduler or live changes. Runs: [{"id":50619652881,"name":"CCPC native background processing review","status":"in_progress"},{"id":50619652879,"name":"CCPC background processing review","status":"in_progress"}]
