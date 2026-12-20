@@ -2623,6 +2623,12 @@ try:
                 # worker, using the restored site's own database credentials.
                 def native_checked(args,stage):
                     result=subprocess.run(args,capture_output=True,text=True,timeout=30)
+                    for marker in ('CCPC_SCHED_INACTIVE_FAIL','CCPC_SCHED_QUEUE_CHANGED'):
+                        if marker in result.stderr:
+                            print('CCPC_HTTP_NATIVE_DIAG_'+marker,flush=True)
+                    for line in result.stdout.splitlines():
+                        if re.fullmatch(r'CCPC_SCHED_PREEXISTING_[0-9]{1,6}',line):
+                            print('CCPC_HTTP_NATIVE_DIAG_'+line,flush=True)
                     if result.returncode:
                         for kind in ('ValidationError','PermissionError','AuthenticationError','AssertionError','KeyError','TypeError','ValueError','ImportError','ModuleNotFoundError','AttributeError','NoSuchJobError','ConnectionError','OperationalError'):
                             if kind in result.stderr or kind in result.stdout:
@@ -2674,7 +2680,7 @@ try:
                 print('CCPC_HTTP_BRIDGE_SCHEDULER_GUARD_PASS',flush=True)
                 # Invoke the real scheduler's guarded enqueue path while
                 # disabled. Compare all standard queue counts before/after.
-                scheduler_negative="import frappe,sys; from frappe.utils.scheduler import enqueue_events_for_site,is_scheduler_inactive; from frappe.utils.background_jobs import get_queue; frappe.init(sys.argv[1],sites_path='.'); frappe.connect(); assert is_scheduler_inactive(); before={n:get_queue(n).count for n in ('short','default','long')}; assert not any(before.values()); frappe.destroy(); enqueue_events_for_site(sys.argv[1]); frappe.init(sys.argv[1],sites_path='.'); frappe.connect(); assert is_scheduler_inactive(); assert {n:get_queue(n).count for n in before}==before; frappe.destroy()"
+                scheduler_negative="import frappe,sys; from frappe.utils.scheduler import enqueue_events_for_site,is_scheduler_inactive; from frappe.utils.background_jobs import get_queue; frappe.init(sys.argv[1],sites_path='.'); frappe.connect(); assert is_scheduler_inactive(); before={n:tuple(get_queue(n).job_ids) for n in ('short','default','long')}; print('CCPC_SCHED_PREEXISTING_'+str(sum(map(len,before.values()))),flush=True); frappe.destroy(); enqueue_events_for_site(sys.argv[1]); frappe.init(sys.argv[1],sites_path='.'); frappe.connect(); assert is_scheduler_inactive(), 'CCPC_SCHED_INACTIVE_FAIL'; after={n:tuple(get_queue(n).job_ids) for n in before}; assert after==before, 'CCPC_SCHED_QUEUE_CHANGED'; frappe.destroy()"
                 native_checked(docker+['exec','--workdir',bench_root+'/sites',app_id,bench_root+'/env/bin/python','-B','-c',scheduler_negative,site],'VERIFY')
                 print('CCPC_HTTP_BRIDGE_SCHEDULER_NO_ENQUEUE_PASS',flush=True)
                 subprocess.run(docker+['stop','-t','15',app_id],capture_output=True,check=True,timeout=25)
@@ -2710,6 +2716,8 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_BACKEND_CREATE_(?:EXIT_[0-9]{1,3}|DIAG_(?:MOUNT_CONFIG|MOUNT_MISSING|PERMISSION|FILE_MISSING|USER|EXECUTABLE|ADDRESS|IMAGE|IMAGE_FORMAT|OCI|NOT_DIRECTORY))',line):
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_BACKEND_(?:STAGE_(?:INIT|CREATE|CREATED|STARTED|READY)|(?:READY|LOGIN)_STATUS_[0-9]{1,3}|STATE (?:created|running|exited|dead|restarting) [0-9]{1,3}|DIAG (?:PermissionError|ModuleNotFoundError|FileNotFoundError|OperationalError|TypeError|KeyError|Worker failed to boot|Address already in use))',line):
+                                print(line,flush=True)
+                            elif re.fullmatch(r'CCPC_HTTP_NATIVE_DIAG_CCPC_SCHED_(?:INACTIVE_FAIL|QUEUE_CHANGED|PREEXISTING_[0-9]{1,6})',line):
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_NATIVE_(?:STAGE_(?:SUBMIT|WORKER|VERIFY)_(?:PASS|FAIL)|DIAG_(?:ValidationError|PermissionError|AuthenticationError|AssertionError|KeyError|TypeError|ValueError|ImportError|ModuleNotFoundError|AttributeError|NoSuchJobError|ConnectionError|OperationalError))',line):
                                 print(line,flush=True)
