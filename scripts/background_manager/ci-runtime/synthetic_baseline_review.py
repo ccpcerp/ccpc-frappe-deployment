@@ -2612,6 +2612,13 @@ try:
                 subprocess.run(docker+['rm',ingress],capture_output=True,check=True,timeout=15)
                 bridge_containers.remove(ingress)
                 print('CCPC_HTTP_BRIDGE_RESTORED_INGRESS_STOP_PASS',flush=True)
+                # Exercise the restored site's actual RQ connection with a
+                # unique isolated queue and a harmless deterministic job.
+                # Burst mode exits after processing; no scheduler is started.
+                queue_name='ccpc-restore-probe-'+secrets.token_hex(8)
+                rq_probe="import redis,sys; from rq import Queue,SimpleWorker; from rq.job import Job; from rq.registry import FinishedJobRegistry; from operator import add; conn=redis.Redis(host='restore-queue',socket_timeout=5); q=Queue(sys.argv[1],connection=conn); assert q.count==0; job=q.enqueue(add,19,23,result_ttl=60); assert q.count==1; w=SimpleWorker([q],connection=conn); assert w.work(burst=True,with_scheduler=False); job.refresh(); assert job.is_finished and job.return_value()==42 and q.count==0; FinishedJobRegistry(queue=q).remove(job,delete_job=True); assert q.count==0"
+                subprocess.run(docker+['exec',app_id,bench_root+'/env/bin/python','-B','-c',rq_probe,queue_name],capture_output=True,check=True,timeout=60)
+                print('CCPC_HTTP_BRIDGE_RESTORED_RQ_PASS',flush=True)
                 subprocess.run(docker+['stop','-t','15',app_id],capture_output=True,check=True,timeout=25)
                 assert subprocess.check_output(docker+['inspect','--format','{{.State.ExitCode}}',app_id],text=True,timeout=10).strip()=='0'
             finally:
@@ -2646,7 +2653,7 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_BACKEND_(?:STAGE_(?:INIT|CREATE|CREATED|STARTED|READY)|(?:READY|LOGIN)_STATUS_[0-9]{1,3}|STATE (?:created|running|exited|dead|restarting) [0-9]{1,3}|DIAG (?:PermissionError|ModuleNotFoundError|FileNotFoundError|OperationalError|TypeError|KeyError|Worker failed to boot|Address already in use))',line):
                                 print(line,flush=True)
-                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS','CCPC_HTTP_NGINX_PASS','CCPC_HTTP_CONTAINER_BACKEND_PASS','CCPC_HTTP_CONTAINER_BACKEND_STOP_PASS','CCPC_HTTP_CONTAINER_PROXY_PASS','CCPC_HTTP_CONTAINER_PROXY_STOP_PASS','CCPC_HTTP_PRIVATE_BRIDGE_PASS','CCPC_HTTP_PRIVATE_BRIDGE_CLEANUP_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_DETACHED_PASS','CCPC_HTTP_BRIDGE_RESTORED_AUTH_PASS','CCPC_HTTP_BRIDGE_RESTORED_CONFIG_PASS','CCPC_HTTP_BRIDGE_RESTORED_INGRESS_PASS','CCPC_HTTP_BRIDGE_RESTORED_INGRESS_STOP_PASS'):
+                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS','CCPC_HTTP_NGINX_PASS','CCPC_HTTP_CONTAINER_BACKEND_PASS','CCPC_HTTP_CONTAINER_BACKEND_STOP_PASS','CCPC_HTTP_CONTAINER_PROXY_PASS','CCPC_HTTP_CONTAINER_PROXY_STOP_PASS','CCPC_HTTP_PRIVATE_BRIDGE_PASS','CCPC_HTTP_PRIVATE_BRIDGE_CLEANUP_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_DETACHED_PASS','CCPC_HTTP_BRIDGE_RESTORED_AUTH_PASS','CCPC_HTTP_BRIDGE_RESTORED_CONFIG_PASS','CCPC_HTTP_BRIDGE_RESTORED_INGRESS_PASS','CCPC_HTTP_BRIDGE_RESTORED_INGRESS_STOP_PASS','CCPC_HTTP_BRIDGE_RESTORED_RQ_PASS'):
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_FRAME frappe/[A-Za-z0-9_/]+[.]py [0-9]{1,6} (?:[A-Za-z_][A-Za-z0-9_]*|<module>)',line):
                                 print(line,flush=True)
