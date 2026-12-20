@@ -1,3 +1,7 @@
+## 2026-12-20 — Correct runtime preparation order
+
+Native 50586961557 failed on 2504ad70b27ea1f73ff62928910ef551bee7b252: actual logs confirm exact immutable application/frontend images available, then RuntimeError: Not a pristine installed synthetic database. Native Data Import had already mutated the source fixture. Candidate ac2e43e230b16c442978b982aa6be493a43382bb moves native asynchronous fixture after restore, retaining image preparation before restore and original native-before-Docker lifecycle order. No guard weakened. Pending integration acceptance; then implement restored container backend. No live changes.
+
 ## 2026-12-20 — Docker nginx accepted; immutable runtime availability candidate
 
 Native 50584641318 and regression 50584641126 passed on 7fef488b43ba932e098ffc08aef4ae9c4d3d9116; actual logs confirm CCPC_HTTP_NGINX_PASS and prior worker markers. Candidate 2504ad70b27ea1f73ff62928910ef551bee7b252 moves synthetic restore rehearsal after verified runtime image build/load, checks exact app and frontend image IDs before rehearsal, raises step timeout to eight minutes. This is a prerequisite for restored container backend; no backend container added yet. Reordering after native background test may affect fixture assumptions and requires integration acceptance. Next adapt existing populated_docker_review.py internal bridge, exact network membership and private authenticated probe patterns to independent restored DB/Redis and site tree. No live changes.
