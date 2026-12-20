@@ -2586,6 +2586,32 @@ try:
                     raise RuntimeError('Private restored backend readiness failed')
                 subprocess.run(docker+['exec','-i',backend,bench_root+'/env/bin/python','-B','-c',auth_probe],input=fresh,text=True,capture_output=True,check=True,timeout=60)
                 print('CCPC_HTTP_BRIDGE_RESTORED_AUTH_PASS',flush=True)
+                # Route the same authenticated requests through a separate
+                # nonroot nginx container on the internal network.
+                ingress_config=Path(tmp)/'restored-nginx.conf'
+                ingress_config.write_text('pid /tmp/nginx.pid; error_log stderr; events {} http { access_log off; client_body_temp_path /tmp/client; proxy_temp_path /tmp/proxy; fastcgi_temp_path /tmp/fastcgi; uwsgi_temp_path /tmp/uwsgi; scgi_temp_path /tmp/scgi; server { listen 8080; location / { proxy_set_header Host $http_host; proxy_pass http://erpnext:8000; } } }')
+                ingress_config.chmod(0o644)
+                ingress=bridge_create(['--network-alias','restored-frontend','--user','101:101','--tmpfs','/tmp:rw,noexec,nosuid,nodev,mode=1777','--mount','type=bind,src='+str(ingress_config)+',dst=/etc/nginx/nginx.conf,readonly','--entrypoint','/usr/sbin/nginx',proxy_image,'-g','daemon off;'])
+                subprocess.run(docker+['start',ingress],capture_output=True,check=True,timeout=30)
+                net,=json.loads(subprocess.check_output(docker+['network','inspect',bridge_id],timeout=10))
+                assert net['Internal'] and set(net['Containers'])=={backend,proxy,app_id,ingress,*dependencies}
+                for cid in (app_id,ingress):
+                    obj,=json.loads(subprocess.check_output(docker+['inspect',cid],timeout=10))
+                    assert set(obj['NetworkSettings']['Networks'])=={bridge_name} and not obj['HostConfig']['PortBindings']
+                for _ in range(40):
+                    check=subprocess.run(docker+['exec',backend,bench_root+'/env/bin/python','-B','-c',ready_probe.replace('http://erpnext:8000','http://restored-frontend:8080')],capture_output=True,timeout=5)
+                    if check.returncode==0:
+                        break
+                    time.sleep(.25)
+                else:
+                    raise RuntimeError('Private restored ingress readiness failed')
+                subprocess.run(docker+['exec','-i',backend,bench_root+'/env/bin/python','-B','-c',auth_probe.replace('http://erpnext:8000','http://restored-frontend:8080')],input=fresh,text=True,capture_output=True,check=True,timeout=60)
+                print('CCPC_HTTP_BRIDGE_RESTORED_INGRESS_PASS',flush=True)
+                subprocess.run(docker+['stop','-t','15',ingress],capture_output=True,check=True,timeout=25)
+                assert subprocess.check_output(docker+['inspect','--format','{{.State.ExitCode}}',ingress],text=True,timeout=10).strip()=='0'
+                subprocess.run(docker+['rm',ingress],capture_output=True,check=True,timeout=15)
+                bridge_containers.remove(ingress)
+                print('CCPC_HTTP_BRIDGE_RESTORED_INGRESS_STOP_PASS',flush=True)
                 subprocess.run(docker+['stop','-t','15',app_id],capture_output=True,check=True,timeout=25)
                 assert subprocess.check_output(docker+['inspect','--format','{{.State.ExitCode}}',app_id],text=True,timeout=10).strip()=='0'
             finally:
@@ -2620,7 +2646,7 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_BACKEND_(?:STAGE_(?:INIT|CREATE|CREATED|STARTED|READY)|(?:READY|LOGIN)_STATUS_[0-9]{1,3}|STATE (?:created|running|exited|dead|restarting) [0-9]{1,3}|DIAG (?:PermissionError|ModuleNotFoundError|FileNotFoundError|OperationalError|TypeError|KeyError|Worker failed to boot|Address already in use))',line):
                                 print(line,flush=True)
-                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS','CCPC_HTTP_NGINX_PASS','CCPC_HTTP_CONTAINER_BACKEND_PASS','CCPC_HTTP_CONTAINER_BACKEND_STOP_PASS','CCPC_HTTP_CONTAINER_PROXY_PASS','CCPC_HTTP_CONTAINER_PROXY_STOP_PASS','CCPC_HTTP_PRIVATE_BRIDGE_PASS','CCPC_HTTP_PRIVATE_BRIDGE_CLEANUP_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_DETACHED_PASS','CCPC_HTTP_BRIDGE_RESTORED_AUTH_PASS','CCPC_HTTP_BRIDGE_RESTORED_CONFIG_PASS'):
+                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS','CCPC_HTTP_NGINX_PASS','CCPC_HTTP_CONTAINER_BACKEND_PASS','CCPC_HTTP_CONTAINER_BACKEND_STOP_PASS','CCPC_HTTP_CONTAINER_PROXY_PASS','CCPC_HTTP_CONTAINER_PROXY_STOP_PASS','CCPC_HTTP_PRIVATE_BRIDGE_PASS','CCPC_HTTP_PRIVATE_BRIDGE_CLEANUP_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_DETACHED_PASS','CCPC_HTTP_BRIDGE_RESTORED_AUTH_PASS','CCPC_HTTP_BRIDGE_RESTORED_CONFIG_PASS','CCPC_HTTP_BRIDGE_RESTORED_INGRESS_PASS','CCPC_HTTP_BRIDGE_RESTORED_INGRESS_STOP_PASS'):
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_FRAME frappe/[A-Za-z0-9_/]+[.]py [0-9]{1,6} (?:[A-Za-z_][A-Za-z0-9_]*|<module>)',line):
                                 print(line,flush=True)
