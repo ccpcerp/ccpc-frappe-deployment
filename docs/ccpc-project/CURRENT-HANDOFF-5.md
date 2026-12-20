@@ -1,3 +1,7 @@
+## 2026-12-20 — Worker recycling configuration accepted; PID observation candidate
+
+Native 50567603901 and regression 50567603896 passed on d32f00e8793c2c15c625349598c3e32b1428e5c0; actual logs confirm recycle, Gunicorn and stop PASS markers. Candidate 53dae136fcc6b605a3c7b28b4aafb88613f84f89 observes Linux master child PIDs around authenticated reads, requires at least three distinct observed workers and a new PID, bounded polling. Does not identify which PID served each request. Pending acceptance; Docker ingress remains next. No live changes.
+
 ## 2026-12-20 — Gunicorn accepted; worker recycling candidate
 
 Native 50566367012 and regression 50566366997 passed on 8dc41cedab4bee8bcf263e1c8cce2135f53ca9d7; actual logs confirm CCPC_HTTP_GUNICORN_PASS and CCPC_HTTP_GUNICORN_STOP_PASS. Candidate d32f00e8793c2c15c625349598c3e32b1428e5c0 uses two Gunicorn workers with max_requests=1 and four consecutive authenticated protected-resource reads, logout and denial. Worker recycling configured but individual PIDs not independently observed. Pending acceptance; not Docker/nginx ingress. No live changes.
