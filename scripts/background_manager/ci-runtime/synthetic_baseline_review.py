@@ -2743,6 +2743,35 @@ try:
                 periodic_verify=scheduled_verify.replace("==['Complete']","==['Complete','Complete']")
                 native_checked(docker+['exec','--workdir',bench_root+'/sites',app_id,bench_root+'/env/bin/python','-B','-c',periodic_verify,site,scheduled_id],'VERIFY')
                 print('CCPC_HTTP_BRIDGE_PERIODIC_EXECUTION_PASS',flush=True)
+                # Share a dedicated lock directory between two independent
+                # scheduler containers; no live scheduler configuration is used.
+                lock_dir=root/'ccpc-scheduler-lock-probe'
+                lock_dir.mkdir(mode=0o777)
+                lock_dir.chmod(0o777)
+                holder_code="import os,time; from filelock import FileLock; from pathlib import Path; p=Path('/ccpc-lock'); lock=FileLock(str(p/'scheduler_process')); lock.acquire(blocking=False); (p/'ready').touch(); time.sleep(90)"
+                contender_code="import frappe.utils.scheduler as s; from pathlib import Path; from filelock import FileLock,Timeout; p=Path('/ccpc-lock/scheduler_process'); s._get_scheduler_lock_file=lambda:str(p); assert s.is_schduler_process_running(); s.start_scheduler(); assert s.is_schduler_process_running()"
+                lock_args=['--network',bridge_name,'--cap-drop','ALL','--security-opt','no-new-privileges','--user','1000:1000','--env','HOME=/tmp','--mount','type=bind,src='+str(lock_dir)+',dst=/ccpc-lock','--workdir',bench_root+'/sites','--entrypoint',bench_root+'/env/bin/python',image,'-B','-c']
+                holder_id=subprocess.check_output(docker+['create']+lock_args+[holder_code],text=True,timeout=30).strip()
+                assert re.fullmatch('[0-9a-f]{64}',holder_id)
+                bridge_containers.append(holder_id)
+                subprocess.run(docker+['start',holder_id],capture_output=True,check=True,timeout=30)
+                for attempt in range(50):
+                    if (lock_dir/'ready').exists(): break
+                    time.sleep(0.2)
+                assert (lock_dir/'ready').exists()
+                contender_id=subprocess.check_output(docker+['create']+lock_args+[contender_code],text=True,timeout=30).strip()
+                assert re.fullmatch('[0-9a-f]{64}',contender_id)
+                bridge_containers.append(contender_id)
+                subprocess.run(docker+['start',contender_id],capture_output=True,check=True,timeout=30)
+                assert subprocess.check_output(docker+['wait',contender_id],text=True,timeout=20).strip()=='0'
+                subprocess.run(docker+['rm',contender_id],capture_output=True,check=True,timeout=15)
+                bridge_containers.remove(contender_id)
+                subprocess.run(docker+['stop','--time','2',holder_id],capture_output=True,check=True,timeout=15)
+                subprocess.run(docker+['rm',holder_id],capture_output=True,check=True,timeout=15)
+                bridge_containers.remove(holder_id)
+                release_code="from filelock import FileLock; lock=FileLock('/ccpc-lock/scheduler_process'); lock.acquire(blocking=False); lock.release()"
+                subprocess.run(docker+['run','--rm']+lock_args+[release_code],capture_output=True,check=True,timeout=20)
+                print('CCPC_HTTP_BRIDGE_SCHEDULER_LOCK_PASS',flush=True)
                 subprocess.run(docker+['stop','-t','15',app_id],capture_output=True,check=True,timeout=25)
                 assert subprocess.check_output(docker+['inspect','--format','{{.State.ExitCode}}',app_id],text=True,timeout=10).strip()=='0'
             finally:
@@ -2781,7 +2810,7 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_NATIVE_(?:STAGE_(?:SUBMIT|WORKER|VERIFY)_(?:PASS|FAIL)|DIAG_(?:ValidationError|PermissionError|AuthenticationError|AssertionError|KeyError|TypeError|ValueError|ImportError|ModuleNotFoundError|AttributeError|NoSuchJobError|ConnectionError|OperationalError))',line):
                                 print(line,flush=True)
-                            elif line in ('CCPC_HTTP_BRIDGE_NATIVE_WRITE_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_GUARD_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_NO_ENQUEUE_PASS','CCPC_HTTP_BRIDGE_PENDING_SITE_PASS','CCPC_HTTP_BRIDGE_CLEANUP_TARGET_PASS','CCPC_HTTP_BRIDGE_CLEANUP_DRAIN_PASS','CCPC_HTTP_BRIDGE_SCHEDULED_JOB_PASS','CCPC_HTTP_BRIDGE_PERIODIC_SELECTION_PASS','CCPC_HTTP_BRIDGE_PERIODIC_EXECUTION_PASS'):
+                            elif line in ('CCPC_HTTP_BRIDGE_NATIVE_WRITE_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_GUARD_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_NO_ENQUEUE_PASS','CCPC_HTTP_BRIDGE_PENDING_SITE_PASS','CCPC_HTTP_BRIDGE_CLEANUP_TARGET_PASS','CCPC_HTTP_BRIDGE_CLEANUP_DRAIN_PASS','CCPC_HTTP_BRIDGE_SCHEDULED_JOB_PASS','CCPC_HTTP_BRIDGE_PERIODIC_SELECTION_PASS','CCPC_HTTP_BRIDGE_PERIODIC_EXECUTION_PASS','CCPC_HTTP_BRIDGE_SCHEDULER_LOCK_PASS'):
                                 print(line,flush=True)
                             elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS','CCPC_HTTP_NGINX_PASS','CCPC_HTTP_CONTAINER_BACKEND_PASS','CCPC_HTTP_CONTAINER_BACKEND_STOP_PASS','CCPC_HTTP_CONTAINER_PROXY_PASS','CCPC_HTTP_CONTAINER_PROXY_STOP_PASS','CCPC_HTTP_PRIVATE_BRIDGE_PASS','CCPC_HTTP_PRIVATE_BRIDGE_CLEANUP_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_DETACHED_PASS','CCPC_HTTP_BRIDGE_RESTORED_AUTH_PASS','CCPC_HTTP_BRIDGE_RESTORED_CONFIG_PASS','CCPC_HTTP_BRIDGE_RESTORED_INGRESS_PASS','CCPC_HTTP_BRIDGE_RESTORED_INGRESS_STOP_PASS','CCPC_HTTP_BRIDGE_RESTORED_RQ_PASS','CCPC_HTTP_BRIDGE_NATIVE_JOB_PASS'):
                                 print(line,flush=True)
