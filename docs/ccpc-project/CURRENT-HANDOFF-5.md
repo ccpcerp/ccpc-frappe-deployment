@@ -1,3 +1,7 @@
+## 2026-12-20 — Docker exit 126 permission failure; safer startup candidate
+
+Native 50596889218 failed on 26d3e1193468cc2506328fb00a5f2908d03c1bc5; regression 50596889203 passed. Actual markers CREATE_EXIT_126 and CREATE_DIAG_PERMISSION. Candidate bd09b085c068176d81491af26be0659baf2ff483 separates docker create/start with exact ID finally cleanup, uses verified env/bin/python -m gunicorn rather than executable wrapper, starts from image bench directory and Gunicorn --chdir sites. Preserves nonroot UID/GID, cap drop and no-new-privileges. Adds fixed start diagnostic tokens. Exact permission root cause not established; candidate tests wrapper/workdir hypotheses. No live changes.
+
 ## 2026-12-20 — Docker run failure isolated
 
 Native 50595003262 failed on f1a072eec8b22cb0191e4afed87268641b26300d; regression 50595003269 passed. Actual logs show BACKEND_STAGE_INIT, BACKEND_STAGE_CREATE, CalledProcessError, no CREATED marker. Candidate 26d3e1193468cc2506328fb00a5f2908d03c1bc5 captures Docker run stderr privately and emits only exit code and fixed mount/permission/image/OCI diagnostic tokens. Pending root cause. Docker run may leave a failed container until hosted runner cleanup; improve exact ID cleanup with create/start split next. No live changes.
