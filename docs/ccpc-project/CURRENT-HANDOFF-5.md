@@ -1,3 +1,7 @@
+## 2026-12-20 — Native worker correction
+
+Native run 50618208245 job 156189684914 failed after BRIDGE_RESTORED_RQ_PASS with CalledProcessError; prior ingress/auth/RQ passed. Exact failing subprocess was not exposed. Candidate 5566de99967dad466ed13e2fa70e44005140b11f uses standard short queue with empty preflight, explicit Administrator context, bounded submit/worker/verify markers and allowlisted exception classes. Custom queue incompatibility is a hypothesis, not verified root cause. No scheduler or live changes. Runs: [{"id":50619652881,"name":"CCPC native background processing review","status":"in_progress"},{"id":50619652879,"name":"CCPC background processing review","status":"in_progress"}]
+
 ## 2026-12-20 — Restored RQ accepted; native queued read candidate
 
 Native 50615560588 (job 156181432952) and regression 50615560676 passed on 668942bbaffbeec805c9cd5b65cede59380cc584. Actual logs confirm BRIDGE_RESTORED_RQ_PASS and cleanup. Candidate e9fc200d657922acc722a3b681ae4aa82c872fa2 uses Frappe enqueue, unique queue/job, separate nonroot RQ Worker container, native frappe.client.get_value read, expected Administrator result, queue drain and exact worker removal. Custom queue compatibility, job ID namespace and return shape remain unverified until CI; no scheduler or business writes. Next inspect actual logs and correct any native API mismatch. No live changes. Runs: [{"id":50618208248,"name":"CCPC background processing review","status":"in_progress"},{"id":50618208245,"name":"CCPC native background processing review","status":"in_progress"}]
