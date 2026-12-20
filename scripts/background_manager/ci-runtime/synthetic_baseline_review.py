@@ -2555,6 +2555,46 @@ try:
             probe_code="import socket,redis; s=socket.create_connection(('database',3306),5); assert len(s.recv(4))==4; s.close(); assert redis.Redis(host='restore-cache',socket_timeout=5).ping(); assert redis.Redis(host='restore-queue',socket_timeout=5).ping()"
             subprocess.run(docker+['exec',backend,bench_root+'/env/bin/python','-B','-c',probe_code],capture_output=True,check=True,timeout=20)
             print('CCPC_HTTP_BRIDGE_DEPENDENCIES_PASS',flush=True)
+            # Use the real restored site, with only endpoint fields changed.
+            # Stop the application before restoring the original config bytes.
+            common_path=root/'common_site_config.json'
+            site_path=root/site/'site_config.json'
+            originals_config={p:p.read_bytes() for p in (common_path,site_path)}
+            app_id=None
+            try:
+                common=json.loads(originals_config[common_path])
+                settings=json.loads(originals_config[site_path])
+                assert settings['db_name']==sys.argv[1] and settings['db_host']=='127.0.0.1'
+                assert settings['pause_scheduler']==1 and settings['disable_scheduler']==1
+                common.update(redis_cache='redis://restore-cache:6379',redis_queue='redis://restore-queue:6379',redis_socketio='redis://restore-queue:6379')
+                settings['db_host']='database'
+                for path,value in ((common_path,common),(site_path,settings)):
+                    path.write_text(json.dumps(value))
+                app_id=subprocess.check_output(docker+['create','--network',bridge_name,'--network-alias','erpnext','--cap-drop','ALL','--security-opt','no-new-privileges','--user','1000:1000','--env','HOME=/tmp','--mount','type=bind,src='+str(root)+',dst='+bench_root+'/sites','--mount','type=bind,src='+str(root.parent/'logs')+',dst='+bench_root+'/logs','--workdir',bench_root,'--entrypoint',bench_root+'/env/bin/python',image,'-m','gunicorn','--chdir',bench_root+'/sites','--bind','0.0.0.0:8000','--workers','1','--timeout','30','frappe.app:application'],text=True,timeout=30).strip()
+                assert re.fullmatch('[0-9a-f]{64}',app_id)
+                subprocess.run(docker+['start',app_id],capture_output=True,check=True,timeout=30)
+                # Probe from the existing fixture, passing the synthetic password
+                # only via stdin, never Docker argv or logs.
+                auth_probe="import requests,sys,time; s=requests.Session(); s.trust_env=False; s.headers.update({'Host':'ci-restored.localhost'}); u='http://erpnext:8000'; p=sys.stdin.read(); r=s.get(u+'/api/resource/User/Administrator',timeout=5); assert r.status_code in (401,403); r=s.post(u+'/api/method/login',data={'usr':'Administrator','pwd':p},timeout=15); assert r.status_code==200 and r.json().get('message')=='Logged In'; r=s.get(u+'/api/resource/User/Administrator',timeout=15); assert r.status_code==200 and r.json()['data']['name']=='Administrator'; assert s.post(u+'/api/method/logout',timeout=15).status_code==200; assert s.get(u+'/api/resource/User/Administrator',timeout=5).status_code in (401,403)"
+                ready_probe="import requests; r=requests.get('http://erpnext:8000/api/resource/User/Administrator',headers={'Host':'ci-restored.localhost'},timeout=2); assert r.status_code in (401,403)"
+                for _ in range(40):
+                    check=subprocess.run(docker+['exec',backend,bench_root+'/env/bin/python','-B','-c',ready_probe],capture_output=True,timeout=5)
+                    if check.returncode==0:
+                        break
+                    time.sleep(.25)
+                else:
+                    raise RuntimeError('Private restored backend readiness failed')
+                subprocess.run(docker+['exec','-i',backend,bench_root+'/env/bin/python','-B','-c',auth_probe],input=fresh,text=True,capture_output=True,check=True,timeout=60)
+                print('CCPC_HTTP_BRIDGE_RESTORED_AUTH_PASS',flush=True)
+                subprocess.run(docker+['stop','-t','15',app_id],capture_output=True,check=True,timeout=25)
+                assert subprocess.check_output(docker+['inspect','--format','{{.State.ExitCode}}',app_id],text=True,timeout=10).strip()=='0'
+            finally:
+                if app_id is not None:
+                    subprocess.run(docker+['rm','-f',app_id],capture_output=True,check=True,timeout=15)
+                for path,value in originals_config.items():
+                    path.write_bytes(value)
+                    assert path.read_bytes()==value
+            print('CCPC_HTTP_BRIDGE_RESTORED_CONFIG_PASS',flush=True)
         finally:
             for cid in reversed(attached):
                 subprocess.run(docker+['network','disconnect',bridge_id,cid],capture_output=True,check=True,timeout=20)
@@ -2570,7 +2610,7 @@ print('CCPC_HTTP_PRIVATE_BRIDGE_CLEANUP_PASS',flush=True)
 print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
 """
                         compile(http_code,'<restored-http-auth>','exec')
-                        http_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',http_code,restore,*redis_ids[2:]],cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=300)
+                        http_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',http_code,restore,*redis_ids[2:]],cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=420)
                         for line in http_result.stdout.splitlines():
                             if re.fullmatch(r'CCPC_HTTP_(?:STAGE_(?:INIT|CLIENT)|(?:LOGIN|IDENTITY|RESOURCE)_STATUS_[1-5][0-9]{2})',line):
                                 print(line,flush=True)
@@ -2580,7 +2620,7 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_BACKEND_(?:STAGE_(?:INIT|CREATE|CREATED|STARTED|READY)|(?:READY|LOGIN)_STATUS_[0-9]{1,3}|STATE (?:created|running|exited|dead|restarting) [0-9]{1,3}|DIAG (?:PermissionError|ModuleNotFoundError|FileNotFoundError|OperationalError|TypeError|KeyError|Worker failed to boot|Address already in use))',line):
                                 print(line,flush=True)
-                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS','CCPC_HTTP_NGINX_PASS','CCPC_HTTP_CONTAINER_BACKEND_PASS','CCPC_HTTP_CONTAINER_BACKEND_STOP_PASS','CCPC_HTTP_CONTAINER_PROXY_PASS','CCPC_HTTP_CONTAINER_PROXY_STOP_PASS','CCPC_HTTP_PRIVATE_BRIDGE_PASS','CCPC_HTTP_PRIVATE_BRIDGE_CLEANUP_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_DETACHED_PASS'):
+                            elif line in ('CCPC_HTTP_ANONYMOUS_DENIED','CCPC_HTTP_WRONG_PASSWORD_DENIED','CCPC_HTTP_LOGOUT_REPLAY_DENIED','CCPC_HTTP_LOOPBACK_PASS','CCPC_HTTP_GUNICORN_PASS','CCPC_HTTP_GUNICORN_STOP_PASS','CCPC_HTTP_GUNICORN_RECYCLE_PASS','CCPC_HTTP_GUNICORN_PID_CHANGE_PASS','CCPC_HTTP_NGINX_PASS','CCPC_HTTP_CONTAINER_BACKEND_PASS','CCPC_HTTP_CONTAINER_BACKEND_STOP_PASS','CCPC_HTTP_CONTAINER_PROXY_PASS','CCPC_HTTP_CONTAINER_PROXY_STOP_PASS','CCPC_HTTP_PRIVATE_BRIDGE_PASS','CCPC_HTTP_PRIVATE_BRIDGE_CLEANUP_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_DETACHED_PASS','CCPC_HTTP_BRIDGE_RESTORED_AUTH_PASS','CCPC_HTTP_BRIDGE_RESTORED_CONFIG_PASS'):
                                 print(line,flush=True)
                             elif re.fullmatch(r'CCPC_HTTP_FRAME frappe/[A-Za-z0-9_/]+[.]py [0-9]{1,6} (?:[A-Za-z_][A-Za-z0-9_]*|<module>)',line):
                                 print(line,flush=True)
