@@ -1,3 +1,7 @@
+## 2026-12-20 — Docker nginx accepted; immutable runtime availability candidate
+
+Native 50584641318 and regression 50584641126 passed on 7fef488b43ba932e098ffc08aef4ae9c4d3d9116; actual logs confirm CCPC_HTTP_NGINX_PASS and prior worker markers. Candidate 2504ad70b27ea1f73ff62928910ef551bee7b252 moves synthetic restore rehearsal after verified runtime image build/load, checks exact app and frontend image IDs before rehearsal, raises step timeout to eight minutes. This is a prerequisite for restored container backend; no backend container added yet. Reordering after native background test may affect fixture assumptions and requires integration acceptance. Next adapt existing populated_docker_review.py internal bridge, exact network membership and private authenticated probe patterns to independent restored DB/Redis and site tree. No live changes.
+
 ## 2026-12-20 — Worker PID acceptance; Docker nginx ingress candidate
 
 Native 50570439816 and regression 50570439863 passed on 53dae136fcc6b605a3c7b28b4aafb88613f84f89; actual logs confirm PID change, recycle and graceful stop. Candidate 7fef488b43ba932e098ffc08aef4ae9c4d3d9116 uses pinned nginx base digest observed in runtime logs, hosted Linux Docker host networking with loopback-only listener, private config mount, native Gunicorn upstream, anonymous denial/login/resource/logout/denial and exact container cleanup. Pending acceptance. Port selection has bind race; not full bridge-network Docker backend or production config. No live changes.
