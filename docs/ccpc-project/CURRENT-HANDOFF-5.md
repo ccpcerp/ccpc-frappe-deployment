@@ -1,3 +1,7 @@
+## 2026-12-21 — Reusable database functional acceptance 5/5 PASS
+
+Run 50795933808 job 156757687192 SUCCESS actual log confirms cross-run accounts, HTTP authentication, Redis, executed background job and second DB unchanged; two restores/comparison 67.41 seconds. Five reusable database functional milestones accepted, not whole Phase 3 or production readiness. Commit f730f9f9285a2ac978f5395e7122e977f6297f43 increases public synthetic artifact retention to 30 days, readback verified. Runs: [{"id":50799423644,"name":"CCPC native background processing review","status":"in_progress"}]. Next verify refreshed artifact, pin consumer to new identity, measure end-to-end savings and integrate CCPC business tests; automatic selection and full cross-run Docker lifecycle not yet accepted. No live changes or paid services.
+
 ## 2026-12-21 — Cross-run native runtime PASS; HTTP and job execution launched
 
 Run 50793530231 job 156749477029 SUCCESS actual log confirms pinned apps, native accounts/authentication/cache/empty queues, second DB unchanged; restore/comparison 50.15 seconds. Commit 39fab40fb14c6329dbdfc88068f6cb156ed4ac3b adds in-process WSGI login and authenticated identity plus actual RQ SimpleWorker job execution. Workflow trigger 1c70d9ffa8e353a0ef1a1788b7779a43d28f9507 verified. Runs: [{"id":50795933808,"name":"CCPC cross-run ERPNext baseline review","status":"in_progress"}]. Reuse 4/5 pending final runtime acceptance; SimpleWorker is not full Docker worker lifecycle. Retention/refresh and end-to-end timing pending. No live changes.
