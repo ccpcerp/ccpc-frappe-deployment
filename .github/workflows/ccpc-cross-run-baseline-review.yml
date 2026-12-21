@@ -1,0 +1,105 @@
+name: CCPC cross-run ERPNext baseline review
+on:
+  push:
+    branches: [review/production-background-processing-2026-12-11]
+    paths: [.github/workflows/ccpc-cross-run-baseline-review.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  restore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CI_DB_ROOT_PASSWORD: ci-cross-run-${{ github.run_id }}-${{ github.run_attempt }}
+      CCPC_EXPECTED_PRODUCER_SHA: 15050e1d13dbfbd81013e285a1b0a2d75406aa1d
+      CCPC_EXPECTED_COLLATION: utf8mb4_unicode_ci
+    services:
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_ROOT_PASSWORD: ci-cross-run-${{ github.run_id }}-${{ github.run_attempt }}
+        ports:
+          - "127.0.0.1:3306:3306"
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Retrieve exact successful producer artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,io,zipfile
+          from pathlib import Path
+          repo='ccpcerp/ccpc-frappe-deployment'
+          base='https://api.github.com/repos/'+repo+'/actions/'
+          run_id=50790344499
+          artifact_id=17434600559
+          sha=os.environ['CCPC_EXPECTED_PRODUCER_SHA']
+          digest='142219ef42ea943155c3af15efa17c356a024e863403348cf237ce12d62a13a3'
+          def request(path):
+              return urllib.request.Request(base+path,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'})
+          def meta(path):
+              with urllib.request.urlopen(request(path),timeout=30) as r:
+                  return json.load(r)
+          run=meta('runs/'+str(run_id))
+          expected=dict(id=run_id,head_sha=sha,head_branch='review/production-background-processing-2026-12-11',event='push',status='completed',conclusion='success',run_attempt=1,path='.github/workflows/ccpc-native-background-review.yml')
+          if any(run.get(k)!=v for k,v in expected.items()) or any(run.get(k,{}).get('full_name')!=repo for k in ('repository','head_repository')):
+              raise ValueError('Producer mismatch')
+          a=meta('artifacts/'+str(artifact_id))
+          if any(a.get(k)!=v for k,v in dict(id=artifact_id,name='ccpc-public-synthetic-erpnext-baseline-v1',expired=False,size_in_bytes=840062,digest='sha256:'+digest).items()):
+              raise ValueError('Artifact mismatch')
+          w=a.get('workflow_run')
+          if not isinstance(w,dict) or any(w.get(k)!=v for k,v in dict(id=run_id,head_sha=sha,repository_id=1313391713,head_repository_id=1313391713).items()):
+              raise ValueError('Artifact producer mismatch')
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):
+                  return None
+          try:
+              urllib.request.build_opener(NoRedirect()).open(request('artifacts/'+str(artifact_id)+'/zip'),timeout=30)
+          except urllib.error.HTTPError as e:
+              if e.code!=302:
+                  raise
+              location=e.headers['Location']
+          else:
+              raise ValueError('Expected redirect')
+          if not location.startswith('https://'):
+              raise ValueError('Invalid redirect')
+          with urllib.request.urlopen(location,timeout=60) as r:
+              archive=r.read(840063)
+          if len(archive)!=840062 or hashlib.sha256(archive).hexdigest()!=digest:
+              raise ValueError('Archive mismatch')
+          expected_names={'schema.sql','reference.sql','global-defaults.sql','selected-singles.sql','selected-page-report-roles.sql','manifest.json','sequences.json'}
+          root=Path(os.environ['RUNNER_TEMP'])/'ccpc-cross-run-package'
+          root.mkdir(mode=0o700)
+          with zipfile.ZipFile(io.BytesIO(archive)) as z:
+              if set(z.namelist())!=expected_names or len(z.namelist())!=7 or any(not 0<i.file_size<=64*1024*1024 for i in z.infolist()):
+                  raise ValueError('Unexpected archive inventory')
+              for name in expected_names:
+                  with (root/name).open('xb') as out:
+                      out.write(z.read(name))
+                  (root/name).chmod(0o600)
+          manifest=(root/'manifest.json').read_bytes()
+          context=json.loads(manifest)['producer']
+          if context!={'GITHUB_REPOSITORY':repo,'GITHUB_SHA':sha,'GITHUB_RUN_ID':str(run_id),'GITHUB_RUN_ATTEMPT':'1','GITHUB_WORKFLOW_REF':repo+'/.github/workflows/ccpc-native-background-review.yml@refs/heads/review/production-background-processing-2026-12-11','GITHUB_EVENT_NAME':'push'}:
+              raise ValueError('Manifest producer mismatch')
+          # Manifest anchor derives from independently pinned archive digest.
+          with open(os.environ['GITHUB_ENV'],'a') as f:
+              f.write('CCPC_EXPECTED_MANIFEST_SHA256='+hashlib.sha256(manifest).hexdigest()+'\n')
+          print('PASS: exact full ERPNext archive, producer and manifest context verified')
+          PY
+      - name: Install MariaDB client if needed
+        run: |
+          if ! command -v mariadb >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y mariadb-client
+          fi
+      - name: Restore and compare two full ERPNext databases
+        env:
+          CCPC_CI_DB_ID: ${{ job.services.mariadb.id }}
+        run: |
+          python3 -I -B scripts/background_manager/ci-runtime/cross_run_baseline_restore.py "$RUNNER_TEMP/ccpc-cross-run-package"
