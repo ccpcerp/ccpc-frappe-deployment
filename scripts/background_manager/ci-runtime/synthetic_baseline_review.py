@@ -1803,6 +1803,19 @@ finally:
                     else:
                         raise RuntimeError('Protected table admitted to full-row export')
                 print('PASS: complete physical table export classification; full=73 filtered=3 denied='+str(len(denied)),flush=True)
+                # Inspect credential-shaped physical columns without logging values.
+                # A nonempty value requires explicit review, even on an approved table.
+                sensitive_name=re.compile(r'password|secret|token|api_?key|private_?key|credential|access_?key',re.I)
+                def sensitive_columns(columns):
+                    return [(table,field) for table,field in columns if sensitive_name.search(field)]
+                need(sensitive_columns([('fixture','api_key'),('fixture','name'),('fixture','password')])==[('fixture','api_key'),('fixture','password')],'Sensitive column classifier regression')
+                column_inventory=rows("SELECT TABLE_NAME,COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+TARGET+"' ORDER BY TABLE_NAME,ORDINAL_POSITION")
+                candidates=sensitive_columns([(table,field) for table,field in column_inventory if table in restore_tables])
+                for table,field in candidates:
+                    query='SELECT COUNT(*) FROM '+quoted(table)+' WHERE '+quoted(field)+" IS NOT NULL AND CAST("+quoted(field)+" AS CHAR) NOT IN ('','0')"
+                    need(sql(query,TARGET)=='0','Nonempty sensitive-shaped column requires review: '+table+'.'+field)
+                    need(sql(query,SOURCE)=='0','Native sensitive-shaped column requires review: '+table+'.'+field)
+                print('PASS: full-row credential-shaped column review; candidates='+str(len(candidates)),flush=True)
                 export(data,['--no-create-info','--skip-extended-insert','--order-by-primary'],TARGET,restore_tables)
                 # Private manifest rehearsal only: never publish SQL or manifest.
                 seed_paths=(schema,data,default_data,singles_data,role_data)
