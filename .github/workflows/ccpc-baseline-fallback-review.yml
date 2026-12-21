@@ -28,12 +28,20 @@ jobs:
               with urllib.request.urlopen(req,timeout=30) as response:
                   return json.load(response)
           runs=meta('workflows/ccpc-native-background-review.yml/runs?head_sha='+sha+'&branch=review%2Fproduction-background-processing-2026-12-11&status=success&per_page=100')['workflow_runs']
+          fallback_sha='3b24c3e4a3c6bdd75d9c40ae32bb8af57bb4bfd7'
+          runs=meta('workflows/ccpc-baseline-fallback-review.yml/runs?head_sha='+fallback_sha+'&branch=review%2Fproduction-background-processing-2026-12-11&status=success&per_page=100')['workflow_runs']+runs
           found=False
           for run in runs:
-              if run.get('head_sha')!=sha or run.get('event') not in ('push','workflow_dispatch') or run.get('run_attempt')!=1 or run.get('conclusion')!='success' or run.get('head_branch')!='review/production-background-processing-2026-12-11':
+              if run.get('head_sha') not in (sha,fallback_sha) or run.get('event') not in ('push','workflow_dispatch') or run.get('run_attempt')!=1 or run.get('conclusion')!='success' or run.get('head_branch')!='review/production-background-processing-2026-12-11':
                   continue
               if any(run.get(k,{}).get('full_name')!=repo for k in ('repository','head_repository')):
                   continue
+              if run.get('head_sha')==fallback_sha:
+                  if run.get('path')!='.github/workflows/ccpc-baseline-fallback-review.yml':
+                      continue
+                  jobs=meta('runs/'+str(run['id'])+'/jobs?per_page=100')['jobs']
+                  if any(sum(j.get('name')==name and j.get('status')=='completed' and j.get('conclusion')=='success' for j in jobs)!=1 for name in ('regenerate / native','consume / restore')):
+                      continue
               for a in meta('runs/'+str(run['id'])+'/artifacts?per_page=100')['artifacts']:
                   if a.get('name')=='ccpc-public-synthetic-erpnext-baseline-v1' and a.get('expired') is False and re.fullmatch(r'sha256:[0-9a-f]{64}',a.get('digest') or '') and 0<a.get('size_in_bytes',0)<=16*1024*1024 and datetime.datetime.fromisoformat(a['expires_at'].replace('Z','+00:00'))>datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(hours=1):
                       found=True
@@ -54,4 +62,4 @@ jobs:
     uses: ./.github/workflows/ccpc-cross-run-baseline-review.yml
     with:
       same_run_fallback: ${{ needs.discover.outputs.available == 'false' }}
-    # Verify corrected producer SHA propagation in the restore process.
+    # Prefer the accepted regenerated baseline on subsequent runs.
