@@ -1,3 +1,7 @@
+## 2026-12-21 — Seed path correction
+
+Native 50738609902 job 156568411446 failed Invalid seed path; regression 50738609868 passed. Schema export resides in original private root, unlike four restore-directory data files. Candidate 1dcfbf417721419c2ae5d79f97c54d7a73a9795e checks exact expected parent per file, preserving symlink, hard-link, permission and size checks. Pending integration. No publication or live changes.
+
 ## 2026-12-21 — Private seed integrity candidate
 
 Candidate 88d67e1b590081f2dd59459c482e860c500b3b36 adds in-memory manifest rehearsal before restore: exact repository/commit/table/sequence identity, five file SHA256 and sizes, private permissions and link checks, rejection of altered manifest fields and appended SQL bytes, exact recovery. Pending hosted integration. This is not an authenticated persistent manifest, storage policy or publication approval. No live changes.
