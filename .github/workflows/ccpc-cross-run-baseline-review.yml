@@ -142,6 +142,7 @@ jobs:
           # Manifest anchor derives from GitHub API archive digest from approved producer.
           with open(os.environ['GITHUB_ENV'],'a') as f:
               f.write('CCPC_EXPECTED_MANIFEST_SHA256='+hashlib.sha256(manifest).hexdigest()+'\n')
+              f.write('CCPC_EXPECTED_PRODUCER_SHA='+sha+'\n')
           print('PASS: exact full ERPNext archive, producer and manifest context verified; same-run fallback:',same_run)
           PY
       - name: Provision Frappe v16-compatible disposable runner
