@@ -1,3 +1,7 @@
+## 2026-12-21 — Physical export classification candidate
+
+Candidate f3479a013923d3803af2ebe276d69ce520711e7e adds physical table classification before full-row export: 73 full, three filtered, all others denied; protected account/auth/session/scheduler log/invoice/ledger scopes must be denied. Negative tests substitute protected tables into full-row inventory. Source readback verified. Native 50760528701 and regression 50760528791 in progress. Expected marker: PASS: complete physical table export classification. This is table-level scope verification, not sensitive column/value clearance or independent provenance. No publication or live changes; reuse remains 3/5.
+
 ## 2026-12-21 — Serialized sequence restoration PASS
 
 Native 50750007492 job 156604535975 completed SUCCESS; actual logs confirm both independent restores consume validated serialized sequence definitions, private package tamper rejection, second SQL restore, restored runtime, Redis and credential isolation. Publication steps skipped. Regression 50750007470 previously accepted. Reuse remains 3/5; next explicit sensitive-data classification, independent producer provenance and storage/access/retention review. No publication or live changes.
