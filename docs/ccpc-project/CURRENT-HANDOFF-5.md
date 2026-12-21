@@ -1,3 +1,7 @@
+## 2026-12-21 — Exact singleton snapshot correction
+
+Run 50698666024 passed enabled guard, lock, loop and shutdown after native cache invalidation, then failed CCPC_AUTO_SINGLE. Regression 50698666196 passed. Correction 94a1ec0ca2d2561507f9d61fb17be7eb6148e153 snapshots zero or one raw singleton row (including NULL), restores exact row presence/value via scoped parameterized SQL, compares exact rows and retains inactive/queue/fixture guards. Actual original representation not exposed by prior diagnostic. Duplicate rows still rejected. Retest pending; cache repeatability not yet established. No live operations.
+
 ## 2026-12-21 — Enabled guard cache correction
 
 Native run 50697259527 failed exact CCPC_ENABLED_GUARD; regression 50697259513 passed. Pinned Frappe 988e54f3c4c291e2077a83809663f123731abe76 system_settings.py get_system_settings uses frappe.client_cache.get_doc; native clear_system_settings_cache deletes that cache key. Correction 8d9e320f84767952b590409de7834143aba38734 invokes native invalidation in addition to existing document/local cache clearing at scheduler enable/restore transitions. Hypothesis pending repeated integration confirmation; automatic snapshot diagnostics retained. No live operations.
