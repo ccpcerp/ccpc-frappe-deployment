@@ -1,3 +1,7 @@
+## 2026-12-21 — Fixture consumer negative metadata correction
+
+Consumer 50779873181 job 156703205354 failed in deliberate null workflow_run metadata test: AttributeError on None.get, before archive download. Valid producer and artifact metadata checks reached successfully; no invalid artifact accepted. Correction 9bedfc0e4d53b1050a5904fe9b5eae811083ac38 explicitly rejects non-dict workflow_run with ValueError; readback verified. Runs: [{"id":50781885971,"name":"CCPC public fixture consumer","status":"queued"}]. Prior milestones unchanged; reuse 3/5. Public fixture only, no database publication or live changes.
+
 ## 2026-12-21 — Public fixture storage PASS; independent retrieval candidate
 
 Producer 50779532567 job 156702059889 completed SUCCESS; GitHub artifact API confirms exact ID 17428502225, 198 bytes, SHA256 89130ec7b99fdcf5a7b5ab054ea48d5506c64d5917c54c6c981059cb6dfa4fcc, expiry 2026-12-22T10:22:53Z. Candidate 237b20ca32bd27bb47cc349ab7131a2642c8518b adds independent read-only consumer with pinned producer and artifact identity, bounded download, no token forwarding to signed redirect, archive digest, exact fixture inventory/content and negative checks. Source readback verified. Runs: [{"id":50779873181,"name":"CCPC public fixture consumer","status":"queued"}]. Pending execution; public fixture only, no database publication. Confidential storage unresolved; reuse 3/5. No live changes.
