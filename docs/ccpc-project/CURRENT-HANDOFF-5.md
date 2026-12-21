@@ -1,3 +1,7 @@
+## 2026-12-21 — Scheduler repeatability accepted; final hosted acceptance gate
+
+Attempt 2 of 50699645984 job 156458150726 completed success on 94a1ec0ca2d2561507f9d61fb17be7eb6148e153; actual logs confirm all automatic markers, enabled selection, lock, tick, shutdown and private bridge cleanup. Two consecutive full passes. Candidate 04513d25f47c9a572bc6eb92004e589bd57cf54d requires ten exact restored runtime acceptance markers, verifies restored schema absent after DROP, and corrects obsolete HOLD wording while retaining publication/migration/live deployment prohibition. Final hosted acceptance pending. No live changes.
+
 ## 2026-12-21 — Automatic native scheduler full PASS; repeatability gate
 
 Native 50699645984 job 156445311517 and regression 50699645963 completed success on 94a1ec0ca2d2561507f9d61fb17be7eb6148e153. Actual logs confirm ENABLED_SELECTION, SCHEDULER_LOCK, LOOP_TICK, SCHEDULER_LOOP_STOP, AUTO_READY, AUTO_QUEUE, AUTO_RESTORE, AUTO_EXECUTION and SCHEDULE_FIXTURE_CLEANUP PASS. Requested rerun of successful native job via GitHub API; success response received. Repeat same commit before final reusable environment acceptance due to earlier intermittent failures. No baseline publication, merge or live changes. Next inspect attempt 2 then final lifecycle acceptance review.
