@@ -1,0 +1,10 @@
+name: CCPC baseline fallback review
+on:
+  push:
+    branches: [review/production-background-processing-2026-12-11]
+    paths: [.github/workflows/ccpc-baseline-fallback-review.yml]
+permissions:
+  contents: read
+jobs:
+  regenerate:
+    uses: ./.github/workflows/ccpc-native-background-review.yml
