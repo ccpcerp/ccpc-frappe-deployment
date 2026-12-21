@@ -1,3 +1,7 @@
+## 2026-12-21 — Continue cross-run SQL testing without private infrastructure
+
+Owner requests continuing persistent reuse rather than deferring. Keep public runners; defer final confidential storage design, not security of sensitive content. Candidate 5287ed8cf55d499ac4fc12fe3fe7cecb2be4fc8d produces explicitly public constant SQL (one invented table, two invented rows), no checkout, no credentials, no ERPNext export, one-day retention, pinned upload action. Source readback verified. Runs: [{"id":50784555245,"name":"CCPC public synthetic SQL producer","status":"queued"}]. Next independent exact artifact verification and isolated SQL restore, then expand only explicitly public synthetic schema/data or encrypted package design after review. Existing actual ERPNext baseline publication remains blocked; reuse 3/5. No paid services or live changes.
+
 ## 2026-12-21 — Storage boundary PASS; architecture decision required
 
 Run 50782159405 job 156710994484 SUCCESS; actual log confirms public repository blocks database publication; private fixtures only. Gate document updated in 72cd239426c5e1bc90458e889d5d3c6df8301162, verified. Recommend separate private repository hosting both producer and consumer, pin public source, avoid cross-repo credentials in public workflows. Owner approval and plan/access/retention review needed before provisioning; alternative same-run rebuilds and proceed with other development validation. No active new test, no actual database publication, no live changes. Reuse remains 3/5. Standalone policy not integrated guard.
