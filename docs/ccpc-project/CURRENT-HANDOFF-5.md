@@ -1,3 +1,7 @@
+## 2026-12-21 — Thirty-day baseline publication PASS; refreshed consumer selected
+
+Producer 50799423644 job 156769433999 SUCCESS. Artifact 17438225596, 841880 bytes, SHA256 8bb39a6464de6267de5713adb288e6e3910edf02664199a0933814688c056a9a, expires 2027-01-20T12:31:50Z. Consumer commit 97705d6dec88dbd19223d1e4c03e5822613afc45 pins refreshed producer and exact artifact identity; readback verified. Runs: [{"id":50801905275,"name":"CCPC cross-run ERPNext baseline review","status":"in_progress"}]. Five functional milestones previously accepted. Next verify refreshed consumer and implement reusable selection without hardcoded IDs, with approved producer/source compatibility; then CCPC business tests. No live changes.
+
 ## 2026-12-21 — Reusable database functional acceptance 5/5 PASS
 
 Run 50795933808 job 156757687192 SUCCESS actual log confirms cross-run accounts, HTTP authentication, Redis, executed background job and second DB unchanged; two restores/comparison 67.41 seconds. Five reusable database functional milestones accepted, not whole Phase 3 or production readiness. Commit f730f9f9285a2ac978f5395e7122e977f6297f43 increases public synthetic artifact retention to 30 days, readback verified. Runs: [{"id":50799423644,"name":"CCPC native background processing review","status":"in_progress"}]. Next verify refreshed artifact, pin consumer to new identity, measure end-to-end savings and integrate CCPC business tests; automatic selection and full cross-run Docker lifecycle not yet accepted. No live changes or paid services.
