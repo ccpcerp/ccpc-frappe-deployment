@@ -1,3 +1,7 @@
+## 2026-12-21 — Second private SQL restore candidate
+
+Commit b7abeb1f83f4b0ce69baacd846cec4455df95233 restores the same five private seed files and sequence definitions into a second hosted schema while first exists, compares exact schema and all table row hashes, creates independent DB credentials, checks cross-database denial and revocation, drops second schema and confirms first remains accessible. SQL-only intermediate gate; second native runtime/Redis isolation and publication remain pending. No live changes. Inspect hosted results.
+
 ## 2026-12-21 — Reuse and DEVELOPMENT gate review
 
 Reviewed native workflow and image_cache.py. Image-only cache already exists; self-contained digest is not signature, service tags/toolchain not fully immutable. Added docs/ccpc-project/PHASE-3-REUSE-AND-DEVELOPMENT-GATES.md at caad215b9a603c2be0ea1b7b5b0de704a385f2b5 defining private independent repeat-restore next gate and read-only DEVELOPMENT preflight. No database publication or live operations. Documentation only; no new CI triggered.
