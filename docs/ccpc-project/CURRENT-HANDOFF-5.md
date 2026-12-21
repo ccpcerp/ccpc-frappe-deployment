@@ -1,3 +1,7 @@
+## 2026-12-21 — Serialized private seed candidate
+
+Candidate f90311581aebcb1c7e41fb8775131631962f4bb5 creates a mode-0700 private package with exclusive mode-0600 files, canonical manifest and sequence definitions, exact inventory and digest checks, extra-file and same-size tamper rejection. Both SQL restores consume staged package files. Sequence restore still uses independently known in-memory definitions. Pending hosted integration; no publication, no cross-run trust acceptance, no live changes. Next classification and independent provenance/storage review.
+
 ## 2026-12-21 — Private seed integrity PASS
 
 Native 50742616375 job 156581121402 and regression 50742616465 passed on 1dcfbf417721419c2ae5d79f97c54d7a73a9795e. Actual logs confirm private seed manifest identity/file integrity/negative rejection, independent schema and 73 allowlisted tables including 771 patch markers, second independent background execution and complete runtime acceptance. Next persistent serialized manifest validation, explicit sensitive-data classification and storage trust/retention review. In-memory integrity accepted only; 3/5 major milestones remain accepted. No publication or live changes.
