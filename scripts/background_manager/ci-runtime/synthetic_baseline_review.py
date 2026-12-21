@@ -1826,6 +1826,62 @@ finally:
                     need(sql('SELECT COUNT(*) FROM '+quoted('tabPatch Log')+' WHERE COALESCE(skipped,0)<>0',restore)=='0','Restored skipped patch marker')
                     print('PASS: independent schema and seventy-three allowlisted tables including 771 native patch markers; separately filtered global defaults, selected singleton fields and standard non-user roles; all other tables empty',flush=True)
 
+                    account_code="""import sys,secrets
+import frappe
+from frappe.utils.install import install_basic_docs
+from frappe.utils.password import update_password,check_password
+from frappe.permissions import AUTOMATIC_ROLES
+from frappe.desk.page.setup_wizard.setup_wizard import add_all_roles_to
+frappe.init('ci-restored.localhost',sites_path='.')
+frappe.connect()
+try:
+    assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]
+    assert frappe.conf.pause_scheduler==1 and frappe.conf.disable_scheduler==1
+    lock_name='ccpc-restored-accounts:'+sys.argv[1]
+    if frappe.db.sql('SELECT GET_LOCK(%s,10)',(lock_name,))[0][0]!=1:
+        print('CCPC_ACCOUNT_LOCK_UNAVAILABLE',flush=True)
+        sys.exit(23)
+    users=set(frappe.get_all('User',pluck='name'))
+    auth=frappe.db.sql('SELECT COUNT(*) FROM '+chr(96)+'__Auth'+chr(96))[0][0]
+    if users=={'Administrator','Guest'} and auth==1:
+        # A matching user count alone does not establish completed initialization.
+        if (frappe.db.count('Sessions')!=0
+                or frappe.db.count('Has Role',{'parenttype':'User','parentfield':'roles'})!=46
+                or not frappe.db.exists('Has Role',{'parent':'Administrator','parenttype':'User','parentfield':'roles','role':'System Manager'})
+                or set(frappe.get_roles('Guest'))!={'Guest'}):
+            print('CCPC_ACCOUNT_PARTIAL_STATE',flush=True)
+            sys.exit(24)
+        print('CCPC_RESTORED_ACCOUNTS_ALREADY_INITIALIZED',flush=True)
+        sys.exit(0)
+    if users or auth!=0 or frappe.db.count('Sessions')!=0:
+        print('CCPC_ACCOUNT_PARTIAL_STATE',flush=True)
+        sys.exit(24)
+    frappe.flags.in_install='frappe'
+    install_basic_docs()
+    frappe.get_doc('User','Administrator').add_roles(*sorted(AUTOMATIC_ROLES))
+    add_all_roles_to('Administrator')
+    fresh=secrets.token_hex(32)
+    original=sys.stdin.readline().strip()
+    assert original and fresh!=original
+    update_password('Administrator',fresh)
+    frappe.flags.in_install=False
+    assert set(frappe.get_all('User',pluck='name'))=={'Administrator','Guest'}
+    assert check_password('Administrator',fresh)=='Administrator'
+    for wrong in (original,secrets.token_hex(32)):
+        try:
+            check_password('Administrator',wrong)
+        except frappe.AuthenticationError:
+            pass
+        else:
+            raise RuntimeError('Wrong password accepted')
+    assert set(frappe.get_roles('Guest'))=={'Guest'}
+    assert 'System Manager' in frappe.get_roles('Administrator')
+    assert frappe.db.count('Sessions')==0
+    frappe.db.commit()
+    print('CCPC_RESTORED_ACCOUNTS_PASS',flush=True)
+finally:
+    frappe.destroy()
+"""
                     restore_account='ci_restore_'+secrets.token_hex(8)
                     restore_password=secrets.token_hex(32)
                     restore_identity="'"+restore_account+"'@'%'"
@@ -1922,6 +1978,19 @@ except Exception as exc:
                                 need([repeat_stats(rid) for rid in redis_ids[:4]]==other_stats,'Second runtime touched another Redis endpoint')
                                 need(int(subprocess.check_output(docker+['exec',redis_ids[4],'redis-cli','DBSIZE'],text=True,timeout=5).strip())>0,'Second cache not exercised')
                                 print('PASS: second native database connection and independent Redis cache/queue probe',flush=True)
+                                # Reuse the exact accepted native account initializer for B.
+                                repeat_account_code=account_code.replace('ci-restored.localhost','ci-repeat.localhost')
+                                compile(repeat_account_code,'<repeat-accounts>','exec')
+                                for marker in ('CCPC_RESTORED_ACCOUNTS_PASS','CCPC_RESTORED_ACCOUNTS_ALREADY_INITIALIZED'):
+                                    result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',repeat_account_code,second],input=os.environ['CI_ADMIN_PASSWORD']+'\n',cwd=repeat_sites,env=child_env,text=True,capture_output=True,timeout=120)
+                                    need(result.returncode==0 and marker in result.stdout.splitlines(),'Second native account initialization or replay failed')
+                                need(builtin_roles(second)==source_roles,'Second native user roles differ')
+                                need(sql('SELECT COUNT(*) FROM '+quoted('__Auth'),second)=='1','Second native auth inventory differs')
+                                need(sql('SELECT COUNT(*) FROM '+quoted('__Auth'),restore)=='0','Second bootstrap changed first auth inventory')
+                                need(sql('SELECT COUNT(*) FROM '+quoted('tabUser'),restore)=='0','Second bootstrap changed first user inventory')
+                                need([repeat_stats(rid) for rid in redis_ids[:4]]==other_stats,'Second bootstrap touched another Redis endpoint')
+                                print('PASS: second independent native account bootstrap and guarded replay',flush=True)
+
 
                             finally:
                                 root_private('DROP USER '+second_identity+';')
@@ -1970,62 +2039,6 @@ except Exception as exc:
                         target_values=[key_values(rid) for rid in redis_ids[:2]]
                         target_commands=[command_counts(rid) for rid in redis_ids[:2]]
                         write_config(restore_site/'site_config.json',dict(db_name=restore,db_user=restore_account,db_password=restore_password,db_type='mariadb',db_host='127.0.0.1',db_port=3306,developer_mode=0,pause_scheduler=1,disable_scheduler=1))
-                        account_code="""import sys,secrets
-import frappe
-from frappe.utils.install import install_basic_docs
-from frappe.utils.password import update_password,check_password
-from frappe.permissions import AUTOMATIC_ROLES
-from frappe.desk.page.setup_wizard.setup_wizard import add_all_roles_to
-frappe.init('ci-restored.localhost',sites_path='.')
-frappe.connect()
-try:
-    assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]
-    assert frappe.conf.pause_scheduler==1 and frappe.conf.disable_scheduler==1
-    lock_name='ccpc-restored-accounts:'+sys.argv[1]
-    if frappe.db.sql('SELECT GET_LOCK(%s,10)',(lock_name,))[0][0]!=1:
-        print('CCPC_ACCOUNT_LOCK_UNAVAILABLE',flush=True)
-        sys.exit(23)
-    users=set(frappe.get_all('User',pluck='name'))
-    auth=frappe.db.sql('SELECT COUNT(*) FROM '+chr(96)+'__Auth'+chr(96))[0][0]
-    if users=={'Administrator','Guest'} and auth==1:
-        # A matching user count alone does not establish completed initialization.
-        if (frappe.db.count('Sessions')!=0
-                or frappe.db.count('Has Role',{'parenttype':'User','parentfield':'roles'})!=46
-                or not frappe.db.exists('Has Role',{'parent':'Administrator','parenttype':'User','parentfield':'roles','role':'System Manager'})
-                or set(frappe.get_roles('Guest'))!={'Guest'}):
-            print('CCPC_ACCOUNT_PARTIAL_STATE',flush=True)
-            sys.exit(24)
-        print('CCPC_RESTORED_ACCOUNTS_ALREADY_INITIALIZED',flush=True)
-        sys.exit(0)
-    if users or auth!=0 or frappe.db.count('Sessions')!=0:
-        print('CCPC_ACCOUNT_PARTIAL_STATE',flush=True)
-        sys.exit(24)
-    frappe.flags.in_install='frappe'
-    install_basic_docs()
-    frappe.get_doc('User','Administrator').add_roles(*sorted(AUTOMATIC_ROLES))
-    add_all_roles_to('Administrator')
-    fresh=secrets.token_hex(32)
-    original=sys.stdin.readline().strip()
-    assert original and fresh!=original
-    update_password('Administrator',fresh)
-    frappe.flags.in_install=False
-    assert set(frappe.get_all('User',pluck='name'))=={'Administrator','Guest'}
-    assert check_password('Administrator',fresh)=='Administrator'
-    for wrong in (original,secrets.token_hex(32)):
-        try:
-            check_password('Administrator',wrong)
-        except frappe.AuthenticationError:
-            pass
-        else:
-            raise RuntimeError('Wrong password accepted')
-    assert set(frappe.get_roles('Guest'))=={'Guest'}
-    assert 'System Manager' in frappe.get_roles('Administrator')
-    assert frappe.db.count('Sessions')==0
-    frappe.db.commit()
-    print('CCPC_RESTORED_ACCOUNTS_PASS',flush=True)
-finally:
-    frappe.destroy()
-"""
                         compile(account_code,'<restored-accounts>','exec')
                         # Kill a fresh initializer after acquiring its database lock and
                         # making an uncommitted native account write, before normal bootstrap.
