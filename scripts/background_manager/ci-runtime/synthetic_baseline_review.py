@@ -1783,6 +1783,26 @@ finally:
                 role_full_projection='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in role_fields)+'),256) FROM '+role_table
                 role_data=Path(temp)/'selected-page-report-roles.sql'
                 export(role_data,['--no-create-info','--skip-extended-insert','--order-by-primary','--where='+role_filter],TARGET,('tabHas Role',))
+                # Explicit physical table classification, independent of row counts.
+                def classify_seed_tables(full, filtered, physical):
+                    need(len(full)==73 and len(set(full))==73,'Full-row classification inventory changed')
+                    need(set(filtered)=={'tabDefaultValue','tabSingles','tabHas Role'},'Filtered classification changed')
+                    need(not set(full)&set(filtered),'Overlapping export classifications')
+                    need(set(full)|set(filtered)<=set(physical),'Unknown export table')
+                    denied=set(physical)-set(full)-set(filtered)
+                    need({'tabUser','tabSessions','__Auth','tabScheduled Job Log','tabSales Invoice','tabPurchase Invoice','tabGL Entry','tabStock Ledger Entry'}<=denied,'Protected table classification changed')
+                    return denied
+                physical=tuple(row[0] for row in rows("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA='"+TARGET+"' AND TABLE_TYPE='BASE TABLE'"))
+                filtered=('tabDefaultValue','tabSingles','tabHas Role')
+                denied=classify_seed_tables(restore_tables,filtered,physical)
+                for protected in ('tabUser','tabSessions','__Auth','tabSingles','tabGL Entry','tabStock Ledger Entry'):
+                    try:
+                        classify_seed_tables(restore_tables[:-1]+(protected,),filtered,physical)
+                    except RuntimeError:
+                        pass
+                    else:
+                        raise RuntimeError('Protected table admitted to full-row export')
+                print('PASS: complete physical table export classification; full=73 filtered=3 denied='+str(len(denied)),flush=True)
                 export(data,['--no-create-info','--skip-extended-insert','--order-by-primary'],TARGET,restore_tables)
                 # Private manifest rehearsal only: never publish SQL or manifest.
                 seed_paths=(schema,data,default_data,singles_data,role_data)
