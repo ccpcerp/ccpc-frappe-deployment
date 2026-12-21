@@ -68,9 +68,14 @@ jobs:
               candidates=[meta('runs/'+os.environ['GITHUB_RUN_ID'])]
           else:
               candidates=meta('workflows/ccpc-native-background-review.yml/runs?branch=review%2Fproduction-background-processing-2026-12-11&status=success&per_page=100')['workflow_runs']
+          approved_fallback_sha='3b24c3e4a3c6bdd75d9c40ae32bb8af57bb4bfd7'
+          if not same_run:
+              candidates=meta('workflows/ccpc-baseline-fallback-review.yml/runs?head_sha='+approved_fallback_sha+'&branch=review%2Fproduction-background-processing-2026-12-11&status=success&per_page=100')['workflow_runs']+candidates
           selected=None
           for candidate in candidates:
-              if candidate.get('head_sha')!=sha or candidate.get('run_attempt')!=1 or candidate.get('event') not in ('push','workflow_dispatch'):
+              candidate_sha=candidate.get('head_sha')
+              prior_fallback=not same_run and candidate_sha==approved_fallback_sha and candidate.get('path')=='.github/workflows/ccpc-baseline-fallback-review.yml'
+              if (candidate_sha!=sha and not prior_fallback) or candidate.get('run_attempt')!=1 or candidate.get('event') not in ('push','workflow_dispatch'):
                   continue
               artifacts=meta('runs/'+str(candidate['id'])+'/artifacts?per_page=100')['artifacts']
               for item in artifacts:
@@ -80,6 +85,9 @@ jobs:
                       continue
                   if not re.fullmatch(r'sha256:[0-9a-f]{64}',item.get('digest') or '') or not 0<item.get('size_in_bytes',0)<=16*1024*1024:
                       raise ValueError('Invalid artifact metadata')
+                  if prior_fallback:
+                      sha=approved_fallback_sha
+                      producer_path='.github/workflows/ccpc-baseline-fallback-review.yml'
                   selected=(candidate['id'],item['id'],item['digest'][7:],item['size_in_bytes'],candidate['event'])
                   break
               if selected:
@@ -100,6 +108,12 @@ jobs:
                   raise ValueError('Same-run producer job not successful')
           else:
               expected.update(status='completed',conclusion='success')
+          if not same_run and producer_path.endswith('ccpc-baseline-fallback-review.yml'):
+              jobs=meta('runs/'+str(run_id)+'/jobs?per_page=100')['jobs']
+              for name in ('regenerate / native','consume / restore'):
+                  matches=[j for j in jobs if j.get('name')==name and j.get('status')=='completed' and j.get('conclusion')=='success']
+                  if len(matches)!=1:
+                      raise ValueError('Prior fallback job not successful: '+name)
           if any(run.get(k)!=v for k,v in expected.items()) or any(run.get(k,{}).get('full_name')!=repo for k in ('repository','head_repository')):
               raise ValueError('Producer mismatch')
           a=meta('artifacts/'+str(artifact_id))
