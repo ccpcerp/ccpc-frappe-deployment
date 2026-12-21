@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 45
     env:
       CI_DB_ROOT_PASSWORD: ci-cross-run-${{ github.run_id }}-${{ github.run_attempt }}
-      CCPC_EXPECTED_PRODUCER_SHA: f730f9f9285a2ac978f5395e7122e977f6297f43
+      CCPC_EXPECTED_PRODUCER_SHA: a3333c56af587243cf60740536739e88faf4c401
       CCPC_RUNTIME_PROBE: '1'
       BENCH_DIR: ${{ github.workspace }}/../ccpc-cross-run-bench
       CCPC_EXPECTED_COLLATION: utf8mb4_unicode_ci
@@ -52,10 +52,10 @@ jobs:
               with urllib.request.urlopen(request(path),timeout=30) as r:
                   return json.load(r)
           import re,datetime
-          candidates=meta('workflows/ccpc-native-background-review.yml/runs?branch=review%2Fproduction-background-processing-2026-12-11&event=push&status=success&per_page=100')['workflow_runs']
+          candidates=meta('workflows/ccpc-native-background-review.yml/runs?branch=review%2Fproduction-background-processing-2026-12-11&status=success&per_page=100')['workflow_runs']
           selected=None
           for candidate in candidates:
-              if candidate.get('head_sha')!=sha or candidate.get('run_attempt')!=1:
+              if candidate.get('head_sha')!=sha or candidate.get('run_attempt')!=1 or candidate.get('event') not in ('push','workflow_dispatch'):
                   continue
               artifacts=meta('runs/'+str(candidate['id'])+'/artifacts?per_page=100')['artifacts']
               for item in artifacts:
@@ -65,16 +65,16 @@ jobs:
                       continue
                   if not re.fullmatch(r'sha256:[0-9a-f]{64}',item.get('digest') or '') or not 0<item.get('size_in_bytes',0)<=16*1024*1024:
                       raise ValueError('Invalid artifact metadata')
-                  selected=(candidate['id'],item['id'],item['digest'][7:],item['size_in_bytes'])
+                  selected=(candidate['id'],item['id'],item['digest'][7:],item['size_in_bytes'],candidate['event'])
                   break
               if selected:
                   break
           if not selected:
               raise ValueError('No compatible unexpired baseline; approved producer refresh required')
-          run_id,artifact_id,digest,size=selected
+          run_id,artifact_id,digest,size,event=selected
           print('Selected compatible baseline run',run_id,'artifact',artifact_id)
           run=meta('runs/'+str(run_id))
-          expected=dict(id=run_id,head_sha=sha,head_branch='review/production-background-processing-2026-12-11',event='push',status='completed',conclusion='success',run_attempt=1,path='.github/workflows/ccpc-native-background-review.yml')
+          expected=dict(id=run_id,head_sha=sha,head_branch='review/production-background-processing-2026-12-11',event=event,status='completed',conclusion='success',run_attempt=1,path='.github/workflows/ccpc-native-background-review.yml')
           if any(run.get(k)!=v for k,v in expected.items()) or any(run.get(k,{}).get('full_name')!=repo for k in ('repository','head_repository')):
               raise ValueError('Producer mismatch')
           a=meta('artifacts/'+str(artifact_id))
@@ -112,7 +112,7 @@ jobs:
                   (root/name).chmod(0o600)
           manifest=(root/'manifest.json').read_bytes()
           context=json.loads(manifest)['producer']
-          if context!={'GITHUB_REPOSITORY':repo,'GITHUB_SHA':sha,'GITHUB_RUN_ID':str(run_id),'GITHUB_RUN_ATTEMPT':'1','GITHUB_WORKFLOW_REF':repo+'/.github/workflows/ccpc-native-background-review.yml@refs/heads/review/production-background-processing-2026-12-11','GITHUB_EVENT_NAME':'push'}:
+          if context!={'GITHUB_REPOSITORY':repo,'GITHUB_SHA':sha,'GITHUB_RUN_ID':str(run_id),'GITHUB_RUN_ATTEMPT':'1','GITHUB_WORKFLOW_REF':repo+'/.github/workflows/ccpc-native-background-review.yml@refs/heads/review/production-background-processing-2026-12-11','GITHUB_EVENT_NAME':event}:
               raise ValueError('Manifest producer mismatch')
           # Manifest anchor derives from GitHub API archive digest from approved producer.
           with open(os.environ['GITHUB_ENV'],'a') as f:
