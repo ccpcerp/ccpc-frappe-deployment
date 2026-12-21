@@ -143,6 +143,29 @@ try:
     assert frappe.cache.get_value('ccpc_cross_probe')=='isolated'
     assert not any(get_queue(n).count for n in ('short','default','long'))
     frappe.db.commit()
+    from frappe.app import application
+    from werkzeug.test import Client
+    from werkzeug.wrappers import Response
+    client=Client(application,Response)
+    response=client.post('/api/method/login',data={'usr':'Administrator','pwd':fresh},headers={'Host':'ci-cross.localhost'})
+    assert response.status_code==200
+    response=client.get('/api/method/frappe.auth.get_logged_user',headers={'Host':'ci-cross.localhost'})
+    assert response.status_code==200 and response.json['message']=='Administrator'
+    frappe.init('ci-cross.localhost',sites_path='.')
+    frappe.connect()
+    from frappe.utils.background_jobs import enqueue
+    from rq import SimpleWorker
+    from frappe.utils.background_jobs import get_redis_conn
+    job=enqueue('frappe.utils.nowdate',queue='short',enqueue_after_commit=False)
+    assert job is not None
+    queue=get_queue('short')
+    assert queue.count==1
+    worker=SimpleWorker([queue],connection=get_redis_conn())
+    assert worker.work(burst=True,logging_level='WARNING')
+    job.refresh()
+    assert job.is_finished and isinstance(job.result,str)
+    assert queue.count==0
+    print('CCPC_CROSS_HTTP_JOB_PASS',flush=True)
     print('CCPC_CROSS_RUNTIME_PASS',flush=True)
 finally:
     frappe.destroy()
@@ -154,7 +177,7 @@ finally:
                     print("Runtime exception class: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",result.stderr)[-1:]),flush=True)
                 need(result.returncode==0 and "CCPC_CROSS_RUNTIME_PASS" in result.stdout.splitlines(),"Native runtime probe failed")
                 need(sql("SELECT COUNT(*) FROM "+quote("tabUser"),DATABASES[1])=="0","Second database mutated")
-                print("PASS: actual cross-run Frappe account initialization, authentication, Redis cache and empty queues; second database unchanged",flush=True)
+                print("PASS: actual cross-run Frappe accounts, HTTP authentication, Redis and executed background job; second database unchanged",flush=True)
             finally:
                 sql("DROP USER "+identity)
 
