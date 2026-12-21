@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 45
     env:
       CI_DB_ROOT_PASSWORD: ci-cross-run-${{ github.run_id }}-${{ github.run_attempt }}
-      CCPC_EXPECTED_PRODUCER_SHA: 15050e1d13dbfbd81013e285a1b0a2d75406aa1d
+      CCPC_EXPECTED_PRODUCER_SHA: f730f9f9285a2ac978f5395e7122e977f6297f43
       CCPC_RUNTIME_PROBE: '1'
       BENCH_DIR: ${{ github.workspace }}/../ccpc-cross-run-bench
       CCPC_EXPECTED_COLLATION: utf8mb4_unicode_ci
@@ -45,10 +45,10 @@ jobs:
           from pathlib import Path
           repo='ccpcerp/ccpc-frappe-deployment'
           base='https://api.github.com/repos/'+repo+'/actions/'
-          run_id=50790344499
-          artifact_id=17434600559
+          run_id=50799423644
+          artifact_id=17438225596
           sha=os.environ['CCPC_EXPECTED_PRODUCER_SHA']
-          digest='142219ef42ea943155c3af15efa17c356a024e863403348cf237ce12d62a13a3'
+          digest='8bb39a6464de6267de5713adb288e6e3910edf02664199a0933814688c056a9a'
           def request(path):
               return urllib.request.Request(base+path,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'})
           def meta(path):
@@ -59,7 +59,7 @@ jobs:
           if any(run.get(k)!=v for k,v in expected.items()) or any(run.get(k,{}).get('full_name')!=repo for k in ('repository','head_repository')):
               raise ValueError('Producer mismatch')
           a=meta('artifacts/'+str(artifact_id))
-          if any(a.get(k)!=v for k,v in dict(id=artifact_id,name='ccpc-public-synthetic-erpnext-baseline-v1',expired=False,size_in_bytes=840062,digest='sha256:'+digest).items()):
+          if any(a.get(k)!=v for k,v in dict(id=artifact_id,name='ccpc-public-synthetic-erpnext-baseline-v1',expired=False,size_in_bytes=841880,digest='sha256:'+digest).items()):
               raise ValueError('Artifact mismatch')
           w=a.get('workflow_run')
           if not isinstance(w,dict) or any(w.get(k)!=v for k,v in dict(id=run_id,head_sha=sha,repository_id=1313391713,head_repository_id=1313391713).items()):
@@ -78,8 +78,8 @@ jobs:
           if not location.startswith('https://'):
               raise ValueError('Invalid redirect')
           with urllib.request.urlopen(location,timeout=60) as r:
-              archive=r.read(840063)
-          if len(archive)!=840062 or hashlib.sha256(archive).hexdigest()!=digest:
+              archive=r.read(841881)
+          if len(archive)!=841880 or hashlib.sha256(archive).hexdigest()!=digest:
               raise ValueError('Archive mismatch')
           expected_names={'schema.sql','reference.sql','global-defaults.sql','selected-singles.sql','selected-page-report-roles.sql','manifest.json','sequences.json'}
           root=Path(os.environ['RUNNER_TEMP'])/'ccpc-cross-run-package'
