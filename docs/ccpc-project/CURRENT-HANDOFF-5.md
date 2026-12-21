@@ -1,3 +1,7 @@
+## 2026-12-21 — Automatic native scheduler full PASS; repeatability gate
+
+Native 50699645984 job 156445311517 and regression 50699645963 completed success on 94a1ec0ca2d2561507f9d61fb17be7eb6148e153. Actual logs confirm ENABLED_SELECTION, SCHEDULER_LOCK, LOOP_TICK, SCHEDULER_LOOP_STOP, AUTO_READY, AUTO_QUEUE, AUTO_RESTORE, AUTO_EXECUTION and SCHEDULE_FIXTURE_CLEANUP PASS. Requested rerun of successful native job via GitHub API; success response received. Repeat same commit before final reusable environment acceptance due to earlier intermittent failures. No baseline publication, merge or live changes. Next inspect attempt 2 then final lifecycle acceptance review.
+
 ## 2026-12-21 — Exact singleton snapshot correction
 
 Run 50698666024 passed enabled guard, lock, loop and shutdown after native cache invalidation, then failed CCPC_AUTO_SINGLE. Regression 50698666196 passed. Correction 94a1ec0ca2d2561507f9d61fb17be7eb6148e153 snapshots zero or one raw singleton row (including NULL), restores exact row presence/value via scoped parameterized SQL, compares exact rows and retains inactive/queue/fixture guards. Actual original representation not exposed by prior diagnostic. Duplicate rows still rejected. Retest pending; cache repeatability not yet established. No live operations.
