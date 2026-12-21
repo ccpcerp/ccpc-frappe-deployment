@@ -1888,8 +1888,35 @@ finally:
                                     raw=subprocess.check_output(docker+['exec',rid,'redis-cli','INFO','commandstats'],text=True,timeout=10)
                                     return {m.group(1):int(m.group(2)) for line in raw.splitlines() if (m:=re.fullmatch(r'cmdstat_([^:]+):calls=([0-9]+),.*',line)) and m.group(1)!='info'}
                                 other_stats=[repeat_stats(rid) for rid in redis_ids[:4]]
-                                probe="import frappe,sys; from frappe.utils.background_jobs import get_queue; frappe.init('ci-repeat.localhost',sites_path='.'); frappe.connect(); assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]; assert frappe.conf.pause_scheduler and frappe.conf.disable_scheduler; assert frappe.db.count('User')==0 and frappe.db.count('Sessions')==0; frappe.cache.set_value('ccpc_repeat_probe','isolated'); assert frappe.cache.get_value('ccpc_repeat_probe')=='isolated'; assert not any(get_queue(n).count for n in ('short','default','long')); frappe.destroy()"
+                                probe="""import frappe,sys
+stage='init'
+try:
+    from frappe.utils.background_jobs import get_queue
+    frappe.init('ci-repeat.localhost',sites_path='.')
+    stage='connect'
+    frappe.connect()
+    stage='identity'
+    assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]
+    stage='scheduler'
+    assert frappe.conf.pause_scheduler and frappe.conf.disable_scheduler
+    stage='empty_accounts'
+    assert frappe.db.count('User')==0 and frappe.db.count('Sessions')==0
+    stage='cache_write'
+    frappe.cache.set_value('ccpc_repeat_probe','isolated')
+    stage='cache_read'
+    assert frappe.cache.get_value('ccpc_repeat_probe')=='isolated'
+    stage='queue'
+    assert not any(get_queue(n).count for n in ('short','default','long'))
+    stage='destroy'
+    frappe.destroy()
+except Exception as exc:
+    print('CCPC_REPEAT_DIAG '+stage+' '+type(exc).__name__,flush=True)
+    sys.exit(1)
+"""
                                 result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',probe,second],cwd=repeat_sites,env=child_env,capture_output=True,text=True,timeout=60)
+                                for line in result.stdout.splitlines():
+                                    if re.fullmatch(r'CCPC_REPEAT_DIAG (?:init|connect|identity|scheduler|empty_accounts|cache_write|cache_read|queue|destroy) (?:AssertionError|AttributeError|TypeError|ValueError|OperationalError|ProgrammingError|AuthenticationError|DoesNotExistError|KeyError|ConnectionError|ModuleNotFoundError|ImportError|RuntimeError|PermissionError|FileNotFoundError)',line):
+                                        print(line,flush=True)
                                 need(result.returncode==0,'Second native isolated runtime probe failed')
                                 need([repeat_stats(rid) for rid in redis_ids[:4]]==other_stats,'Second runtime touched another Redis endpoint')
                                 need(int(subprocess.check_output(docker+['exec',redis_ids[4],'redis-cli','DBSIZE'],text=True,timeout=5).strip())>0,'Second cache not exercised')
