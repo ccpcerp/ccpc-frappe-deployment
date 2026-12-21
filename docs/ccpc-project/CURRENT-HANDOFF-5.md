@@ -1,3 +1,7 @@
+## 2026-12-21 — Enabled guard cache correction
+
+Native run 50697259527 failed exact CCPC_ENABLED_GUARD; regression 50697259513 passed. Pinned Frappe 988e54f3c4c291e2077a83809663f123731abe76 system_settings.py get_system_settings uses frappe.client_cache.get_doc; native clear_system_settings_cache deletes that cache key. Correction 8d9e320f84767952b590409de7834143aba38734 invokes native invalidation in addition to existing document/local cache clearing at scheduler enable/restore transitions. Hypothesis pending repeated integration confirmation; automatic snapshot diagnostics retained. No live operations.
+
 ## 2026-12-21 — Automatic scheduler snapshot reached
 
 Run 50695201914 passed enabled selection, lock, native loop tick and stop, then failed generic AssertionError in automatic snapshot before AUTO_READY. Regression 50695201927 passed. Commit fa6ae5e04c3fb8aff25401c6244facb30a202327 labels database identity, inactive state, fixture, queue and exact singleton row checks and allows only these safe markers. No guard relaxed. Earlier intermittent failure not conclusively resolved. Next inspect exact corrected run. No live changes.
