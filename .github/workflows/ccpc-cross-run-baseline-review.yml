@@ -1,5 +1,10 @@
 name: CCPC cross-run ERPNext baseline review
 on:
+  workflow_call:
+    inputs:
+      same_run_fallback:
+        type: boolean
+        default: false
   push:
     branches: [review/production-background-processing-2026-12-11]
     paths: [.github/workflows/ccpc-cross-run-baseline-review.yml]
@@ -39,6 +44,7 @@ jobs:
       - name: Retrieve exact successful producer artifact
         env:
           GH_TOKEN: ${{ github.token }}
+          CCPC_SAME_RUN_FALLBACK: ${{ inputs.same_run_fallback || false }}
         run: |
           python3 - <<'PY'
           import os,json,urllib.request,urllib.error,hashlib,io,zipfile
@@ -52,7 +58,16 @@ jobs:
               with urllib.request.urlopen(request(path),timeout=30) as r:
                   return json.load(r)
           import re,datetime
-          candidates=meta('workflows/ccpc-native-background-review.yml/runs?branch=review%2Fproduction-background-processing-2026-12-11&status=success&per_page=100')['workflow_runs']
+          same_run=os.environ['CCPC_SAME_RUN_FALLBACK']=='true'
+          producer_path='.github/workflows/ccpc-native-background-review.yml'
+          if same_run:
+              producer_path='.github/workflows/ccpc-baseline-fallback-review.yml'
+              sha=os.environ['GITHUB_SHA']
+              if os.environ['GITHUB_WORKFLOW_REF']!=repo+'/'+producer_path+'@refs/heads/review/production-background-processing-2026-12-11' or os.environ['GITHUB_RUN_ATTEMPT']!='1' or os.environ['GITHUB_EVENT_NAME']!='push':
+                  raise ValueError('Unexpected same-run caller context')
+              candidates=[meta('runs/'+os.environ['GITHUB_RUN_ID'])]
+          else:
+              candidates=meta('workflows/ccpc-native-background-review.yml/runs?branch=review%2Fproduction-background-processing-2026-12-11&status=success&per_page=100')['workflow_runs']
           selected=None
           for candidate in candidates:
               if candidate.get('head_sha')!=sha or candidate.get('run_attempt')!=1 or candidate.get('event') not in ('push','workflow_dispatch'):
@@ -74,7 +89,17 @@ jobs:
           run_id,artifact_id,digest,size,event=selected
           print('Selected compatible baseline run',run_id,'artifact',artifact_id)
           run=meta('runs/'+str(run_id))
-          expected=dict(id=run_id,head_sha=sha,head_branch='review/production-background-processing-2026-12-11',event=event,status='completed',conclusion='success',run_attempt=1,path='.github/workflows/ccpc-native-background-review.yml')
+          expected=dict(id=run_id,head_sha=sha,head_branch='review/production-background-processing-2026-12-11',event=event,run_attempt=1,path=producer_path)
+          if same_run:
+              if run_id!=int(os.environ['GITHUB_RUN_ID']) or run.get('status')!='in_progress' or run.get('conclusion') is not None:
+                  raise ValueError('Unexpected current run state')
+              # Caller dependency requires successful regeneration; independently verify its job.
+              jobs=meta('runs/'+str(run_id)+'/jobs?per_page=100')['jobs']
+              producers=[j for j in jobs if j.get('name')=='regenerate / native']
+              if len(producers)!=1 or producers[0].get('status')!='completed' or producers[0].get('conclusion')!='success':
+                  raise ValueError('Same-run producer job not successful')
+          else:
+              expected.update(status='completed',conclusion='success')
           if any(run.get(k)!=v for k,v in expected.items()) or any(run.get(k,{}).get('full_name')!=repo for k in ('repository','head_repository')):
               raise ValueError('Producer mismatch')
           a=meta('artifacts/'+str(artifact_id))
@@ -112,12 +137,12 @@ jobs:
                   (root/name).chmod(0o600)
           manifest=(root/'manifest.json').read_bytes()
           context=json.loads(manifest)['producer']
-          if context!={'GITHUB_REPOSITORY':repo,'GITHUB_SHA':sha,'GITHUB_RUN_ID':str(run_id),'GITHUB_RUN_ATTEMPT':'1','GITHUB_WORKFLOW_REF':repo+'/.github/workflows/ccpc-native-background-review.yml@refs/heads/review/production-background-processing-2026-12-11','GITHUB_EVENT_NAME':event}:
+          if context!={'GITHUB_REPOSITORY':repo,'GITHUB_SHA':sha,'GITHUB_RUN_ID':str(run_id),'GITHUB_RUN_ATTEMPT':'1','GITHUB_WORKFLOW_REF':repo+'/'+producer_path+'@refs/heads/review/production-background-processing-2026-12-11','GITHUB_EVENT_NAME':event}:
               raise ValueError('Manifest producer mismatch')
           # Manifest anchor derives from GitHub API archive digest from approved producer.
           with open(os.environ['GITHUB_ENV'],'a') as f:
               f.write('CCPC_EXPECTED_MANIFEST_SHA256='+hashlib.sha256(manifest).hexdigest()+'\n')
-          print('PASS: exact full ERPNext archive, producer and manifest context verified')
+          print('PASS: exact full ERPNext archive, producer and manifest context verified; same-run fallback:',same_run)
           PY
       - name: Provision Frappe v16-compatible disposable runner
         uses: actions/setup-python@v6
