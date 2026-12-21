@@ -1,3 +1,7 @@
+## 2026-12-21 — Second HTTP PASS; independent background candidate
+
+Native 50719416009 job 156507950352 and regression 50719416097 passed on 7a69aa14a55d9779c49774abceefd8279a4d84d7. Actual logs confirm login/identity/resource 200, anonymous/wrong-password/logout replay denial, loopback PASS, second independent HTTP PASS and complete restored runtime markers. Runtime isolation 4/5 accepted. Candidate 6403708662f6cec6ac1e86b504ed6b146215e200 adds native enqueue, separate hosted RQ Worker process, exact finished result/site, no failed jobs, scoped cleanup and unchanged other Redis counters/first user/session inventory. Pending integration; not second Docker worker or scheduler parity. No publication or live changes.
+
 ## 2026-12-21 — HTTP candidate source insertion corrected
 
 Native 50718367578 failed before runtime with SyntaxError; regression 50718367608 passed. JS replacement interpreted regex dollar-apostrophe sequence, corrupting insertion. Candidate 7a69aa14a55d9779c49774abceefd8279a4d84d7 rebuilds from accepted f18e624 source using literal callback replacement and exact length check. Pending native syntax/runtime acceptance; no live changes.
