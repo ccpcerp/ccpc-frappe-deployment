@@ -1,3 +1,7 @@
+## 2026-12-21 — Independent producer API PASS; public fixture candidate
+
+Provenance run 50776257433 job 156691038965 completed SUCCESS; actual log confirms independent GitHub API metadata and negative checks. Candidate f641809ee48b10135785e6bd3e3f9e90378b91c5 creates standalone producer uploading only constant public text fixture, no checkout, no database, no credentials, empty token permissions, pinned upload action, one-day retention. Source readback verified. Runs: [{"id":50779532567,"name":"CCPC public fixture producer","status":"queued"}]. Next verify exact artifact ID, producer and digest from independent consumer; no database publication. Public repository confidentiality blocker remains; reuse 3/5. No live changes.
+
 ## 2026-12-21 — Producer context PASS; independent API verification candidate
 
 Native 50774123722 job 156683819588 and regression 50774123721 completed SUCCESS; actual producer binding, anchor and runtime markers passed. Repository metadata confirms PUBLIC visibility; do not publish database packages under proposed repository-scoped policy. Candidate f6538def52bfe056e494242512ff03d5e1ac5b95 adds separate metadata-only workflow with actions:read, verifying prior successful producer run against pinned run/workflow IDs, SHA, branch, event, attempt and repository via GitHub API; negative checks; no artifact access. Readback verified. Runs: [{"id":50776257433,"name":"CCPC seed provenance review","status":"queued"}]. Attestation and artifact confidentiality remain unresolved. Reuse 3/5; no live changes.
