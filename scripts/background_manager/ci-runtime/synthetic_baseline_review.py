@@ -1784,6 +1784,43 @@ finally:
                 role_data=Path(temp)/'selected-page-report-roles.sql'
                 export(role_data,['--no-create-info','--skip-extended-insert','--order-by-primary','--where='+role_filter],TARGET,('tabHas Role',))
                 export(data,['--no-create-info','--skip-extended-insert','--order-by-primary'],TARGET,restore_tables)
+                # Private manifest rehearsal only: never publish SQL or manifest.
+                seed_paths=(schema,data,default_data,singles_data,role_data)
+                def seed_inventory():
+                    inventory={}
+                    for path in seed_paths:
+                        need(path.parent==Path(temp) and not path.is_symlink() and path.is_file(),'Invalid seed path')
+                        st=path.stat()
+                        need(st.st_mode & 0o077==0 and st.st_nlink==1 and 0<st.st_size<=MAX_BYTES,'Invalid seed file metadata')
+                        inventory[path.name]={'bytes':st.st_size,'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
+                    return inventory
+                seed_identity={'format':1,'repository':os.environ['GITHUB_REPOSITORY'],'commit':os.environ['GITHUB_SHA'],'tables':sorted(restore_tables),'sequences':hashlib.sha256(json.dumps(source_sequences,sort_keys=True).encode()).hexdigest(),'files':seed_inventory()}
+                need(re.fullmatch('[0-9a-f]{40}',seed_identity['commit']) is not None,'Invalid seed commit identity')
+                def validate_seed(candidate):
+                    need(candidate==dict(seed_identity,files=seed_inventory()),'Seed identity or integrity mismatch')
+                validate_seed(seed_identity)
+                for key,value in (('format',0),('commit','0'*40),('tables',[]),('files',{}),('sequences','0'*64)):
+                    try:
+                        validate_seed(dict(seed_identity,**{key:value}))
+                    except RuntimeError:
+                        pass
+                    else:
+                        raise RuntimeError('Invalid seed manifest accepted')
+                # Alter only a private synthetic file, restore exact bytes even on failure.
+                with data.open('ab') as stream:
+                    stream.write(b'\\n-- private integrity test\\n')
+                try:
+                    try:
+                        validate_seed(seed_identity)
+                    except RuntimeError:
+                        pass
+                    else:
+                        raise RuntimeError('Modified seed accepted')
+                finally:
+                    with data.open('r+b') as stream:
+                        stream.truncate(seed_identity['files'][data.name]['bytes'])
+                validate_seed(seed_identity)
+                print('PASS: private seed manifest identity, file integrity and negative rejection',flush=True)
                 sql('CREATE DATABASE '+restore+' CHARACTER SET '+charset+' COLLATE '+collation)
                 try:
                     for path in (schema,data,default_data,singles_data,role_data):
