@@ -208,7 +208,7 @@ jobs:
           test "$(git -C apps/erpnext rev-parse HEAD)" = "4048fb70e14d1843956fcdabb7c3cca75a1cbcdd"
           echo "PASS: both apps installed from exact pre-pinned source; no post-install checkout"
 
-      - name: Restore and compare two full ERPNext databases
+      - name: Restore two full ERPNext databases and execute HTTP and background job
         env:
           CCPC_CI_DB_ID: ${{ job.services.mariadb.id }}
         run: |
