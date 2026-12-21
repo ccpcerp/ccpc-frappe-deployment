@@ -1848,6 +1848,29 @@ finally:
                     return inventory
                 seed_identity={'format':1,'repository':os.environ['GITHUB_REPOSITORY'],'commit':os.environ['GITHUB_SHA'],'tables':sorted(restore_tables),'sequences':hashlib.sha256(json.dumps(source_sequences,sort_keys=True).encode()).hexdigest(),'files':seed_inventory()}
                 need(re.fullmatch('[0-9a-f]{40}',seed_identity['commit']) is not None,'Invalid seed commit identity')
+                # Bind the private package to the current hosted producer context.
+                # Environment identity is not a signed cross-run attestation.
+                producer_keys=('GITHUB_REPOSITORY','GITHUB_SHA','GITHUB_RUN_ID','GITHUB_RUN_ATTEMPT','GITHUB_WORKFLOW_REF','GITHUB_EVENT_NAME')
+                def producer_context():
+                    context={key:os.environ.get(key,'') for key in producer_keys}
+                    need(context['GITHUB_REPOSITORY']=='ccpcerp/ccpc-frappe-deployment','Unexpected producer repository')
+                    need(re.fullmatch('[0-9a-f]{40}',context['GITHUB_SHA']) is not None,'Invalid producer commit')
+                    need(all(re.fullmatch('[1-9][0-9]*',context[key]) for key in ('GITHUB_RUN_ID','GITHUB_RUN_ATTEMPT')),'Invalid producer run identity')
+                    need(context['GITHUB_WORKFLOW_REF'].startswith(context['GITHUB_REPOSITORY']+'/.github/workflows/') and '@' in context['GITHUB_WORKFLOW_REF'],'Invalid producer workflow identity')
+                    need(context['GITHUB_EVENT_NAME'] in ('push','pull_request','workflow_dispatch'),'Unexpected producer event')
+                    return context
+                seed_identity['producer']=producer_context()
+                def verify_producer(candidate,expected):
+                    need(type(candidate) is dict and set(candidate)==set(producer_keys) and candidate==expected,'Producer identity mismatch')
+                verify_producer(seed_identity['producer'],producer_context())
+                for key in producer_keys:
+                    try:
+                        verify_producer(dict(seed_identity['producer'],**{key:''}),producer_context())
+                    except RuntimeError:
+                        pass
+                    else:
+                        raise RuntimeError('Invalid producer identity accepted')
+                print('PASS: private seed producer context binding; no cross-run attestation',flush=True)
                 def validate_seed(candidate):
                     need(candidate==dict(seed_identity,files=seed_inventory()),'Seed identity or integrity mismatch')
                 validate_seed(seed_identity)
@@ -1913,6 +1936,7 @@ finally:
                         st=path.stat()
                         need(st.st_mode & 0o077==0 and st.st_nlink==1 and 0<st.st_size<=MAX_BYTES,'Invalid package metadata')
                     verify_manifest_anchor(manifest.read_bytes(),trusted_manifest_digest)
+                    verify_producer(json.loads(manifest.read_bytes()).get('producer'),producer_context())
                     need(manifest.read_bytes()==canonical(seed_identity),'Invalid serialized manifest')
                     sequence_payload=(package/'sequences.json').read_bytes()
                     need(sequence_payload==canonical(source_sequences),'Invalid sequence payload')
