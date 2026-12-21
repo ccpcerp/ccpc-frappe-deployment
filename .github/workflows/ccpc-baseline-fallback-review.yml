@@ -17,6 +17,7 @@ jobs:
         id: route
         env:
           GH_TOKEN: ${{ github.token }}
+          CCPC_FORCE_MISSING_REHEARSAL: ${{ contains(github.event.head_commit.message, '[ccpc-force-miss]') }}
         run: |
           python3 - <<'PY'
           import os,json,urllib.request,datetime,re
@@ -36,6 +37,9 @@ jobs:
               for a in meta('runs/'+str(run['id'])+'/artifacts?per_page=100')['artifacts']:
                   if a.get('name')=='ccpc-public-synthetic-erpnext-baseline-v1' and a.get('expired') is False and re.fullmatch(r'sha256:[0-9a-f]{64}',a.get('digest') or '') and 0<a.get('size_in_bytes',0)<=16*1024*1024 and datetime.datetime.fromisoformat(a['expires_at'].replace('Z','+00:00'))>datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(hours=1):
                       found=True
+          if os.environ['CCPC_FORCE_MISSING_REHEARSAL']=='true':
+              print('Controlled missing-baseline rehearsal; existing artifacts preserved')
+              found=False
           with open(os.environ['GITHUB_OUTPUT'],'a') as f:
               f.write('available='+str(found).lower()+'\n')
           print('Baseline available:',found)
@@ -44,3 +48,9 @@ jobs:
     needs: discover
     if: needs.discover.outputs.available == 'false'
     uses: ./.github/workflows/ccpc-native-background-review.yml
+  consume:
+    needs: [discover, regenerate]
+    if: ${{ always() && needs.discover.result == 'success' && ((needs.discover.outputs.available == 'true' && needs.regenerate.result == 'skipped') || (needs.discover.outputs.available == 'false' && needs.regenerate.result == 'success')) }}
+    uses: ./.github/workflows/ccpc-cross-run-baseline-review.yml
+    with:
+      same_run_fallback: ${{ needs.discover.outputs.available == 'false' }}
