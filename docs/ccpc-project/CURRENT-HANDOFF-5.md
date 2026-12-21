@@ -1,3 +1,7 @@
+## 2026-12-21 — Independent second runtime FULL PASS
+
+Native 50735587569 job 156559035145 and regression 50735587567 job 156559035326 completed successfully on 6403708662f6cec6ac1e86b504ed6b146215e200. Actual native logs confirm CCPC_REPEAT_JOB_SUBMIT_PASS, WORKER_PASS, VERIFY_PASS, second independent native background execution PASS, independent second private seed SQL restore/exact rows/credential isolation/teardown PASS, complete restored runtime acceptance markers PASS. Runtime isolation 5/5 accepted; reusable database milestones 3/5 accepted. Next: persistent baseline security acceptance, then cross-run reuse subject to classification/access/retention review. Second worker is hosted native, not second Docker scheduler parity. No publication or live changes.
+
 ## 2026-12-21 — Second HTTP PASS; independent background candidate
 
 Native 50719416009 job 156507950352 and regression 50719416097 passed on 7a69aa14a55d9779c49774abceefd8279a4d84d7. Actual logs confirm login/identity/resource 200, anonymous/wrong-password/logout replay denial, loopback PASS, second independent HTTP PASS and complete restored runtime markers. Runtime isolation 4/5 accepted. Candidate 6403708662f6cec6ac1e86b504ed6b146215e200 adds native enqueue, separate hosted RQ Worker process, exact finished result/site, no failed jobs, scoped cleanup and unchanged other Redis counters/first user/session inventory. Pending integration; not second Docker worker or scheduler parity. No publication or live changes.
