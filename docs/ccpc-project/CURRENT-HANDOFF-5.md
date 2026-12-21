@@ -1,3 +1,7 @@
+## 2026-12-21 — Second native probe failed; bounded diagnostics
+
+Native 50709056501 job 156475155630 failed at second native isolated runtime probe; regression 50709056460 passed. Exact underlying exception unavailable because child output withheld. Candidate f9b598915a676541ef1b110c8089e259dfe976c2 emits only allowlisted stage and exception class, retaining all assertions. No speculative fix or weakened gate. Next inspect CCPC_REPEAT_DIAG and correct actual cause. Prior SQL acceptance remains valid; no live changes.
+
 ## 2026-12-21 — Repeat SQL restore accepted; second native Redis probe
 
 Native 50707726040 job 156470991919 and regression 50707726034 passed on b7abeb1f83f4b0ce69baacd846cec4455df95233; actual second SQL restore marker verified. Candidate 0b3f2bb8ca7e7a52470fbd7fb3227ba83c79be8f provisions six distinct Redis endpoints, second private site config, native DB identity/cache round trip and empty queues, compares other four Redis command counters. First runtime still receives only its own pair. Pending integration; second account bootstrap/HTTP and full runtime not yet tested. No publication or live changes.
