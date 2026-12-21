@@ -54,3 +54,4 @@ jobs:
     uses: ./.github/workflows/ccpc-cross-run-baseline-review.yml
     with:
       same_run_fallback: ${{ needs.discover.outputs.available == 'false' }}
+    # Verify corrected producer SHA propagation in the restore process.
