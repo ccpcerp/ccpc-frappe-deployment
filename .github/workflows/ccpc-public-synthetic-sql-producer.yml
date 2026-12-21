@@ -1,0 +1,27 @@
+name: CCPC public synthetic SQL producer
+on:
+  push:
+    branches: [review/production-background-processing-2026-12-11]
+    paths: [.github/workflows/ccpc-public-synthetic-sql-producer.yml]
+permissions: {}
+jobs:
+  produce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Create explicitly public SQL fixture from constants only
+        run: |
+          mkdir -m 700 fixture
+          cat > fixture/seed.sql <<'SQL'
+          CREATE TABLE fixture_item (id INTEGER PRIMARY KEY, label VARCHAR(64) NOT NULL, quantity INTEGER NOT NULL);
+          INSERT INTO fixture_item VALUES (1,'PUBLIC_TEST_A',10),(2,'PUBLIC_TEST_B',20);
+          SQL
+          sha256sum fixture/seed.sql
+      - name: Publish constant SQL fixture only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ccpc-public-synthetic-sql-v1
+          path: fixture/seed.sql
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: false
