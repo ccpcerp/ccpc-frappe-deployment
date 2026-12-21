@@ -1822,9 +1822,57 @@ finally:
                         stream.truncate(seed_identity['files'][data.name]['bytes'])
                 validate_seed(seed_identity)
                 print('PASS: private seed manifest identity, file integrity and negative rejection',flush=True)
+                # Serialize into a private package; no cache or artifact upload.
+                package=Path(temp)/'seed-package'
+                package.mkdir(mode=0o700)
+                def private_write(path, payload):
+                    with os.fdopen(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'wb') as stream:
+                        stream.write(payload)
+                def canonical(value):
+                    return json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+                for path in seed_paths:
+                    private_write(package/path.name,path.read_bytes())
+                private_write(package/'sequences.json',canonical(source_sequences))
+                manifest=package/'manifest.json'
+                private_write(manifest,canonical(seed_identity))
+                expected_names=set(seed_identity['files'])|{'manifest.json','sequences.json'}
+                def validate_package():
+                    need(not package.is_symlink() and package.is_dir() and package.stat().st_mode & 0o077==0,'Invalid package directory')
+                    need({p.name for p in package.iterdir()}==expected_names,'Unexpected package inventory')
+                    for path in package.iterdir():
+                        need(not path.is_symlink() and path.is_file(),'Invalid package entry')
+                        st=path.stat()
+                        need(st.st_mode & 0o077==0 and st.st_nlink==1 and 0<st.st_size<=MAX_BYTES,'Invalid package metadata')
+                    need(manifest.read_bytes()==canonical(seed_identity),'Invalid serialized manifest')
+                    need((package/'sequences.json').read_bytes()==canonical(source_sequences),'Invalid sequence payload')
+                    for name,meta in seed_identity['files'].items():
+                        payload=(package/name).read_bytes()
+                        need(len(payload)==meta['bytes'] and hashlib.sha256(payload).hexdigest()==meta['sha256'],'Invalid package digest')
+                validate_package()
+                def reject_package():
+                    try:
+                        validate_package()
+                    except RuntimeError:
+                        return
+                    raise RuntimeError('Invalid package accepted')
+                extra=package/'unexpected'
+                private_write(extra,b'x')
+                try:
+                    reject_package()
+                finally:
+                    extra.unlink()
+                for path in (manifest,package/'sequences.json',package/data.name):
+                    original_payload=path.read_bytes()
+                    try:
+                        path.write_bytes(bytes([original_payload[0]^1])+original_payload[1:])
+                        reject_package()
+                    finally:
+                        path.write_bytes(original_payload)
+                validate_package()
+                print('PASS: private serialized seed package and same-size tamper rejection',flush=True)
                 sql('CREATE DATABASE '+restore+' CHARACTER SET '+charset+' COLLATE '+collation)
                 try:
-                    for path in (schema,data,default_data,singles_data,role_data):
+                    for path in (package/p.name for p in seed_paths):
                         with path.open('rb') as inp:
                             result=subprocess.run(cli+['--database='+restore],stdin=inp,env=env,timeout=60,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
                         need(result.returncode==0,'Private reference restore failed')
@@ -1941,7 +1989,7 @@ finally:
                         need(sql("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='"+second+"'")=='0','Repeat schema already exists')
                         sql('CREATE DATABASE '+second+' CHARACTER SET '+charset+' COLLATE '+collation)
                         try:
-                            for path in (schema,data,default_data,singles_data,role_data):
+                            for path in (package/p.name for p in seed_paths):
                                 with path.open('rb') as inp:
                                     result=subprocess.run(cli+['--database='+second],stdin=inp,env=env,timeout=60,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
                                 need(result.returncode==0,'Second private seed restore failed')
