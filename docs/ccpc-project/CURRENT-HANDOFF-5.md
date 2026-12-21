@@ -1,3 +1,7 @@
+## 2026-12-21 — Private seed integrity candidate
+
+Candidate 88d67e1b590081f2dd59459c482e860c500b3b36 adds in-memory manifest rehearsal before restore: exact repository/commit/table/sequence identity, five file SHA256 and sizes, private permissions and link checks, rejection of altered manifest fields and appended SQL bytes, exact recovery. Pending hosted integration. This is not an authenticated persistent manifest, storage policy or publication approval. No live changes.
+
 ## 2026-12-21 — Independent second runtime FULL PASS
 
 Native 50735587569 job 156559035145 and regression 50735587567 job 156559035326 completed successfully on 6403708662f6cec6ac1e86b504ed6b146215e200. Actual native logs confirm CCPC_REPEAT_JOB_SUBMIT_PASS, WORKER_PASS, VERIFY_PASS, second independent native background execution PASS, independent second private seed SQL restore/exact rows/credential isolation/teardown PASS, complete restored runtime acceptance markers PASS. Runtime isolation 5/5 accepted; reusable database milestones 3/5 accepted. Next: persistent baseline security acceptance, then cross-run reuse subject to classification/access/retention review. Second worker is hosted native, not second Docker scheduler parity. No publication or live changes.
