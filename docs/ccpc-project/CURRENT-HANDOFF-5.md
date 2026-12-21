@@ -1,3 +1,7 @@
+## 2026-12-21 — HTTP candidate source insertion corrected
+
+Native 50718367578 failed before runtime with SyntaxError; regression 50718367608 passed. JS replacement interpreted regex dollar-apostrophe sequence, corrupting insertion. Candidate 7a69aa14a55d9779c49774abceefd8279a4d84d7 rebuilds from accepted f18e624 source using literal callback replacement and exact length check. Pending native syntax/runtime acceptance; no live changes.
+
 ## 2026-12-21 — Second independent HTTP authentication candidate
 
 Candidate 774cb48e2b4eca0dd37697f89a0ac36f43a3a10d adapts accepted first-site HTTP probe through actual loopback TCP (not Gunicorn/nginx), verifies native login, identity, resource permission, anonymous/wrong password denial, logout and cookie replay denial, unchanged first sessions and other four Redis counters. Pending hosted integration; background execution remains next. No publication or live changes.
