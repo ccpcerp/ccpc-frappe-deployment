@@ -1,3 +1,7 @@
+## 2026-12-21 — Repeat SQL restore accepted; second native Redis probe
+
+Native 50707726040 job 156470991919 and regression 50707726034 passed on b7abeb1f83f4b0ce69baacd846cec4455df95233; actual second SQL restore marker verified. Candidate 0b3f2bb8ca7e7a52470fbd7fb3227ba83c79be8f provisions six distinct Redis endpoints, second private site config, native DB identity/cache round trip and empty queues, compares other four Redis command counters. First runtime still receives only its own pair. Pending integration; second account bootstrap/HTTP and full runtime not yet tested. No publication or live changes.
+
 ## 2026-12-21 — Second private SQL restore candidate
 
 Commit b7abeb1f83f4b0ce69baacd846cec4455df95233 restores the same five private seed files and sequence definitions into a second hosted schema while first exists, compares exact schema and all table row hashes, creates independent DB credentials, checks cross-database denial and revocation, drops second schema and confirms first remains accessible. SQL-only intermediate gate; second native runtime/Redis isolation and publication remain pending. No live changes. Inspect hosted results.
