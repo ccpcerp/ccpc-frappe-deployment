@@ -1,5 +1,6 @@
 name: CCPC native background processing review
 on:
+  workflow_call:
   workflow_dispatch:
   push:
     branches: [review/production-background-processing-2026-12-11]
