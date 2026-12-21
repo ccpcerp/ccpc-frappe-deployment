@@ -1817,6 +1817,24 @@ finally:
                     need(sql(query,SOURCE)=='0','Native sensitive-shaped column requires review: '+table+'.'+field)
                 print('PASS: full-row credential-shaped column review; candidates='+str(len(candidates)),flush=True)
                 export(data,['--no-create-info','--skip-extended-insert','--order-by-primary'],TARGET,restore_tables)
+                # Scan actual serialized SQL for high-confidence secret signatures.
+                # Never print matched bytes; this is a heuristic, not publication clearance.
+                secret_signatures=(
+                    rb'-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----',
+                    rb'gh[pousr]_[A-Za-z0-9]{30,}',
+                    rb'github_pat_[A-Za-z0-9_]{30,}',
+                    rb'AKIA[A-Z0-9]{16}',
+                    rb'xox[baprs]-[A-Za-z0-9-]{20,}',
+                )
+                def has_secret_signature(payload):
+                    return any(re.search(pattern,payload) for pattern in secret_signatures)
+                need(has_secret_signature(b'-----BEGIN PRIVATE KEY-----'),'Private key signature self-test failed')
+                need(has_secret_signature(b'ghp_'+b'A'*36),'Token signature self-test failed')
+                need(not has_secret_signature(b'password field definition without a value'),'Signature false positive self-test failed')
+                for seed_file in (schema,data,default_data,singles_data,role_data):
+                    need(0<seed_file.stat().st_size<=MAX_BYTES,'Invalid seed scan size')
+                    need(not has_secret_signature(seed_file.read_bytes()),'Secret signature requires review: '+seed_file.name)
+                print('PASS: serialized SQL high-confidence secret signature screening; files=5',flush=True)
                 # Private manifest rehearsal only: never publish SQL or manifest.
                 seed_paths=(schema,data,default_data,singles_data,role_data)
                 def seed_inventory():
