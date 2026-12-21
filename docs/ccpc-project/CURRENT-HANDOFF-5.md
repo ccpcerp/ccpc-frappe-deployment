@@ -1,3 +1,7 @@
+## 2026-12-21 — Second independent HTTP authentication candidate
+
+Candidate 774cb48e2b4eca0dd37697f89a0ac36f43a3a10d adapts accepted first-site HTTP probe through actual loopback TCP (not Gunicorn/nginx), verifies native login, identity, resource permission, anonymous/wrong password denial, logout and cookie replay denial, unchanged first sessions and other four Redis counters. Pending hosted integration; background execution remains next. No publication or live changes.
+
 ## 2026-12-21 — Second independent native account bootstrap PASS
 
 Native 50714617513 job 156492788545 and regression 50714617516 job 156492788471 completed success on f18e62476338b7102a44b452aa9b4e835414c2d4. Actual logs confirm second native database/cache/queue probe, second independent native account bootstrap and guarded replay, exact SQL restore and teardown, complete original restored runtime acceptance. Next: second independent HTTP authentication and background execution; then persistent seed security review. No publication or live changes.
