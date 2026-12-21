@@ -2939,6 +2939,9 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                                 print('CCPC_HTTP_EXCEPTION_'+match.group(1),flush=True)
                         need(http_result.returncode==0 and 'CCPC_RESTORED_HTTP_AUTH_PASS' in http_result.stdout.splitlines(),'Restored HTTP authentication failed; private response withheld')
                         print('PASS: restored site WSGI login, authenticated identity and User resource read',flush=True)
+                        required_http_markers = {'CCPC_HTTP_BRIDGE_ENABLED_SELECTION_PASS','CCPC_HTTP_BRIDGE_AUTO_READY_PASS','CCPC_HTTP_BRIDGE_AUTO_QUEUE_PASS','CCPC_HTTP_BRIDGE_AUTO_RESTORE_PASS','CCPC_HTTP_BRIDGE_AUTO_EXECUTION_PASS','CCPC_HTTP_BRIDGE_SCHEDULE_FIXTURE_CLEANUP_PASS','CCPC_HTTP_BRIDGE_RESTORED_CONFIG_PASS','CCPC_HTTP_BRIDGE_DEPENDENCIES_DETACHED_PASS','CCPC_HTTP_PRIVATE_BRIDGE_CLEANUP_PASS','CCPC_RESTORED_HTTP_AUTH_PASS'}
+                        need(required_http_markers.issubset(set(http_result.stdout.splitlines())), 'Required restored runtime acceptance marker missing')
+                        print('PASS: complete restored runtime acceptance markers',flush=True)
                         # Existing target key inventory must not acquire restore keys.
                         for rid,prior in zip(redis_ids[:2],target_keys):
                             need(set(redis_fingerprint(rid)).issubset(set(prior)),'Unexpected target Redis keys during restore')
@@ -2958,6 +2961,7 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
 
                 finally:
                     sql('DROP DATABASE '+restore)
+                need(sql("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='"+restore+"'")=='0','Restored database cleanup failed')
             print('PASS: private reference restore cleanup; no artifact publication',flush=True)
 
 
@@ -2973,7 +2977,7 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
          'Fresh target-account cleanup failed')
     rejected(ordinary('SELECT 1;'),(1045,),'Removed account still authenticates')
     print('PASS: exact temporary target DB credential revoked and subsequent authentication denied',flush=True)
-    print('HOLD: partial clone/native accounts, selected fixtures/settings and scheduler registration only; no full site restore, HTTP login or cache publication; no original site config, auth/session/user or user role assignment rows or Redis contents exported',flush=True)
+    print('HOLD: hosted synthetic reference restore and runtime checks only; no reusable database publication, existing-site migration or live deployment; no original site config, auth/session/user or user role assignment rows or Redis contents exported',flush=True)
 
 
 if __name__ == '__main__':
