@@ -387,6 +387,14 @@ jobs:
         with:
           path: ${{ runner.temp }}/ccpc-runtime-cache
           key: ${{ steps.runtime-inputs.outputs.key }}
+      - name: Publish validated public synthetic ERPNext baseline
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/review/production-background-processing-2026-12-11'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ccpc-public-synthetic-erpnext-baseline-v1
+          path: ${{ runner.temp }}/ccpc-public-baseline-candidate/
+          if-no-files-found: error
+          retention-days: 1
       - name: Record exact scope
         if: always()
         run: |
