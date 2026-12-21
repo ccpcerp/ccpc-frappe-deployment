@@ -1875,6 +1875,7 @@ finally:
                                     rejected(second_login(forbidden),(1044,),'Repeat credential crossed database boundary')
                                 rejected(restored_login(second),(1044,),'First restore credential accesses second')
                                 # Native read-only database connection and isolated cache exercise.
+                                (Path(temp)/'logs').mkdir(mode=0o700,exist_ok=True)
                                 repeat_sites=Path(temp)/'repeat-sites'
                                 repeat_sites.mkdir(mode=0o700)
                                 repeat_site=repeat_sites/'ci-repeat.localhost'
@@ -1931,7 +1932,7 @@ except Exception as exc:
                         need(restored_login(restore).returncode==0,'First restore lost access after second cleanup')
                         print('PASS: independent second private seed SQL restore, exact rows, credential isolation and teardown',flush=True)
                         # Fresh site config and native account creation, never a user/auth dump.
-                        (Path(temp)/'logs').mkdir(mode=0o700)
+                        (Path(temp)/'logs').mkdir(mode=0o700,exist_ok=True)
                         restore_sites=Path(temp)/'account-sites'
                         restore_sites.mkdir(mode=0o700)
                         restore_site=restore_sites/'ci-restored.localhost'
