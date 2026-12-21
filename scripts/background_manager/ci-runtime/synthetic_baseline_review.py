@@ -1789,7 +1789,8 @@ finally:
                 def seed_inventory():
                     inventory={}
                     for path in seed_paths:
-                        need(path.parent==Path(temp) and not path.is_symlink() and path.is_file(),'Invalid seed path')
+                        expected_parent=root if path==schema else Path(temp)
+                        need(path.parent==expected_parent and not path.is_symlink() and path.is_file(),'Invalid seed path: '+path.name)
                         st=path.stat()
                         need(st.st_mode & 0o077==0 and st.st_nlink==1 and 0<st.st_size<=MAX_BYTES,'Invalid seed file metadata')
                         inventory[path.name]={'bytes':st.st_size,'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
