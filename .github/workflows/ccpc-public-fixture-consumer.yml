@@ -39,7 +39,9 @@ jobs:
               expected=dict(id=artifact_id,name='ccpc-public-provenance-fixture-v1',expired=False,size_in_bytes=198,digest='sha256:'+digest)
               if any(a.get(k)!=v for k,v in expected.items()):
                   raise ValueError('Artifact mismatch')
-              w=a.get('workflow_run',{})
+              w=a.get('workflow_run')
+              if not isinstance(w,dict):
+                  raise ValueError('Invalid artifact producer metadata')
               if any(w.get(k)!=v for k,v in dict(id=run_id,head_sha=sha,head_branch=branch,repository_id=1313391713,head_repository_id=1313391713).items()):
                   raise ValueError('Artifact producer mismatch')
           verify_meta(artifact)
