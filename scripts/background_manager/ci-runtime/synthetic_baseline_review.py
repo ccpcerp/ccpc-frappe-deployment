@@ -2132,6 +2132,60 @@ finally:
                                 need(sql('SELECT COUNT(*) FROM '+quoted('tabSessions'),restore)=='0','Second HTTP changed first sessions')
                                 need([repeat_stats(rid) for rid in redis_ids[:4]]==other_stats,'Second HTTP touched another Redis endpoint')
                                 print('PASS: second independent native HTTP authentication and logout',flush=True)
+                                repeat_job='ccpc-repeat-job-'+secrets.token_hex(8)
+                                repeat_submit="""import frappe,sys
+from frappe.utils.background_jobs import enqueue,get_queue
+frappe.init('ci-repeat.localhost',sites_path='.')
+frappe.connect()
+try:
+    assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]
+    assert all(get_queue(q).count==0 for q in ('short','default','long'))
+    frappe.set_user('Administrator')
+    enqueue('frappe.client.get_value',doctype='User',filters='Administrator',fieldname='name',queue='short',job_id=sys.argv[2],timeout=30)
+    frappe.db.commit()
+    assert get_queue('short').count==1
+finally:
+    frappe.destroy()
+"""
+                                repeat_worker="""import frappe
+from frappe.utils.background_jobs import get_queue
+from rq import Worker
+frappe.init('ci-repeat.localhost',sites_path='.')
+q=get_queue('short')
+assert q.count==1
+assert Worker([q],connection=q.connection).work(burst=True,with_scheduler=False)
+"""
+                                repeat_verify="""import frappe,sys
+from frappe.utils.background_jobs import get_queue
+from rq.job import Job
+from rq.registry import FinishedJobRegistry,FailedJobRegistry
+frappe.init('ci-repeat.localhost',sites_path='.')
+q=get_queue('short')
+registry=FinishedJobRegistry(queue=q)
+ids=registry.get_job_ids()
+assert len(ids)==1 and ids[0].endswith(sys.argv[2])
+j=Job.fetch(ids[0],connection=q.connection)
+assert j.kwargs.get('site')=='ci-repeat.localhost'
+assert j.is_finished and j.return_value()=={'name':'Administrator'}
+assert not FailedJobRegistry(queue=q).get_job_ids()
+registry.remove(j,delete_job=True)
+assert not registry.get_job_ids()
+assert all(get_queue(n).count==0 for n in ('short','default','long'))
+"""
+                                for stage,code in (('SUBMIT',repeat_submit),('WORKER',repeat_worker),('VERIFY',repeat_verify)):
+                                    compile(code,'<repeat-job-'+stage+'>','exec')
+                                    result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',code,second,repeat_job],cwd=repeat_sites,env=child_env,text=True,capture_output=True,timeout=60)
+                                    if result.returncode:
+                                        for kind in ('AssertionError','ValidationError','PermissionError','ImportError','ModuleNotFoundError','AttributeError','ConnectionError','OperationalError','TypeError','ValueError'):
+                                            if kind in result.stderr or kind in result.stdout:
+                                                print('CCPC_REPEAT_JOB_DIAG '+stage+' '+kind,flush=True)
+                                    need(result.returncode==0,'Second native job '+stage+' failed')
+                                    print('CCPC_REPEAT_JOB_'+stage+'_PASS',flush=True)
+                                need([repeat_stats(rid) for rid in redis_ids[:4]]==other_stats,'Second job touched another Redis endpoint')
+                                need(sql('SELECT COUNT(*) FROM '+quoted('tabUser'),restore)=='0','Second job changed first user inventory')
+                                need(sql('SELECT COUNT(*) FROM '+quoted('tabSessions'),restore)=='0','Second job changed first sessions')
+                                print('PASS: second independent native background execution',flush=True)
+
 
 
 
