@@ -17,3 +17,11 @@ Database reuse remains a separate proposed gate. Do not publish SQL, site config
 
 ## Next implementation
 Inspect private seed export/restore boundaries and implement independent repeat-restore acceptance before considering persistent database caching. No publication, live operations or PR merge authorized by this document.
+
+## Proposed cross-run trust and retention policy (review required)
+- Keep SQL and seed packages private to the current runner until publication is separately reviewed. First exercise cross-run verification using a non-sensitive synthetic fixture only.
+- Consumer must obtain expected producer repository, exact workflow path, commit, run ID and attempt from an independently trusted source, not the downloaded manifest. Require successful producer conclusion and an explicitly approved ref; reject fork/PR producers for persistent reuse. A manifest digest alone does not authenticate the producer.
+- Evaluate GitHub-native artifact attestation availability for the repository and plan before choosing a mechanism. Do not add paid services or broaden workflow token permissions without review. If unavailable, retain same-run private restores until an approved alternative exists.
+- Proposed storage: repository-scoped Actions artifact, shortest practical retention (one day for initial fixture), explicit artifact ID, no fallback to latest or prefix matches, no shared cache for database content. Verify repository visibility and access policy before upload. Treat repository readers with artifact access as potential recipients; do not rely on artifact naming for secrecy.
+- Consumer fails closed on missing/expired artifact, mismatched identity, digest or inventory. Rebuild privately instead of weakening verification. No live data, credentials, site config or Redis payloads; no production deployment.
+- Acceptance requires negative tests for wrong producer, wrong commit, failed run, wrong artifact and tampering, plus successful independent consumer verification. This proposal is not authorization to publish SQL.
