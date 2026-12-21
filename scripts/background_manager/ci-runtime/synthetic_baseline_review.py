@@ -1841,6 +1841,47 @@ finally:
                         rejected(restored_login(TARGET),(1044,),'Restore credential accesses reconstruction database')
                         rejected(restored_login(restore,password),(1045,),'Reconstruction password accepted by restore account')
                         rejected(ordinary('SELECT 1;',db=restore),(1044,),'Reconstruction credential accesses restore database')
+                        # Independently restore the identical private seed while A exists.
+                        # This gate is SQL-only; full independent runtime/Redis is a later gate.
+                        second='ci_ccpc_baseline_repeat_review'
+                        need(sql("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='"+second+"'")=='0','Repeat schema already exists')
+                        sql('CREATE DATABASE '+second+' CHARACTER SET '+charset+' COLLATE '+collation)
+                        try:
+                            for path in (schema,data,default_data,singles_data,role_data):
+                                with path.open('rb') as inp:
+                                    result=subprocess.run(cli+['--database='+second],stdin=inp,env=env,timeout=60,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+                                need(result.returncode==0,'Second private seed restore failed')
+                            for name,definition in source_sequences.items():
+                                reported,separator,ddl=definition.partition('\t')
+                                need(separator and reported==name and ddl.startswith('CREATE SEQUENCE '+quoted(name)+' ') and ';' not in ddl and '\n' not in ddl and '\r' not in ddl,'Unexpected repeat sequence definition')
+                                sql(ddl,second)
+                            need(layout(second)==layout(restore)==original,'Repeat schema differs')
+                            for table in names:
+                                fields=tuple(row[0] for row in rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+TARGET+"' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION"))
+                                projection='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+'),256) FROM '+quoted(table)+' ORDER BY 1'
+                                need(sql(projection,second)==sql(projection,restore),'Repeat seed row mismatch: '+table)
+                            second_account='ci_repeat_'+secrets.token_hex(8)
+                            second_password=secrets.token_hex(32)
+                            second_identity="'"+second_account+"'@'%'"
+                            need(second_account not in (account,restore_account) and second_password not in (password,restore_password),'Repeat credential collision')
+                            root_private('CREATE USER '+second_identity+" IDENTIFIED BY '"+second_password+"';")
+                            def second_login(database):
+                                return subprocess.run(['mariadb','--no-defaults','--protocol=tcp','--host=127.0.0.1','--port=3306','--user='+second_account,'--connect-timeout=5','--batch','--skip-column-names','--database='+database],input='SELECT DATABASE();',text=True,env=dict(env,MYSQL_PWD=second_password),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=15)
+                            try:
+                                root_private('GRANT ALL PRIVILEGES ON '+quoted(second)+'.* TO '+second_identity+';')
+                                login=second_login(second)
+                                need(login.returncode==0 and login.stdout.strip()==second,'Repeat credential login failed')
+                                for forbidden in (SOURCE,TARGET,restore):
+                                    rejected(second_login(forbidden),(1044,),'Repeat credential crossed database boundary')
+                                rejected(restored_login(second),(1044,),'First restore credential accesses second')
+                            finally:
+                                root_private('DROP USER '+second_identity+';')
+                            rejected(second_login(second),(1045,),'Revoked repeat credential still authenticates')
+                        finally:
+                            sql('DROP DATABASE '+second)
+                        need(sql("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='"+second+"'")=='0','Repeat schema cleanup failed')
+                        need(restored_login(restore).returncode==0,'First restore lost access after second cleanup')
+                        print('PASS: independent second private seed SQL restore, exact rows, credential isolation and teardown',flush=True)
                         # Fresh site config and native account creation, never a user/auth dump.
                         (Path(temp)/'logs').mkdir(mode=0o700)
                         restore_sites=Path(temp)/'account-sites'
