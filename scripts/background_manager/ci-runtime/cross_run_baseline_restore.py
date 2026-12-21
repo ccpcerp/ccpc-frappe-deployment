@@ -97,6 +97,67 @@ def run(package):
             need(sql("SELECT COUNT(*) FROM "+quote("tabHas Role")+" WHERE parenttype='User'", db) == "0", "User roles restored")
         print("PASS: two independent cross-run MariaDB restores; exact populated table digests and protected empty tables", flush=True)
         print("Cross-run restore and comparison seconds: "+str(round(time.monotonic()-started, 2)), flush=True)
+        if os.environ.get("CCPC_RUNTIME_PROBE") == "1":
+            import secrets
+            bench = Path(os.environ["BENCH_DIR"])
+            for app, sha in (("frappe","988e54f3c4c291e2077a83809663f123731abe76"),("erpnext","4048fb70e14d1843956fcdabb7c3cca75a1cbcdd")):
+                need(subprocess.check_output(["git","-C",str(bench/"apps"/app),"rev-parse","HEAD"],text=True).strip()==sha,"App pin mismatch")
+            db=DATABASES[0]
+            user="ci_cross_"+secrets.token_hex(8)
+            password=secrets.token_hex(32)
+            identity="'"+user+"'@'%'"
+            sql("CREATE USER "+identity+" IDENTIFIED BY '"+password+"'")
+            try:
+                sql("GRANT ALL PRIVILEGES ON "+quote(db)+".* TO "+identity)
+                sites=bench/"sites"
+                site=sites/"ci-cross.localhost"
+                site.mkdir(mode=0o700)
+                for rel in ("public/files","private/files","private/backups","locks","logs"):
+                    (site/rel).mkdir(parents=True,exist_ok=True)
+                config=site/"site_config.json"
+                config.write_text(json.dumps(dict(db_name=db,db_user=user,db_password=password,db_type="mariadb",db_host="127.0.0.1",db_port=3306,developer_mode=0,pause_scheduler=1,disable_scheduler=1)))
+                config.chmod(0o600)
+                probe="""import frappe,sys,secrets
+from frappe.utils.install import install_basic_docs
+from frappe.utils.password import update_password,check_password
+from frappe.permissions import AUTOMATIC_ROLES
+from frappe.desk.page.setup_wizard.setup_wizard import add_all_roles_to
+from frappe.utils.background_jobs import get_queue
+frappe.init('ci-cross.localhost',sites_path='.')
+frappe.connect()
+try:
+    assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]
+    assert frappe.conf.pause_scheduler and frappe.conf.disable_scheduler
+    assert frappe.db.count('User')==0
+    frappe.flags.in_install='frappe'
+    install_basic_docs()
+    frappe.get_doc('User','Administrator').add_roles(*sorted(AUTOMATIC_ROLES))
+    add_all_roles_to('Administrator')
+    fresh=secrets.token_hex(32)
+    update_password('Administrator',fresh)
+    frappe.flags.in_install=False
+    assert check_password('Administrator',fresh)=='Administrator'
+    assert set(frappe.get_all('User',pluck='name'))=={'Administrator','Guest'}
+    assert 'System Manager' in frappe.get_roles('Administrator')
+    frappe.cache.set_value('ccpc_cross_probe','isolated')
+    assert frappe.cache.get_value('ccpc_cross_probe')=='isolated'
+    assert not any(get_queue(n).count for n in ('short','default','long'))
+    frappe.db.commit()
+    print('CCPC_CROSS_RUNTIME_PASS',flush=True)
+finally:
+    frappe.destroy()
+"""
+                child=dict(os.environ)
+                child.pop("CI",None)
+                result=subprocess.run([str(bench/"env/bin/python"),"-B","-c",probe,db],cwd=sites,env=child,capture_output=True,text=True,timeout=120)
+                if result.returncode:
+                    print("Runtime exception class: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",result.stderr)[-1:]),flush=True)
+                need(result.returncode==0 and "CCPC_CROSS_RUNTIME_PASS" in result.stdout.splitlines(),"Native runtime probe failed")
+                need(sql("SELECT COUNT(*) FROM "+quote("tabUser"),DATABASES[1])=="0","Second database mutated")
+                print("PASS: actual cross-run Frappe account initialization, authentication, Redis cache and empty queues; second database unchanged",flush=True)
+            finally:
+                sql("DROP USER "+identity)
+
     finally:
         for db in reversed(created):
             sql("DROP DATABASE "+db)
