@@ -1887,6 +1887,24 @@ finally:
                 manifest=package/'manifest.json'
                 private_write(manifest,canonical(seed_identity))
                 expected_names=set(seed_identity['files'])|{'manifest.json','sequences.json'}
+                # Rehearse a consumer trust anchor supplied outside the package.
+                # This local anchor is NOT an authenticated cross-run attestation.
+                trusted_manifest_digest=hashlib.sha256(canonical(seed_identity)).hexdigest()
+                def verify_manifest_anchor(payload, expected_digest):
+                    need(isinstance(expected_digest,str) and re.fullmatch('[0-9a-f]{64}',expected_digest) is not None,'Invalid external manifest anchor')
+                    need(hashlib.sha256(payload).hexdigest()==expected_digest,'External manifest anchor mismatch')
+                verify_manifest_anchor(manifest.read_bytes(),trusted_manifest_digest)
+                # A rewritten manifest with its own matching digest is not trusted.
+                forged=dict(seed_identity,commit='0'*40)
+                forged_payload=canonical(forged)
+                for payload,anchor in ((forged_payload,trusted_manifest_digest),(manifest.read_bytes(),'0'*64),(manifest.read_bytes(),'')):
+                    try:
+                        verify_manifest_anchor(payload,anchor)
+                    except RuntimeError:
+                        pass
+                    else:
+                        raise RuntimeError('Invalid external manifest anchor accepted')
+                print('PASS: independent manifest digest anchor rehearsal; publication disabled',flush=True)
                 def validate_package():
                     need(not package.is_symlink() and package.is_dir() and package.stat().st_mode & 0o077==0,'Invalid package directory')
                     need({p.name for p in package.iterdir()}==expected_names,'Unexpected package inventory')
@@ -1894,6 +1912,7 @@ finally:
                         need(not path.is_symlink() and path.is_file(),'Invalid package entry')
                         st=path.stat()
                         need(st.st_mode & 0o077==0 and st.st_nlink==1 and 0<st.st_size<=MAX_BYTES,'Invalid package metadata')
+                    verify_manifest_anchor(manifest.read_bytes(),trusted_manifest_digest)
                     need(manifest.read_bytes()==canonical(seed_identity),'Invalid serialized manifest')
                     sequence_payload=(package/'sequences.json').read_bytes()
                     need(sequence_payload==canonical(source_sequences),'Invalid sequence payload')
