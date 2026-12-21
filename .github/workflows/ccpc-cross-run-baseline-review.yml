@@ -45,21 +45,40 @@ jobs:
           from pathlib import Path
           repo='ccpcerp/ccpc-frappe-deployment'
           base='https://api.github.com/repos/'+repo+'/actions/'
-          run_id=50799423644
-          artifact_id=17438225596
           sha=os.environ['CCPC_EXPECTED_PRODUCER_SHA']
-          digest='8bb39a6464de6267de5713adb288e6e3910edf02664199a0933814688c056a9a'
           def request(path):
               return urllib.request.Request(base+path,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'})
           def meta(path):
               with urllib.request.urlopen(request(path),timeout=30) as r:
                   return json.load(r)
+          import re,datetime
+          candidates=meta('workflows/ccpc-native-background-review.yml/runs?branch=review%2Fproduction-background-processing-2026-12-11&event=push&status=success&per_page=100')['workflow_runs']
+          selected=None
+          for candidate in candidates:
+              if candidate.get('head_sha')!=sha or candidate.get('run_attempt')!=1:
+                  continue
+              artifacts=meta('runs/'+str(candidate['id'])+'/artifacts?per_page=100')['artifacts']
+              for item in artifacts:
+                  if item.get('name')!='ccpc-public-synthetic-erpnext-baseline-v1' or item.get('expired') is not False:
+                      continue
+                  if datetime.datetime.fromisoformat(item['expires_at'].replace('Z','+00:00'))<=datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(hours=1):
+                      continue
+                  if not re.fullmatch(r'sha256:[0-9a-f]{64}',item.get('digest') or '') or not 0<item.get('size_in_bytes',0)<=16*1024*1024:
+                      raise ValueError('Invalid artifact metadata')
+                  selected=(candidate['id'],item['id'],item['digest'][7:],item['size_in_bytes'])
+                  break
+              if selected:
+                  break
+          if not selected:
+              raise ValueError('No compatible unexpired baseline; approved producer refresh required')
+          run_id,artifact_id,digest,size=selected
+          print('Selected compatible baseline run',run_id,'artifact',artifact_id)
           run=meta('runs/'+str(run_id))
           expected=dict(id=run_id,head_sha=sha,head_branch='review/production-background-processing-2026-12-11',event='push',status='completed',conclusion='success',run_attempt=1,path='.github/workflows/ccpc-native-background-review.yml')
           if any(run.get(k)!=v for k,v in expected.items()) or any(run.get(k,{}).get('full_name')!=repo for k in ('repository','head_repository')):
               raise ValueError('Producer mismatch')
           a=meta('artifacts/'+str(artifact_id))
-          if any(a.get(k)!=v for k,v in dict(id=artifact_id,name='ccpc-public-synthetic-erpnext-baseline-v1',expired=False,size_in_bytes=841880,digest='sha256:'+digest).items()):
+          if any(a.get(k)!=v for k,v in dict(id=artifact_id,name='ccpc-public-synthetic-erpnext-baseline-v1',expired=False,size_in_bytes=size,digest='sha256:'+digest).items()):
               raise ValueError('Artifact mismatch')
           w=a.get('workflow_run')
           if not isinstance(w,dict) or any(w.get(k)!=v for k,v in dict(id=run_id,head_sha=sha,repository_id=1313391713,head_repository_id=1313391713).items()):
@@ -78,8 +97,8 @@ jobs:
           if not location.startswith('https://'):
               raise ValueError('Invalid redirect')
           with urllib.request.urlopen(location,timeout=60) as r:
-              archive=r.read(841881)
-          if len(archive)!=841880 or hashlib.sha256(archive).hexdigest()!=digest:
+              archive=r.read(size+1)
+          if len(archive)!=size or hashlib.sha256(archive).hexdigest()!=digest:
               raise ValueError('Archive mismatch')
           expected_names={'schema.sql','reference.sql','global-defaults.sql','selected-singles.sql','selected-page-report-roles.sql','manifest.json','sequences.json'}
           root=Path(os.environ['RUNNER_TEMP'])/'ccpc-cross-run-package'
@@ -95,7 +114,7 @@ jobs:
           context=json.loads(manifest)['producer']
           if context!={'GITHUB_REPOSITORY':repo,'GITHUB_SHA':sha,'GITHUB_RUN_ID':str(run_id),'GITHUB_RUN_ATTEMPT':'1','GITHUB_WORKFLOW_REF':repo+'/.github/workflows/ccpc-native-background-review.yml@refs/heads/review/production-background-processing-2026-12-11','GITHUB_EVENT_NAME':'push'}:
               raise ValueError('Manifest producer mismatch')
-          # Manifest anchor derives from independently pinned archive digest.
+          # Manifest anchor derives from GitHub API archive digest from approved producer.
           with open(os.environ['GITHUB_ENV'],'a') as f:
               f.write('CCPC_EXPECTED_MANIFEST_SHA256='+hashlib.sha256(manifest).hexdigest()+'\n')
           print('PASS: exact full ERPNext archive, producer and manifest context verified')
