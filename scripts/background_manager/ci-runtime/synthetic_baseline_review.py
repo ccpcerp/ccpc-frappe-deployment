@@ -359,7 +359,7 @@ def run():
         redis_ids=[]
         try:
             endpoints=[]
-            for purpose in ('cache','queue','restore-cache','restore-queue'):
+            for purpose in ('cache','queue','restore-cache','restore-queue','repeat-cache','repeat-queue'):
                 rid=subprocess.check_output(docker+['run','-d','--rm','--network','bridge',
                     '--publish','127.0.0.1::6379','--label','ccpc.ci.baseline='+purpose,
                     image,'redis-server','--save','','--appendonly','no'],
@@ -382,7 +382,7 @@ def run():
                     raise RuntimeError('Isolated Redis readiness failed')
                 need(subprocess.check_output(docker+['exec',rid,'redis-cli','DBSIZE'],
                     text=True,timeout=5).strip()=='0','Isolated Redis not empty')
-            need(len(set(endpoints))==4,'Redis endpoints overlap')
+            need(len(set(endpoints))==6,'Redis endpoints overlap')
             with tempfile.TemporaryDirectory(prefix='native-site-',dir=root) as temp:
                 # Frappe's bench-level logger uses ../logs relative to sites.
                 # Keep both directories within the private temporary tree;
@@ -1874,6 +1874,27 @@ finally:
                                 for forbidden in (SOURCE,TARGET,restore):
                                     rejected(second_login(forbidden),(1044,),'Repeat credential crossed database boundary')
                                 rejected(restored_login(second),(1044,),'First restore credential accesses second')
+                                # Native read-only database connection and isolated cache exercise.
+                                repeat_sites=Path(temp)/'repeat-sites'
+                                repeat_sites.mkdir(mode=0o700)
+                                repeat_site=repeat_sites/'ci-repeat.localhost'
+                                repeat_site.mkdir(mode=0o700)
+                                (repeat_sites/'apps.txt').write_text('frappe\nerpnext\n')
+                                for rel in ('public/files','private/files','private/backups','locks','logs'):
+                                    (repeat_site/rel).mkdir(parents=True,exist_ok=True)
+                                write_config(repeat_sites/'common_site_config.json',dict(redis_cache=endpoints[4],redis_queue=endpoints[5],redis_socketio=endpoints[5],developer_mode=0))
+                                write_config(repeat_site/'site_config.json',dict(db_name=second,db_user=second_account,db_password=second_password,db_type='mariadb',db_host='127.0.0.1',db_port=3306,developer_mode=0,pause_scheduler=1,disable_scheduler=1))
+                                def repeat_stats(rid):
+                                    raw=subprocess.check_output(docker+['exec',rid,'redis-cli','INFO','commandstats'],text=True,timeout=10)
+                                    return {m.group(1):int(m.group(2)) for line in raw.splitlines() if (m:=re.fullmatch(r'cmdstat_([^:]+):calls=([0-9]+),.*',line)) and m.group(1)!='info'}
+                                other_stats=[repeat_stats(rid) for rid in redis_ids[:4]]
+                                probe="import frappe,sys; from frappe.utils.background_jobs import get_queue; frappe.init('ci-repeat.localhost',sites_path='.'); frappe.connect(); assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]; assert frappe.conf.pause_scheduler and frappe.conf.disable_scheduler; assert frappe.db.count('User')==0 and frappe.db.count('Sessions')==0; frappe.cache.set_value('ccpc_repeat_probe','isolated'); assert frappe.cache.get_value('ccpc_repeat_probe')=='isolated'; assert not any(get_queue(n).count for n in ('short','default','long')); frappe.destroy()"
+                                result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',probe,second],cwd=repeat_sites,env=child_env,capture_output=True,text=True,timeout=60)
+                                need(result.returncode==0,'Second native isolated runtime probe failed')
+                                need([repeat_stats(rid) for rid in redis_ids[:4]]==other_stats,'Second runtime touched another Redis endpoint')
+                                need(int(subprocess.check_output(docker+['exec',redis_ids[4],'redis-cli','DBSIZE'],text=True,timeout=5).strip())>0,'Second cache not exercised')
+                                print('PASS: second native database connection and independent Redis cache/queue probe',flush=True)
+
                             finally:
                                 root_private('DROP USER '+second_identity+';')
                             rejected(second_login(second),(1045,),'Revoked repeat credential still authenticates')
@@ -1893,7 +1914,7 @@ finally:
                             (restore_site/rel).mkdir(parents=True,exist_ok=True)
                         # Dedicated Redis processes for the restored site; never reuse target cache/queue.
                         write_config(restore_sites/'common_site_config.json',dict(redis_cache=endpoints[2],redis_queue=endpoints[3],redis_socketio=endpoints[3],developer_mode=0))
-                        for rid in redis_ids[2:]:
+                        for rid in redis_ids[2:4]:
                             need(subprocess.check_output(docker+['exec',rid,'redis-cli','DBSIZE'],text=True,timeout=5).strip()=='0','Restore Redis not empty before native initialization')
                         def redis_fingerprint(rid):
                             # Redis DEBUG DIGEST is disabled by default; use private
@@ -2951,7 +2972,7 @@ print('CCPC_HTTP_PRIVATE_BRIDGE_CLEANUP_PASS',flush=True)
 print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
 """
                         compile(http_code,'<restored-http-auth>','exec')
-                        http_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',http_code,restore,*redis_ids[2:]],cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=540)
+                        http_result=subprocess.run([str(bench/'env/bin/python'),'-B','-c',http_code,restore,*redis_ids[2:4]],cwd=restore_sites,env=child_env,text=True,capture_output=True,timeout=540)
                         for line in http_result.stdout.splitlines():
                             if re.fullmatch(r'CCPC_HTTP_(?:STAGE_(?:INIT|CLIENT)|(?:LOGIN|IDENTITY|RESOURCE)_STATUS_[1-5][0-9]{2})',line):
                                 print(line,flush=True)
