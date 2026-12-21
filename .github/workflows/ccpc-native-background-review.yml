@@ -394,7 +394,7 @@ jobs:
           name: ccpc-public-synthetic-erpnext-baseline-v1
           path: ${{ runner.temp }}/ccpc-public-baseline-candidate/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 30
       - name: Record exact scope
         if: always()
         run: |
