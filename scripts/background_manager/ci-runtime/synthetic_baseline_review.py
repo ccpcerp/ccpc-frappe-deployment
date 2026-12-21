@@ -3460,6 +3460,23 @@ print('CCPC_RESTORED_HTTP_AUTH_PASS',flush=True)
                 finally:
                     sql('DROP DATABASE '+restore)
                 need(sql("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='"+restore+"'")=='0','Restored database cleanup failed')
+                # Prepare the full synthetic package for a future independent consumer.
+                # Only the seven already validated files may leave the temporary directory.
+                validate_package()
+                stage=Path(os.environ['RUNNER_TEMP']).resolve()/'ccpc-public-baseline-candidate'
+                stage.mkdir(mode=0o700)
+                known_credentials=[cfg.get('db_password',''),os.environ.get('CI_DB_ROOT_PASSWORD',''),os.environ.get('CI_ADMIN_PASSWORD','')]
+                need(all(isinstance(value,str) and len(value)>=8 for value in known_credentials),'Missing hosted credential screening input')
+                for name in sorted(expected_names):
+                    payload=(package/name).read_bytes()
+                    need(not has_secret_signature(payload),'Candidate secret signature: '+name)
+                    for value in known_credentials:
+                        need(value.encode() not in payload and value.encode().hex().encode() not in payload.lower(),'Hosted credential found in candidate: '+name)
+                    private_write(stage/name,payload)
+                need({p.name for p in stage.iterdir()}==expected_names,'Candidate inventory mismatch')
+                for name in expected_names:
+                    need((stage/name).read_bytes()==(package/name).read_bytes(),'Candidate copy mismatch')
+                print('PASS: full synthetic baseline candidate staged after runtime acceptance; files='+str(len(expected_names)),flush=True)
             print('PASS: private reference restore cleanup; no artifact publication',flush=True)
 
 
