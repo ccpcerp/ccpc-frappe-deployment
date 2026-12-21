@@ -1,3 +1,7 @@
+## 2026-12-21 — Private seed integrity PASS
+
+Native 50742616375 job 156581121402 and regression 50742616465 passed on 1dcfbf417721419c2ae5d79f97c54d7a73a9795e. Actual logs confirm private seed manifest identity/file integrity/negative rejection, independent schema and 73 allowlisted tables including 771 patch markers, second independent background execution and complete runtime acceptance. Next persistent serialized manifest validation, explicit sensitive-data classification and storage trust/retention review. In-memory integrity accepted only; 3/5 major milestones remain accepted. No publication or live changes.
+
 ## 2026-12-21 — Seed path correction
 
 Native 50738609902 job 156568411446 failed Invalid seed path; regression 50738609868 passed. Schema export resides in original private root, unlike four restore-directory data files. Candidate 1dcfbf417721419c2ae5d79f97c54d7a73a9795e checks exact expected parent per file, preserving symlink, hard-link, permission and size checks. Pending integration. No publication or live changes.
