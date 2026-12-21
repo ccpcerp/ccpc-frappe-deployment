@@ -1844,10 +1844,17 @@ finally:
                         st=path.stat()
                         need(st.st_mode & 0o077==0 and st.st_nlink==1 and 0<st.st_size<=MAX_BYTES,'Invalid package metadata')
                     need(manifest.read_bytes()==canonical(seed_identity),'Invalid serialized manifest')
-                    need((package/'sequences.json').read_bytes()==canonical(source_sequences),'Invalid sequence payload')
+                    sequence_payload=(package/'sequences.json').read_bytes()
+                    need(sequence_payload==canonical(source_sequences),'Invalid sequence payload')
+                    definitions=json.loads(sequence_payload)
+                    need(type(definitions) is dict and definitions==source_sequences
+                         and set(definitions)==set(sequences),'Serialized sequence inventory differs')
+                    need(hashlib.sha256(json.dumps(definitions,sort_keys=True).encode()).hexdigest()
+                         ==seed_identity['sequences'],'Serialized sequence digest differs')
                     for name,meta in seed_identity['files'].items():
                         payload=(package/name).read_bytes()
                         need(len(payload)==meta['bytes'] and hashlib.sha256(payload).hexdigest()==meta['sha256'],'Invalid package digest')
+                    return definitions
                 validate_package()
                 def reject_package():
                     try:
@@ -1870,17 +1877,22 @@ finally:
                         path.write_bytes(original_payload)
                 validate_package()
                 print('PASS: private serialized seed package and same-size tamper rejection',flush=True)
+                # Read the validated persisted sequence payload for each independent
+                # restore; the native source remains an independent same-run oracle.
+                first_definitions=validate_package()
                 sql('CREATE DATABASE '+restore+' CHARACTER SET '+charset+' COLLATE '+collation)
                 try:
                     for path in (package/p.name for p in seed_paths):
                         with path.open('rb') as inp:
                             result=subprocess.run(cli+['--database='+restore],stdin=inp,env=env,timeout=60,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
                         need(result.returncode==0,'Private reference restore failed')
-                    for name,definition in source_sequences.items():
+                    for name,definition in first_definitions.items():
                         reported,separator,ddl=definition.partition('\t')
                         need(separator and reported==name and ddl.startswith('CREATE SEQUENCE '+quoted(name)+' ') and ';' not in ddl and '\n' not in ddl and '\r' not in ddl,'Unexpected sequence definition')
                         sql(ddl,restore)
                     need(layout(restore)==original,'Independent restore schema differs')
+                    need(sequence_definitions(restore)==first_definitions==source_sequences,
+                         'First persisted sequence restore differs')
                     for table in names:
                         if table in restore_tables:
                             fields=tuple(row[0] for row in rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+TARGET+"' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION"))
@@ -1987,17 +1999,23 @@ finally:
                         # This gate is SQL-only; full independent runtime/Redis is a later gate.
                         second='ci_ccpc_baseline_repeat_review'
                         need(sql("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='"+second+"'")=='0','Repeat schema already exists')
+                        second_definitions=validate_package()
+                        need(second_definitions is not first_definitions and second_definitions==first_definitions,
+                             'Independent serialized sequence read differs')
                         sql('CREATE DATABASE '+second+' CHARACTER SET '+charset+' COLLATE '+collation)
                         try:
                             for path in (package/p.name for p in seed_paths):
                                 with path.open('rb') as inp:
                                     result=subprocess.run(cli+['--database='+second],stdin=inp,env=env,timeout=60,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
                                 need(result.returncode==0,'Second private seed restore failed')
-                            for name,definition in source_sequences.items():
+                            for name,definition in second_definitions.items():
                                 reported,separator,ddl=definition.partition('\t')
                                 need(separator and reported==name and ddl.startswith('CREATE SEQUENCE '+quoted(name)+' ') and ';' not in ddl and '\n' not in ddl and '\r' not in ddl,'Unexpected repeat sequence definition')
                                 sql(ddl,second)
                             need(layout(second)==layout(restore)==original,'Repeat schema differs')
+                            need(sequence_definitions(second)==sequence_definitions(restore)==second_definitions==source_sequences,
+                                 'Second persisted sequence restore differs')
+                            print('PASS: both independent restores consume validated serialized sequence definitions',flush=True)
                             for table in names:
                                 fields=tuple(row[0] for row in rows("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+TARGET+"' AND TABLE_NAME='"+table+"' ORDER BY ORDINAL_POSITION"))
                                 projection='SELECT SHA2(JSON_ARRAY('+','.join(quoted(field) for field in fields)+'),256) FROM '+quoted(table)+' ORDER BY 1'
