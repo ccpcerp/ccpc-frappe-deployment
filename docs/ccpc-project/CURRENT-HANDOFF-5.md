@@ -1,3 +1,7 @@
+## 2026-12-21 — Second native connect missing-file correction
+
+Native 50711375094 job 156482402997 failed with exact CCPC_REPEAT_DIAG connect FileNotFoundError; regression 50711375201 passed. Candidate e7e1eb347f9f5373c6f5ffed91f834d93c6ec5b0 creates private bench-level logs before second connection and makes later creation idempotent. Missing logs is source-order hypothesis, exact missing path not proven. All assertions retained. Pending hosted acceptance; no live changes.
+
 ## 2026-12-21 — Second native probe failed; bounded diagnostics
 
 Native 50709056501 job 156475155630 failed at second native isolated runtime probe; regression 50709056460 passed. Exact underlying exception unavailable because child output withheld. Candidate f9b598915a676541ef1b110c8089e259dfe976c2 emits only allowlisted stage and exception class, retaining all assertions. No speculative fix or weakened gate. Next inspect CCPC_REPEAT_DIAG and correct actual cause. Prior SQL acceptance remains valid; no live changes.
