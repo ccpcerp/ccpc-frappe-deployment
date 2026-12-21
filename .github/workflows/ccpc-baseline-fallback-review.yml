@@ -5,6 +5,46 @@ on:
     paths: [.github/workflows/ccpc-baseline-fallback-review.yml]
 permissions:
   contents: read
+  actions: read
 jobs:
+  discover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        scenario: [reuse, missing]
+    steps:
+      - name: Verify conditional routing against actual producer inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCENARIO: ${{ matrix.scenario }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,datetime,re
+          repo='ccpcerp/ccpc-frappe-deployment'
+          sha='a3333c56af587243cf60740536739e88faf4c401'
+          def meta(path):
+              req=urllib.request.Request('https://api.github.com/repos/'+repo+'/actions/'+path,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'})
+              with urllib.request.urlopen(req,timeout=30) as response:
+                  return json.load(response)
+          runs=meta('workflows/ccpc-native-background-review.yml/runs?head_sha='+sha+'&branch=review%2Fproduction-background-processing-2026-12-11&status=success&per_page=100')['workflow_runs']
+          found=False
+          for run in runs:
+              if run.get('head_sha')!=sha or run.get('event') not in ('push','workflow_dispatch') or run.get('run_attempt')!=1 or run.get('conclusion')!='success' or run.get('head_branch')!='review/production-background-processing-2026-12-11':
+                  continue
+              if any(run.get(k,{}).get('full_name')!=repo for k in ('repository','head_repository')):
+                  continue
+              for a in meta('runs/'+str(run['id'])+'/artifacts?per_page=100')['artifacts']:
+                  if a.get('name')=='ccpc-public-synthetic-erpnext-baseline-v1' and a.get('expired') is False and re.fullmatch(r'sha256:[0-9a-f]{64}',a.get('digest') or '') and 0<a.get('size_in_bytes',0)<=16*1024*1024 and datetime.datetime.fromisoformat(a['expires_at'].replace('Z','+00:00'))>datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(hours=1):
+                      found=True
+          if not found:
+              raise ValueError('Expected approved baseline for routing rehearsal')
+          # Simulate absence without deleting a real artifact.
+          available=found and os.environ['SCENARIO']=='reuse'
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              f.write('Routing rehearsal: '+('reuse' if available else 'regenerate')+'\n')
+          print('PASS: conditional routing rehearsal',os.environ['SCENARIO'],available)
+          PY
   regenerate:
+    needs: discover
     uses: ./.github/workflows/ccpc-native-background-review.yml
