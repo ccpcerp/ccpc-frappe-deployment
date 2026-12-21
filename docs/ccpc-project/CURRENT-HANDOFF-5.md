@@ -1,3 +1,7 @@
+## 2026-12-21 — SQL producer PASS; independent SQL restore candidate; delivery urgency
+
+Owner emphasizes demonstrable results before 2027 and avoiding redundant infrastructure tests. Producer 50784555245 SUCCESS; artifact 17430324136, 273 bytes, archive and SQL digests verified from API/log. Candidate 241e32dcf996d592ea74fc7668a86b6294d6c128 retrieves exact artifact, verifies producer and digests, restores two independent SQLite databases and checks exact rows, integrity and mutation isolation. Source readback verified. Runs: [{"id":50786464667,"name":"CCPC public synthetic SQL consumer","status":"queued"}]. SQLite fixture is not ERPNext MariaDB acceptance. Next review existing full synthetic baseline export for public-only publication and advance actual MariaDB cross-run reuse directly; prioritize demonstrable application workflows over further miniature tests. Reuse 3/5, no live changes.
+
 ## 2026-12-21 — Owner clarification of established environment boundaries
 
 Owner confirms PRODUCTION LAN-only accessibility was verified several times previously and DEVELOPMENT and PRODUCTION passwords differ. Treat as owner-confirmed prior operational verification; underlying historical evidence was not re-inspected in this turn. Do not repeat infrastructure verification absent changes or a concrete dependency. Prioritize functional completion on public hosted synthetic testing; protect actual credentials and company records; production changes still require separate approval.
