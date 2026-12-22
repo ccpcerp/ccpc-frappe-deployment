@@ -300,7 +300,8 @@ try:
     frappe.db.savepoint('withdrawal_negative')
     try:
         withdrawal(11).insert()
-    except frappe.ValidationError:
+    except frappe.ValidationError as exc:
+        assert 'exceeds the current available stock' in str(exc), str(exc)
         frappe.db.rollback(save_point='withdrawal_negative')
     else:
         raise AssertionError('Overstock withdrawal accepted')
@@ -339,6 +340,18 @@ try:
     assert flt(sum(e.debit for e in entries),2)==375 and flt(sum(e.credit for e in entries),2)==375
     assert frappe.db.get_value('Withdrawal Slip',slip.name,'status')=='Draft'
     print('CCPC_NATIVE_ISSUE_PASS: quantity=17 rate=125 value=2125 issue=375',flush=True)
+    # Native cancellation must restore quantity/value and reverse accounting.
+    issue.cancel()
+    frappe.db.commit()
+    balance=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(balance.actual_qty,6)==20 and flt(balance.valuation_rate,6)==125 and flt(balance.stock_value,2)==2500
+    assert frappe.db.get_value('Stock Entry',issue.name,'docstatus')==2
+    entries=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':issue.name},fields=['account','debit','credit','company'])
+    assert entries and all(e.company==company for e in entries)
+    for account in {e.account for e in entries}:
+        assert flt(sum(e.debit-e.credit for e in entries if e.account==account),2)==0
+    assert frappe.db.get_value('Withdrawal Slip',slip.name,'status')=='Draft'
+    print('CCPC_NATIVE_CANCEL_PASS: quantity=20 rate=125 value=2500 net GL zero per account',flush=True)
 finally:
     frappe.destroy()
 """
@@ -348,6 +361,7 @@ finally:
                         print("CCPC install exception class: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",result.stderr)[-1:]),flush=True)
                         print("CCPC install diagnostic: "+result.stderr[-4000:],flush=True)
                     need(result.returncode==0 and "CCPC_SITE_INSTALL_PASS" in result.stdout.splitlines(),"Native CCPC site installation failed")
+                    need(any(line.startswith("CCPC_NATIVE_CANCEL_PASS:") for line in result.stdout.splitlines()),"Native cancellation probe failed")
                     need(any(line.startswith("CCPC_NATIVE_ISSUE_PASS:") for line in result.stdout.splitlines()),"Native issue probe failed")
                     need(any(line.startswith("CCPC_PHP_WEIGHTED_RECEIPTS_PASS:") for line in result.stdout.splitlines()),"Weighted receipt valuation probe failed")
                     need("CCPC_WITHDRAWAL_REQUEST_PASS" in result.stdout.splitlines(),"Withdrawal request probe failed")
