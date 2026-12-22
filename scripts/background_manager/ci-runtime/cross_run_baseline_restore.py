@@ -178,6 +178,37 @@ finally:
                 need(result.returncode==0 and "CCPC_CROSS_RUNTIME_PASS" in result.stdout.splitlines(),"Native runtime probe failed")
                 need(sql("SELECT COUNT(*) FROM "+quote("tabUser"),DATABASES[1])=="0","Second database mutated")
                 print("PASS: actual cross-run Frappe accounts, HTTP authentication, Redis and executed background job; second database unchanged",flush=True)
+                if os.environ.get("CCPC_SITE_INSTALL_PROBE") == "1":
+                    need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="e7882b2f80e55b8b94bc6edfb13ed0381a335a90","CCPC pin mismatch")
+                    install_probe="""import frappe,sys
+from frappe.installer import install_app
+frappe.init('ci-cross.localhost',sites_path='.')
+frappe.connect()
+try:
+    assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]
+    assert frappe.conf.pause_scheduler and frappe.conf.disable_scheduler
+    assert set(frappe.get_installed_apps())=={'frappe','erpnext'}
+    frappe.set_user('Administrator')
+    install_app('ccpcerp')
+    frappe.db.commit()
+    assert set(frappe.get_installed_apps())=={'frappe','erpnext','ccpcerp'}
+    for name in ('Equipment Registry','Withdrawal Slip','CCPC Expense Mapping Scope'):
+        assert frappe.db.exists('DocType',name), name
+        assert frappe.db.table_exists(name), name
+    assert frappe.db.count('GL Entry')==0
+    assert frappe.db.count('Stock Ledger Entry')==0
+    print('CCPC_SITE_INSTALL_PASS',flush=True)
+finally:
+    frappe.destroy()
+"""
+                    result=subprocess.run([str(bench/"env/bin/python"),"-B","-c",install_probe,db],cwd=sites,env=child,capture_output=True,text=True,timeout=600)
+                    if result.returncode:
+                        print("CCPC install exception class: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",result.stderr)[-1:]),flush=True)
+                        print("CCPC install diagnostic: "+result.stderr[-4000:],flush=True)
+                    need(result.returncode==0 and "CCPC_SITE_INSTALL_PASS" in result.stdout.splitlines(),"Native CCPC site installation failed")
+                    need(snapshot(DATABASES[1])==second,"Second database changed during CCPC installation")
+                    print("PASS: native CCPC site installation, custom schema, empty ledgers and independent database isolation",flush=True)
+
             finally:
                 sql("DROP USER "+identity)
 
