@@ -45,6 +45,12 @@ jobs:
               if current_tree is None:
                   current_tree=source_tree(os.environ['GITHUB_SHA'])
               return source_tree(commit)==current_tree
+          # Real immutable trees: documentation-only change must match; workflow change must not.
+          if source_tree('bc2f44423c74c93d276a8295c7731b15e1fe71e3')!=source_tree('b4d4a9d2c65a1b978e4534f19fdb915a3879c1a1'):
+              raise ValueError('Documentation-only compatibility regression')
+          if compatible('bc2f44423c74c93d276a8295c7731b15e1fe71e3'):
+              raise ValueError('Incompatible workflow change accepted')
+          print('PASS: real source tree accepts documentation-only change and rejects changed workflow')
           found=False
           for run in runs:
               prior_fallback=run.get('path')=='.github/workflows/ccpc-baseline-fallback-review.yml'
