@@ -221,6 +221,13 @@ try:
     assert frappe.db.count('GL Entry')==0 and frappe.db.count('Stock Ledger Entry')==0
     print('CCPC_DEPARTMENT_REPAIR_PASS',flush=True)
     # Native synthetic company and department masters; no private plant data.
+    from erpnext.setup.setup_wizard.operations.install_fixtures import get_preset_records
+    transit=[r for r in get_preset_records('United States') if r.get('doctype')=='Warehouse Type' and r.get('name')=='Transit']
+    assert len(transit)==1
+    if not frappe.db.exists('Warehouse Type','Transit'):
+        frappe.get_doc(transit[0]).insert()
+    assert frappe.db.exists('Warehouse Type','Transit')
+    print('CCPC_NATIVE_TRANSIT_FIXTURE_PASS',flush=True)
     companies=[]
     for label,abbr in [('CI Synthetic Alpha','CIA'),('CI Synthetic Beta','CIB')]:
         company=frappe.get_doc(dict(doctype='Company',company_name=label,abbr=abbr,default_currency='USD',country='United States',create_chart_of_accounts_based_on='Standard Template',chart_of_accounts='Standard')).insert()
@@ -255,6 +262,7 @@ finally:
     frappe.destroy()
 """
                     result=subprocess.run([str(bench/"env/bin/python"),"-B","-c",install_probe,db],cwd=sites,env=child,capture_output=True,text=True,timeout=600)
+                    print(result.stdout[-1500:],flush=True)
                     if result.returncode:
                         print("CCPC install exception class: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",result.stderr)[-1:]),flush=True)
                         print("CCPC install diagnostic: "+result.stderr[-4000:],flush=True)
