@@ -343,8 +343,30 @@ try:
     # Native cancellation must restore quantity/value and reverse accounting.
     issue.cancel()
     frappe.db.commit()
+    # Cancellation forces native reposting; the disposable site's scheduler is disabled.
+    before_repost=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    print('CCPC_CANCEL_BEFORE_REPOST: '+str(dict(before_repost)),flush=True)
+    from erpnext.stock.doctype.repost_item_valuation.repost_item_valuation import execute_reposting_entry, get_repost_item_valuation_entries
+    processed=[]
+    for attempt in range(10):
+        pending=get_repost_item_valuation_entries()
+        if not pending:
+            break
+        for row in pending:
+            assert frappe.db.get_value('Repost Item Valuation',row.name,'company')==company
+            assert row.name not in processed, 'Repost did not finish: '+row.name
+            execute_reposting_entry(row.name)
+            status=frappe.db.get_value('Repost Item Valuation',row.name,'status')
+            print('CCPC_CANCEL_REPOST_STATUS: '+str(status),flush=True)
+            assert status in ('Completed','Skipped'), status
+            processed.append(row.name)
+    assert processed, 'Expected native cancellation repost'
+    assert not get_repost_item_valuation_entries()
+    assert not frappe.db.count('Repost Item Valuation',{'company':company,'status':'Failed'})
+    frappe.db.commit()
     balance=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
-    assert flt(balance.actual_qty,6)==20 and flt(balance.valuation_rate,6)==125 and flt(balance.stock_value,2)==2500
+    print('CCPC_CANCEL_AFTER_REPOST: '+str(dict(balance)),flush=True)
+    assert flt(balance.actual_qty,6)==20 and flt(balance.valuation_rate,6)==125 and flt(balance.stock_value,2)==2500, dict(balance)
     assert frappe.db.get_value('Stock Entry',issue.name,'docstatus')==2
     entries=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':issue.name},fields=['account','debit','credit','company'])
     assert entries and all(e.company==company for e in entries)
