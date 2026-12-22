@@ -70,11 +70,28 @@ jobs:
               candidates=meta('workflows/ccpc-native-background-review.yml/runs?branch=review%2Fproduction-background-processing-2026-12-11&status=success&per_page=100')['workflow_runs']
           approved_fallback_sha='3b24c3e4a3c6bdd75d9c40ae32bb8af57bb4bfd7'
           if not same_run:
-              candidates=meta('workflows/ccpc-baseline-fallback-review.yml/runs?head_sha='+approved_fallback_sha+'&branch=review%2Fproduction-background-processing-2026-12-11&status=success&per_page=100')['workflow_runs']+candidates
+              candidates=meta('workflows/ccpc-baseline-fallback-review.yml/runs?branch=review%2Fproduction-background-processing-2026-12-11&status=success&per_page=100')['workflow_runs']+candidates
+          def source_tree(commit):
+              if not re.fullmatch(r'[0-9a-f]{40}',commit or ''):
+                  raise ValueError('Invalid source commit')
+              req=urllib.request.Request('https://api.github.com/repos/'+repo+'/git/trees/'+commit+'?recursive=1',headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'})
+              with urllib.request.urlopen(req,timeout=30) as response:
+                  tree=json.load(response)
+              if tree.get('truncated') is not False:
+                  raise ValueError('Incomplete source tree')
+              return {i['path']:(i['mode'],i['type'],i['sha']) for i in tree['tree'] if i['type']!='tree' and i['path']!='docs/ccpc-project/CURRENT-HANDOFF-5.md' and i['path']!='docs/ccpc-project/BASELINE-RENEWAL-TRIGGER.md'}
+          current_tree=None
+          def compatible(commit):
+              global current_tree
+              if current_tree is None:
+                  current_tree=source_tree(os.environ['GITHUB_SHA'])
+              return source_tree(commit)==current_tree
           selected=None
           for candidate in candidates:
               candidate_sha=candidate.get('head_sha')
-              prior_fallback=not same_run and candidate_sha==approved_fallback_sha and candidate.get('path')=='.github/workflows/ccpc-baseline-fallback-review.yml'
+              prior_fallback=not same_run and candidate.get('path')=='.github/workflows/ccpc-baseline-fallback-review.yml'
+              if prior_fallback and candidate_sha!=approved_fallback_sha and not compatible(candidate_sha):
+                  continue
               if (candidate_sha!=sha and not prior_fallback) or candidate.get('run_attempt')!=1 or candidate.get('event') not in ('push','workflow_dispatch'):
                   continue
               artifacts=meta('runs/'+str(candidate['id'])+'/artifacts?per_page=100')['artifacts']
@@ -86,7 +103,7 @@ jobs:
                   if not re.fullmatch(r'sha256:[0-9a-f]{64}',item.get('digest') or '') or not 0<item.get('size_in_bytes',0)<=16*1024*1024:
                       raise ValueError('Invalid artifact metadata')
                   if prior_fallback:
-                      sha=approved_fallback_sha
+                      sha=candidate_sha
                       producer_path='.github/workflows/ccpc-baseline-fallback-review.yml'
                   selected=(candidate['id'],item['id'],item['digest'][7:],item['size_in_bytes'],candidate['event'])
                   break
