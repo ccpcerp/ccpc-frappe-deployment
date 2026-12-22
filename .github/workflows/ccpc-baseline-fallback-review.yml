@@ -2,7 +2,7 @@ name: CCPC baseline fallback review
 on:
   push:
     branches: [review/production-background-processing-2026-12-11]
-    paths: [.github/workflows/ccpc-baseline-fallback-review.yml]
+    paths: [.github/workflows/ccpc-baseline-fallback-review.yml, docs/ccpc-project/BASELINE-RENEWAL-TRIGGER.md]
 permissions:
   contents: read
   actions: read
@@ -29,14 +29,32 @@ jobs:
                   return json.load(response)
           runs=meta('workflows/ccpc-native-background-review.yml/runs?head_sha='+sha+'&branch=review%2Fproduction-background-processing-2026-12-11&status=success&per_page=100')['workflow_runs']
           fallback_sha='3b24c3e4a3c6bdd75d9c40ae32bb8af57bb4bfd7'
-          runs=meta('workflows/ccpc-baseline-fallback-review.yml/runs?head_sha='+fallback_sha+'&branch=review%2Fproduction-background-processing-2026-12-11&status=success&per_page=100')['workflow_runs']+runs
+          runs=meta('workflows/ccpc-baseline-fallback-review.yml/runs?branch=review%2Fproduction-background-processing-2026-12-11&status=success&per_page=100')['workflow_runs']+runs
+          def source_tree(commit):
+              if not re.fullmatch(r'[0-9a-f]{40}',commit or ''):
+                  raise ValueError('Invalid source commit')
+              req=urllib.request.Request('https://api.github.com/repos/'+repo+'/git/trees/'+commit+'?recursive=1',headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'})
+              with urllib.request.urlopen(req,timeout=30) as response:
+                  tree=json.load(response)
+              if tree.get('truncated') is not False:
+                  raise ValueError('Incomplete source tree')
+              return {i['path']:(i['mode'],i['type'],i['sha']) for i in tree['tree'] if i['type']!='tree' and i['path']!='docs/ccpc-project/CURRENT-HANDOFF-5.md' and i['path']!='docs/ccpc-project/BASELINE-RENEWAL-TRIGGER.md'}
+          current_tree=None
+          def compatible(commit):
+              global current_tree
+              if current_tree is None:
+                  current_tree=source_tree(os.environ['GITHUB_SHA'])
+              return source_tree(commit)==current_tree
           found=False
           for run in runs:
-              if run.get('head_sha') not in (sha,fallback_sha) or run.get('event') not in ('push','workflow_dispatch') or run.get('run_attempt')!=1 or run.get('conclusion')!='success' or run.get('head_branch')!='review/production-background-processing-2026-12-11':
+              prior_fallback=run.get('path')=='.github/workflows/ccpc-baseline-fallback-review.yml'
+              if prior_fallback and run.get('head_sha')!=fallback_sha and not compatible(run.get('head_sha')):
+                  continue
+              if (run.get('head_sha')!=sha and not prior_fallback) or run.get('event') not in ('push','workflow_dispatch') or run.get('run_attempt')!=1 or run.get('conclusion')!='success' or run.get('head_branch')!='review/production-background-processing-2026-12-11':
                   continue
               if any(run.get(k,{}).get('full_name')!=repo for k in ('repository','head_repository')):
                   continue
-              if run.get('head_sha')==fallback_sha:
+              if prior_fallback:
                   if run.get('path')!='.github/workflows/ccpc-baseline-fallback-review.yml':
                       continue
                   jobs=meta('runs/'+str(run['id'])+'/jobs?per_page=100')['jobs']
