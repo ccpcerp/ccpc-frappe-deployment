@@ -258,6 +258,37 @@ try:
     assert frappe.db.count('Equipment Registry')==1
     assert frappe.db.count('GL Entry')==0 and frappe.db.count('Stock Ledger Entry')==0
     print('CCPC_EQUIPMENT_MASTER_PASS',flush=True)
+    # Use actual stock receipts, not fabricated Bin balances.
+    warehouse=frappe.db.get_value('Warehouse',{'company':company,'warehouse_name':'Stores','is_group':0},'name')
+    assert warehouse
+    for dt,name,fields in [('UOM','Nos',{'uom_name':'Nos','must_be_whole_number':1}),('Item Group','CI Materials',{'item_group_name':'CI Materials','is_group':0})]:
+        if not frappe.db.exists(dt,name):
+            frappe.get_doc(dict(doctype=dt,**fields)).insert()
+    item=frappe.get_doc(dict(doctype='Item',item_code='CI-BEARING-001',item_name='Synthetic bearing',item_group='CI Materials',stock_uom='Nos',is_stock_item=1,valuation_method='Moving Average')).insert()
+    receipt=frappe.get_doc(dict(doctype='Stock Entry',stock_entry_type='Material Receipt',purpose='Material Receipt',company=company,items=[dict(item_code=item.name,t_warehouse=warehouse,qty=10,basic_rate=100,allow_zero_valuation_rate=0)]))
+    receipt.insert()
+    receipt.submit()
+    frappe.db.commit()
+    assert frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},'actual_qty')==10
+    assert frappe.db.count('Stock Ledger Entry',{'voucher_no':receipt.name,'is_cancelled':0})==1
+    print('CCPC_NATIVE_STOCK_RECEIPT_PASS',flush=True)
+    def withdrawal(qty):
+        return frappe.get_doc(dict(doctype='Withdrawal Slip',requestor='Synthetic Requestor',company=company,requesting_company=company,department=dep,equipment=valid.name,source_warehouse=warehouse,physical_location='Synthetic plant',purpose='Synthetic maintenance',items=[dict(item_code=item.name,requested_qty=qty)]))
+    slip=withdrawal(3).insert()
+    assert slip.items[0].available_qty==10
+    assert slip.work_for_department==dep
+    assert slip.equipment_description=='Synthetic pump'
+    frappe.db.savepoint('withdrawal_negative')
+    try:
+        withdrawal(11).insert()
+    except frappe.ValidationError:
+        frappe.db.rollback(save_point='withdrawal_negative')
+    else:
+        raise AssertionError('Overstock withdrawal accepted')
+    assert frappe.db.count('Withdrawal Slip')==1
+    assert frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},'actual_qty')==10
+    frappe.db.commit()
+    print('CCPC_WITHDRAWAL_REQUEST_PASS',flush=True)
 finally:
     frappe.destroy()
 """
@@ -267,6 +298,7 @@ finally:
                         print("CCPC install exception class: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",result.stderr)[-1:]),flush=True)
                         print("CCPC install diagnostic: "+result.stderr[-4000:],flush=True)
                     need(result.returncode==0 and "CCPC_SITE_INSTALL_PASS" in result.stdout.splitlines(),"Native CCPC site installation failed")
+                    need("CCPC_WITHDRAWAL_REQUEST_PASS" in result.stdout.splitlines(),"Withdrawal request probe failed")
                     need("CCPC_EQUIPMENT_MASTER_PASS" in result.stdout.splitlines(),"Equipment master probe failed")
                     need("CCPC_DEPARTMENT_REPAIR_PASS" in result.stdout.splitlines(),"Department repair probe failed")
                     print(result.stdout[-1500:],flush=True)
