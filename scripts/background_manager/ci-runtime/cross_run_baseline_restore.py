@@ -267,6 +267,16 @@ try:
     assert frappe.db.exists('Stock Entry Type','Material Receipt')
     assert frappe.db.exists('Stock Entry Type','Material Issue')
     print('CCPC_NATIVE_STOCK_TYPES_PASS',flush=True)
+    from frappe.utils import getdate
+    from erpnext.accounts.utils import get_fiscal_year
+    today=getdate()
+    year='CI-'+str(today.year)
+    if not frappe.db.exists('Fiscal Year',year):
+        frappe.get_doc(dict(doctype='Fiscal Year',year=year,year_start_date=str(today.year)+'-01-01',year_end_date=str(today.year)+'-12-31',companies=[dict(company=c) for c,d in companies])).insert()
+    for c,d in companies:
+        assert get_fiscal_year(today,company=c)[0]==year
+    frappe.db.commit()
+    print('CCPC_FISCAL_YEAR_PASS',flush=True)
     # Use actual stock receipts, not fabricated Bin balances.
     warehouse=frappe.db.get_value('Warehouse',{'company':company,'warehouse_name':'Stores','is_group':0},'name')
     assert warehouse
