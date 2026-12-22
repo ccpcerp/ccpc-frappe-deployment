@@ -352,6 +352,40 @@ try:
         assert flt(sum(e.debit-e.credit for e in entries if e.account==account),2)==0
     assert frappe.db.get_value('Withdrawal Slip',slip.name,'status')=='Draft'
     print('CCPC_NATIVE_CANCEL_PASS: quantity=20 rate=125 value=2500 net GL zero per account',flush=True)
+    # Named, synthetic actors: no real employee data and no welcome email.
+    from ccpcerp.ccpc_erp.withdrawal_slip_stock import issue_withdrawal_slip, _assert_independent_issuer
+    for email,role in [('ci-preparer@example.invalid','Stockroom Personnel'),('ci-issuer@example.invalid','Stockroom Personnel'),('ci-outsider@example.invalid','Maintenance Supervisor')]:
+        assert frappe.db.exists('Role',role)
+        user=frappe.get_doc(dict(doctype='User',email=email,first_name=email.split('@')[0],enabled=1,user_type='System User',send_welcome_email=0,roles=[dict(role=role)]))
+        user.insert()
+        assert role in frappe.get_roles(email)
+    frappe.db.commit()
+    # Direct guard test using actual persisted users/roles and synthetic owner context.
+    context=frappe._dict(owner='ci-preparer@example.invalid',approving_supervisor='ci-preparer@example.invalid')
+    def denied(actor,action,reason):
+        frappe.set_user(actor)
+        try:
+            action()
+        except frappe.PermissionError as exc:
+            assert reason in str(exc),str(exc)
+        else:
+            raise AssertionError('Unauthorized issue accepted: '+actor)
+        finally:
+            frappe.set_user('Administrator')
+            frappe.db.rollback()
+    denied('Administrator',lambda: _assert_independent_issuer(context),'signed-in Stockroom employee')
+    denied('ci-preparer@example.invalid',lambda: _assert_independent_issuer(context),'different authorized Stockroom employee')
+    denied('ci-outsider@example.invalid',lambda: issue_withdrawal_slip(slip.name),'Only Stockroom users')
+    frappe.set_user('ci-issuer@example.invalid')
+    try:
+        _assert_independent_issuer(context)
+    finally:
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert frappe.db.count('Stock Entry',{'withdrawal_slip':slip.name})==0
+    assert frappe.db.get_value('Withdrawal Slip',slip.name,'status')=='Draft'
+    assert flt(frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},'stock_value'),2)==2500
+    print('CCPC_NAMED_ISSUER_GUARDS_PASS',flush=True)
 finally:
     frappe.destroy()
 """
@@ -361,6 +395,7 @@ finally:
                         print("CCPC install exception class: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",result.stderr)[-1:]),flush=True)
                         print("CCPC install diagnostic: "+result.stderr[-4000:],flush=True)
                     need(result.returncode==0 and "CCPC_SITE_INSTALL_PASS" in result.stdout.splitlines(),"Native CCPC site installation failed")
+                    need("CCPC_NAMED_ISSUER_GUARDS_PASS" in result.stdout.splitlines(),"Named issuer guard probe failed")
                     need(any(line.startswith("CCPC_NATIVE_CANCEL_PASS:") for line in result.stdout.splitlines()),"Native cancellation probe failed")
                     need(any(line.startswith("CCPC_NATIVE_ISSUE_PASS:") for line in result.stdout.splitlines()),"Native issue probe failed")
                     need(any(line.startswith("CCPC_PHP_WEIGHTED_RECEIPTS_PASS:") for line in result.stdout.splitlines()),"Weighted receipt valuation probe failed")
