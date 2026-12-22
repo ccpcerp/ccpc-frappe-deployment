@@ -1,3 +1,7 @@
+## 2026-12-22 — Equipment integration runner timeout; retry requested
+
+50998490982 job 157445630262 failed before Bench setup: Ubuntu APT index refresh timed out (exit 124), azure.archive.ubuntu.com index downloads stalled. Artifact verification passed; equipment code never executed. Requested rerun_failed_workflow_run_jobs, GitHub returned success true. No application changes, no weakened checks. Next inspect retry logs, fix runner mirror only if recurring, then equipment integration. No live changes.
+
 ## 2026-12-22 — Fresh-site Department repair PASS; equipment master candidate
 
 50997697505 actual logs 53 targets, 52 missing before repair, CCPC_DEPARTMENT_REPAIR_PASS and isolation PASS. Direct repair accepted; automatic fresh-install initialization still missing and needs separate application fix. Reviewed Equipment Registry JSON/controller and validate_department_company. Script 4b73af588294376ba0014126ac40c38ab7ea26fb readback verified; workflow d84ddcfdd6738d4c42c83e1a4255d74f47b63015 triggers native synthetic two-company and department creation, valid equipment insert, cross-company and disabled department rejection, savepoint rollback, empty ledgers. Synthetic USD/US standard chart chosen for fixture only, not plant configuration. Runs {"workflow_runs":[]}. No live changes.
