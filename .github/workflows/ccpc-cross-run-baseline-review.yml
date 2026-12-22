@@ -19,6 +19,7 @@ jobs:
       CI_DB_ROOT_PASSWORD: ci-cross-run-${{ github.run_id }}-${{ github.run_attempt }}
       CCPC_EXPECTED_PRODUCER_SHA: a3333c56af587243cf60740536739e88faf4c401
       CCPC_RUNTIME_PROBE: '1'
+      CCPC_SITE_INSTALL_PROBE: '1'
       BENCH_DIR: ${{ github.workspace }}/../ccpc-cross-run-bench
       CCPC_EXPECTED_COLLATION: utf8mb4_unicode_ci
     services:
