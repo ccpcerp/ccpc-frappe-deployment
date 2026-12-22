@@ -220,6 +220,37 @@ try:
     assert logs==frappe.get_all('Patch Log',fields=['name','patch','skipped'],order_by='name')
     assert frappe.db.count('GL Entry')==0 and frappe.db.count('Stock Ledger Entry')==0
     print('CCPC_DEPARTMENT_REPAIR_PASS',flush=True)
+    # Native synthetic company and department masters; no private plant data.
+    companies=[]
+    for label,abbr in [('CI Synthetic Alpha','CIA'),('CI Synthetic Beta','CIB')]:
+        company=frappe.get_doc(dict(doctype='Company',company_name=label,abbr=abbr,default_currency='USD',country='United States',create_chart_of_accounts_based_on='Standard Template',chart_of_accounts='Standard')).insert()
+        dep=frappe.get_doc(dict(doctype='Department',department_name='CI Maintenance',company=company.name,is_group=0)).insert()
+        companies.append((company.name,dep.name))
+    company,dep=companies[0]
+    other,other_dep=companies[1]
+    def equipment(number,department_name):
+        return frappe.get_doc(dict(doctype='Equipment Registry',equipment_number=number,equipment_description='Synthetic pump',company=company,department=department_name,status='Active'))
+    valid=equipment('CI-PUMP-001',dep).insert()
+    assert frappe.db.get_value('Equipment Registry',valid.name,'department')==dep
+    def rejected(number,department_name):
+        frappe.db.savepoint('equipment_negative')
+        try:
+            equipment(number,department_name).insert()
+        except frappe.ValidationError:
+            frappe.db.rollback(save_point='equipment_negative')
+        else:
+            raise AssertionError('Invalid equipment accepted')
+        assert not frappe.db.exists('Equipment Registry',number)
+    rejected('CI-PUMP-WRONG',other_dep)
+    frappe.db.set_value('Department',dep,'disabled',1)
+    frappe.clear_document_cache('Department',dep)
+    rejected('CI-PUMP-DISABLED',dep)
+    frappe.db.set_value('Department',dep,'disabled',0)
+    frappe.clear_document_cache('Department',dep)
+    frappe.db.commit()
+    assert frappe.db.count('Equipment Registry')==1
+    assert frappe.db.count('GL Entry')==0 and frappe.db.count('Stock Ledger Entry')==0
+    print('CCPC_EQUIPMENT_MASTER_PASS',flush=True)
 finally:
     frappe.destroy()
 """
@@ -228,6 +259,7 @@ finally:
                         print("CCPC install exception class: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",result.stderr)[-1:]),flush=True)
                         print("CCPC install diagnostic: "+result.stderr[-4000:],flush=True)
                     need(result.returncode==0 and "CCPC_SITE_INSTALL_PASS" in result.stdout.splitlines(),"Native CCPC site installation failed")
+                    need("CCPC_EQUIPMENT_MASTER_PASS" in result.stdout.splitlines(),"Equipment master probe failed")
                     need("CCPC_DEPARTMENT_REPAIR_PASS" in result.stdout.splitlines(),"Department repair probe failed")
                     print(result.stdout[-1500:],flush=True)
                     need(snapshot(DATABASES[1])==second,"Second database changed during CCPC installation")
