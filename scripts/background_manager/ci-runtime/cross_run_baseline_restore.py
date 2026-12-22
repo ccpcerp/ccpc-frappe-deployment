@@ -222,7 +222,7 @@ try:
     print('CCPC_DEPARTMENT_REPAIR_PASS',flush=True)
     # Native synthetic company and department masters; no private plant data.
     from erpnext.setup.setup_wizard.operations.install_fixtures import get_preset_records
-    transit=[r for r in get_preset_records('United States') if r.get('doctype')=='Warehouse Type' and r.get('name')=='Transit']
+    transit=[r for r in get_preset_records('Philippines') if r.get('doctype')=='Warehouse Type' and r.get('name')=='Transit']
     assert len(transit)==1
     if not frappe.db.exists('Warehouse Type','Transit'):
         frappe.get_doc(transit[0]).insert()
@@ -230,7 +230,8 @@ try:
     print('CCPC_NATIVE_TRANSIT_FIXTURE_PASS',flush=True)
     companies=[]
     for label,abbr in [('CI Synthetic Alpha','CIA'),('CI Synthetic Beta','CIB')]:
-        company=frappe.get_doc(dict(doctype='Company',company_name=label,abbr=abbr,default_currency='USD',country='United States',create_chart_of_accounts_based_on='Standard Template',chart_of_accounts='Standard')).insert()
+        company=frappe.get_doc(dict(doctype='Company',company_name=label,abbr=abbr,default_currency='PHP',country='Philippines',create_chart_of_accounts_based_on='Standard Template',chart_of_accounts='Standard')).insert()
+        assert company.default_currency=='PHP'
         dep=frappe.get_doc(dict(doctype='Department',department_name='CI Maintenance',company=company.name,is_group=0)).insert()
         companies.append((company.name,dep.name))
     company,dep=companies[0]
@@ -258,6 +259,14 @@ try:
     assert frappe.db.count('Equipment Registry')==1
     assert frappe.db.count('GL Entry')==0 and frappe.db.count('Stock Ledger Entry')==0
     print('CCPC_EQUIPMENT_MASTER_PASS',flush=True)
+    for preset in get_preset_records('Philippines'):
+        if preset.get('doctype')=='Stock Entry Type':
+            if not frappe.db.exists('Stock Entry Type',preset['name']):
+                frappe.get_doc(preset).insert()
+            assert frappe.db.get_value('Stock Entry Type',preset['name'],'purpose')==preset['purpose']
+    assert frappe.db.exists('Stock Entry Type','Material Receipt')
+    assert frappe.db.exists('Stock Entry Type','Material Issue')
+    print('CCPC_NATIVE_STOCK_TYPES_PASS',flush=True)
     # Use actual stock receipts, not fabricated Bin balances.
     warehouse=frappe.db.get_value('Warehouse',{'company':company,'warehouse_name':'Stores','is_group':0},'name')
     assert warehouse
