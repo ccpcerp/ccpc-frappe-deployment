@@ -308,6 +308,23 @@ try:
     assert frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},'actual_qty')==10
     frappe.db.commit()
     print('CCPC_WITHDRAWAL_REQUEST_PASS',flush=True)
+    # A second actual receipt establishes the weighted average before issue.
+    receipt2=frappe.get_doc(dict(doctype='Stock Entry',stock_entry_type='Material Receipt',purpose='Material Receipt',company=company,items=[dict(item_code=item.name,t_warehouse=warehouse,qty=10,basic_rate=150,allow_zero_valuation_rate=0)]))
+    receipt2.insert()
+    receipt2.submit()
+    frappe.db.commit()
+    from frappe.utils import flt
+    balance=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(balance.actual_qty,6)==20
+    assert flt(balance.valuation_rate,6)==125
+    assert flt(balance.stock_value,2)==2500
+    assert frappe.db.get_value('Item',item.name,'valuation_method')=='Moving Average'
+    for voucher,expected in [(receipt.name,1000),(receipt2.name,1500)]:
+        entries=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':voucher,'is_cancelled':0},fields=['debit','credit','company'])
+        assert entries and all(e.company==company for e in entries)
+        assert flt(sum(e.debit for e in entries),2)==expected
+        assert flt(sum(e.credit for e in entries),2)==expected
+    print('CCPC_PHP_WEIGHTED_RECEIPTS_PASS: quantity=20 rate=125 value=2500 balanced GL',flush=True)
 finally:
     frappe.destroy()
 """
@@ -317,6 +334,7 @@ finally:
                         print("CCPC install exception class: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",result.stderr)[-1:]),flush=True)
                         print("CCPC install diagnostic: "+result.stderr[-4000:],flush=True)
                     need(result.returncode==0 and "CCPC_SITE_INSTALL_PASS" in result.stdout.splitlines(),"Native CCPC site installation failed")
+                    need(any(line.startswith("CCPC_PHP_WEIGHTED_RECEIPTS_PASS:") for line in result.stdout.splitlines()),"Weighted receipt valuation probe failed")
                     need("CCPC_WITHDRAWAL_REQUEST_PASS" in result.stdout.splitlines(),"Withdrawal request probe failed")
                     need("CCPC_EQUIPMENT_MASTER_PASS" in result.stdout.splitlines(),"Equipment master probe failed")
                     need("CCPC_DEPARTMENT_REPAIR_PASS" in result.stdout.splitlines(),"Department repair probe failed")
