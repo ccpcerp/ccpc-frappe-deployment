@@ -423,10 +423,18 @@ try:
         assert last==get_last_sle_values(item.name,warehouse)
         print('CCPC_CANCEL_RECOVERY_PASS_AUTOMATIC_GATE_FAILED',flush=True)
     # Named, synthetic actors: no real employee data and no welcome email.
+    from ccpcerp.setup import ensure_withdrawal_slip_workflow, ensure_withdrawal_slip_requestor_permissions, ensure_stockroom_personnel_permissions
+    ensure_withdrawal_slip_requestor_permissions()
+    ensure_stockroom_personnel_permissions()
+    ensure_withdrawal_slip_workflow()
+    frappe.db.commit()
+    from frappe.model.workflow import apply_workflow, get_workflow
+    assert get_workflow('Withdrawal Slip').workflow_state_field=='status'
+    print('CCPC_WITHDRAWAL_WORKFLOW_READY',flush=True)
     from ccpcerp.ccpc_erp.withdrawal_slip_stock import issue_withdrawal_slip, _assert_independent_issuer
     for email,role in [('ci-preparer@example.invalid','Stockroom Personnel'),('ci-issuer@example.invalid','Stockroom Personnel'),('ci-outsider@example.invalid','Maintenance Supervisor')]:
         assert frappe.db.exists('Role',role)
-        user=frappe.get_doc(dict(doctype='User',email=email,first_name=email.split('@')[0],enabled=1,user_type='System User',send_welcome_email=0,roles=[dict(role=role)]))
+        user=frappe.get_doc(dict(doctype='User',email=email,first_name=email.split('@')[0],enabled=1,user_type='System User',send_welcome_email=0,roles=[dict(role=r) for r in ([role,'Withdrawal Slip Requestor'] if email=='ci-preparer@example.invalid' else [role])]))
         user.insert()
         assert role in frappe.get_roles(email)
     frappe.db.commit()
@@ -456,6 +464,38 @@ try:
     assert frappe.db.get_value('Withdrawal Slip',slip.name,'status')=='Draft'
     assert flt(frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},'stock_value'),2)==2500
     print('CCPC_NAMED_ISSUER_GUARDS_PASS',flush=True)
+    # Real workflow transitions on a new slip owned by a named requestor.
+    from ccpcerp.ccpc_erp.bc_mapping_policy import MappingPolicyError
+    frappe.set_user('ci-preparer@example.invalid')
+    try:
+        linked=withdrawal(3).insert()
+        assert linked.owner==linked.approving_supervisor=='ci-preparer@example.invalid'
+        linked=apply_workflow(linked.as_dict(),'Approve & Send to Stockroom')
+        assert linked.status=='Approved'
+        frappe.db.commit()
+        frappe.set_user('ci-issuer@example.invalid')
+        linked=apply_workflow(linked.as_dict(),'Start Review')
+        assert linked.status=='Stockroom Review'
+        linked.received_by='Synthetic receiver'
+        linked.save()
+        frappe.db.commit()
+        print('CCPC_REAL_WITHDRAWAL_REVIEW_PASS',flush=True)
+        assert not frappe.db.count('CCPC Expense Mapping Scope',{'company':company,'item_group':item.item_group})
+        try:
+            issue_withdrawal_slip(linked.name)
+        except MappingPolicyError as exc:
+            assert 'Expected exactly one locked CCPC Expense Mapping Scope' in str(exc),str(exc)
+            frappe.db.rollback()
+        else:
+            raise AssertionError('Issue accepted without signed expense mapping')
+    finally:
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert frappe.db.count('Stock Entry',{'withdrawal_slip':linked.name})==0
+    assert frappe.db.get_value('Withdrawal Slip',linked.name,'status')=='Stockroom Review'
+    assert frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},'actual_qty')==20
+    assert flt(frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},'stock_value'),2)==2500
+    print('CCPC_UNSIGNED_MAPPING_ISSUE_REJECTED_PASS',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -467,6 +507,7 @@ finally:
                         print("CCPC install diagnostic: "+result.stderr[-4000:],flush=True)
                     need(result.returncode==0 and "CCPC_SITE_INSTALL_PASS" in result.stdout.splitlines(),"Native CCPC site installation failed")
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
+                    need("CCPC_UNSIGNED_MAPPING_ISSUE_REJECTED_PASS" in result.stdout.splitlines(),"Unsigned mapping issue rejection probe failed")
                     need("CCPC_NAMED_ISSUER_GUARDS_PASS" in result.stdout.splitlines(),"Named issuer guard probe failed")
                     need(any(line.startswith("CCPC_NATIVE_CANCEL_PASS:") for line in result.stdout.splitlines()),"Native cancellation probe failed")
                     need(any(line.startswith("CCPC_NATIVE_ISSUE_PASS:") for line in result.stdout.splitlines()),"Native issue probe failed")
