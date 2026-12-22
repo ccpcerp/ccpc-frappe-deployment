@@ -198,6 +198,28 @@ try:
     assert frappe.db.count('GL Entry')==0
     assert frappe.db.count('Stock Ledger Entry')==0
     print('CCPC_SITE_INSTALL_PASS',flush=True)
+    from ccpcerp.patches.v1_0 import create_department_accounting_dimension as department
+    from frappe.modules.patch_handler import run_single
+    patch_name='ccpcerp.patches.v1_0.create_department_accounting_dimension'
+    targets=sorted(set(department.get_doctypes_with_dimensions()))
+    assert department.REQUIRED.issubset(targets)
+    print('Department targets: '+str(len(targets)),flush=True)
+    print('Department missing before repair: '+str(len(department._missing_fields(targets))),flush=True)
+    # Fresh app installation may mark patches as completed without executing them.
+    # Exercise the exact native repair directly; do not delete or forge Patch Logs.
+    logs=frappe.get_all('Patch Log',fields=['name','patch','skipped'],order_by='name')
+    department.execute()
+    frappe.db.commit()
+    assert department._existing_dimension() is not None
+    assert not department._missing_fields(targets)
+    assert department._budget_options().count('Department')==1
+    before=frappe.get_all('Custom Field',filters={'fieldname':'department'},fields=['name','dt','fieldtype','options','modified'],order_by='name')
+    department.execute()
+    frappe.db.commit()
+    assert before==frappe.get_all('Custom Field',filters={'fieldname':'department'},fields=['name','dt','fieldtype','options','modified'],order_by='name')
+    assert logs==frappe.get_all('Patch Log',fields=['name','patch','skipped'],order_by='name')
+    assert frappe.db.count('GL Entry')==0 and frappe.db.count('Stock Ledger Entry')==0
+    print('CCPC_DEPARTMENT_REPAIR_PASS',flush=True)
 finally:
     frappe.destroy()
 """
@@ -206,6 +228,8 @@ finally:
                         print("CCPC install exception class: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",result.stderr)[-1:]),flush=True)
                         print("CCPC install diagnostic: "+result.stderr[-4000:],flush=True)
                     need(result.returncode==0 and "CCPC_SITE_INSTALL_PASS" in result.stdout.splitlines(),"Native CCPC site installation failed")
+                    need("CCPC_DEPARTMENT_REPAIR_PASS" in result.stdout.splitlines(),"Department repair probe failed")
+                    print(result.stdout[-1500:],flush=True)
                     need(snapshot(DATABASES[1])==second,"Second database changed during CCPC installation")
                     print("PASS: native CCPC site installation, custom schema, empty ledgers and independent database isolation",flush=True)
 
