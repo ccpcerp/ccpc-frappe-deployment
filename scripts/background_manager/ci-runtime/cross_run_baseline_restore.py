@@ -366,14 +366,36 @@ try:
     frappe.db.commit()
     balance=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
     print('CCPC_CANCEL_AFTER_REPOST: '+str(dict(balance)),flush=True)
-    assert flt(balance.actual_qty,6)==20 and flt(balance.valuation_rate,6)==125 and flt(balance.stock_value,2)==2500, dict(balance)
+    def restored(row):
+        return flt(row.actual_qty,6)==20 and flt(row.valuation_rate,6)==125 and flt(row.stock_value,2)==2500
+    automatic_cancel_ok=restored(balance)
+    from erpnext.stock.doctype.bin.bin import get_last_sle_values
+    last=get_last_sle_values(item.name,warehouse)
+    print('CCPC_CANCEL_LAST_ACTIVE_SLE: '+str(dict(last)),flush=True)
+    assert flt(last.qty_after_transaction,6)==20 and flt(last.valuation_rate,6)==125 and flt(last.stock_value,2)==2500, dict(last)
+    active=frappe.get_all('Stock Ledger Entry',filters={'item_code':item.name,'warehouse':warehouse,'is_cancelled':0},fields=['actual_qty','stock_value_difference'])
+    assert flt(sum(r.actual_qty for r in active),6)==20
+    assert flt(sum(r.stock_value_difference for r in active),2)==2500
+    print('CCPC_CANCEL_STOCK_LEDGER_PASS',flush=True)
     assert frappe.db.get_value('Stock Entry',issue.name,'docstatus')==2
     entries=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':issue.name},fields=['account','debit','credit','company'])
     assert entries and all(e.company==company for e in entries)
     for account in {e.account for e in entries}:
         assert flt(sum(e.debit-e.credit for e in entries if e.account==account),2)==0
     assert frappe.db.get_value('Withdrawal Slip',slip.name,'status')=='Draft'
-    print('CCPC_NATIVE_CANCEL_PASS: quantity=20 rate=125 value=2500 net GL zero per account',flush=True)
+    print('CCPC_CANCEL_GL_REVERSAL_PASS',flush=True)
+    if automatic_cancel_ok:
+        print('CCPC_NATIVE_CANCEL_PASS: quantity=20 rate=125 value=2500 net GL zero per account',flush=True)
+    else:
+        # Diagnostic recovery only: do not mark automatic cancellation as passed.
+        bin_name=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},'name')
+        frappe.get_doc('Bin',bin_name).recalculate_values()
+        frappe.db.commit()
+        recovered=frappe.db.get_value('Bin',bin_name,['actual_qty','valuation_rate','stock_value'],as_dict=True)
+        print('CCPC_CANCEL_NATIVE_BIN_RECOVERY: '+str(dict(recovered)),flush=True)
+        assert restored(recovered),dict(recovered)
+        assert last==get_last_sle_values(item.name,warehouse)
+        print('CCPC_CANCEL_RECOVERY_PASS_AUTOMATIC_GATE_FAILED',flush=True)
     # Named, synthetic actors: no real employee data and no welcome email.
     from ccpcerp.ccpc_erp.withdrawal_slip_stock import issue_withdrawal_slip, _assert_independent_issuer
     for email,role in [('ci-preparer@example.invalid','Stockroom Personnel'),('ci-issuer@example.invalid','Stockroom Personnel'),('ci-outsider@example.invalid','Maintenance Supervisor')]:
@@ -408,11 +430,12 @@ try:
     assert frappe.db.get_value('Withdrawal Slip',slip.name,'status')=='Draft'
     assert flt(frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},'stock_value'),2)==2500
     print('CCPC_NAMED_ISSUER_GUARDS_PASS',flush=True)
+    assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
 """
                     result=subprocess.run([str(bench/"env/bin/python"),"-B","-c",install_probe,db],cwd=sites,env=child,capture_output=True,text=True,timeout=600)
-                    print(result.stdout[-1500:],flush=True)
+                    print('\n'.join(line for line in result.stdout.splitlines() if line.startswith('CCPC_') or line.startswith('Department ')),flush=True)
                     if result.returncode:
                         print("CCPC install exception class: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",result.stderr)[-1:]),flush=True)
                         print("CCPC install diagnostic: "+result.stderr[-4000:],flush=True)
