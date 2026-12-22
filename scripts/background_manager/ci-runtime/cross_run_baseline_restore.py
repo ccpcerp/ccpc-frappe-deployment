@@ -220,6 +220,32 @@ try:
     assert logs==frappe.get_all('Patch Log',fields=['name','patch','skipped'],order_by='name')
     assert frappe.db.count('GL Entry')==0 and frappe.db.count('Stock Ledger Entry')==0
     print('CCPC_DEPARTMENT_REPAIR_PASS',flush=True)
+    # Fresh install skips the app's after_migrate helper; exercise the exact reviewed helper.
+    from ccpcerp.setup import ensure_withdrawal_slip_stock_entry_fields
+    expected_fields={
+        'Stock Entry': {'withdrawal_slip':('Link','Withdrawal Slip'),'withdrawal_slip_issued_by':('Link','User')},
+        'Stock Entry Detail': {'withdrawal_slip_item':('Data',None),'ccpc_equipment_at_issue':('Link','Equipment Registry'),'ccpc_equipment_code_at_issue':('Data',None),'ccpc_item_group_at_issue':('Link','Item Group'),'ccpc_expense_mapping_revision':('Link','CCPC Expense Mapping Revision'),'ccpc_center_mapping_revision':('Link','CCPC Center Mapping Revision'),'ccpc_center_assignment_source':('Select','Company Default\\nSigned Department Revision')}
+    }
+    def missing_withdrawal_fields():
+        return [(dt,field) for dt,fields in expected_fields.items() for field in fields if not frappe.get_meta(dt).has_field(field) or not frappe.db.has_column(dt,field)]
+    print('CCPC_WITHDRAWAL_SCHEMA_MISSING_BEFORE: '+str(len(missing_withdrawal_fields())),flush=True)
+    ensure_withdrawal_slip_stock_entry_fields()
+    frappe.db.commit()
+    for dt,fields in expected_fields.items():
+        frappe.clear_cache(doctype=dt)
+        for field,(kind,options) in fields.items():
+            df=frappe.get_meta(dt).get_field(field)
+            assert df and df.fieldtype==kind and (not options or df.options==options), (dt,field)
+            assert df.read_only and df.no_copy,(dt,field)
+            assert frappe.db.has_column(dt,field),(dt,field)
+            assert frappe.db.count('Custom Field',{'dt':dt,'fieldname':field})==1,(dt,field)
+    before_fields=frappe.get_all('Custom Field',filters={'name':['in',[dt+'-'+field for dt,fields in expected_fields.items() for field in fields]]},fields=['name','fieldtype','options','read_only','no_copy'],order_by='name')
+    assert len(before_fields)==9
+    ensure_withdrawal_slip_stock_entry_fields()
+    frappe.db.commit()
+    assert not missing_withdrawal_fields()
+    assert before_fields==frappe.get_all('Custom Field',filters={'name':['in',[r.name for r in before_fields]]},fields=['name','fieldtype','options','read_only','no_copy'],order_by='name')
+    print('CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS: 9 metadata and physical fields',flush=True)
     # Native synthetic company and department masters; no private plant data.
     from erpnext.setup.setup_wizard.operations.install_fixtures import get_preset_records
     transit=[r for r in get_preset_records('Philippines') if r.get('doctype')=='Warehouse Type' and r.get('name')=='Transit']
@@ -440,6 +466,7 @@ finally:
                         print("CCPC install exception class: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",result.stderr)[-1:]),flush=True)
                         print("CCPC install diagnostic: "+result.stderr[-4000:],flush=True)
                     need(result.returncode==0 and "CCPC_SITE_INSTALL_PASS" in result.stdout.splitlines(),"Native CCPC site installation failed")
+                    need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_NAMED_ISSUER_GUARDS_PASS" in result.stdout.splitlines(),"Named issuer guard probe failed")
                     need(any(line.startswith("CCPC_NATIVE_CANCEL_PASS:") for line in result.stdout.splitlines()),"Native cancellation probe failed")
                     need(any(line.startswith("CCPC_NATIVE_ISSUE_PASS:") for line in result.stdout.splitlines()),"Native issue probe failed")
