@@ -325,6 +325,20 @@ try:
         assert flt(sum(e.debit for e in entries),2)==expected
         assert flt(sum(e.credit for e in entries),2)==expected
     print('CCPC_PHP_WEIGHTED_RECEIPTS_PASS: quantity=20 rate=125 value=2500 balanced GL',flush=True)
+    # Native issue control: not a linked CCPC Withdrawal or Finance approval.
+    issue=frappe.get_doc(dict(doctype='Stock Entry',stock_entry_type='Material Issue',purpose='Material Issue',company=company,items=[dict(item_code=item.name,s_warehouse=warehouse,qty=3)]))
+    issue.insert()
+    issue.submit()
+    frappe.db.commit()
+    balance=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(balance.actual_qty,6)==17 and flt(balance.valuation_rate,6)==125 and flt(balance.stock_value,2)==2125
+    sle=frappe.get_all('Stock Ledger Entry',filters={'voucher_no':issue.name,'is_cancelled':0},fields=['actual_qty','stock_value_difference'])
+    assert len(sle)==1 and flt(sle[0].actual_qty,6)==-3 and flt(sle[0].stock_value_difference,2)==-375
+    entries=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':issue.name,'is_cancelled':0},fields=['debit','credit','company'])
+    assert entries and all(e.company==company for e in entries)
+    assert flt(sum(e.debit for e in entries),2)==375 and flt(sum(e.credit for e in entries),2)==375
+    assert frappe.db.get_value('Withdrawal Slip',slip.name,'status')=='Draft'
+    print('CCPC_NATIVE_ISSUE_PASS: quantity=17 rate=125 value=2125 issue=375',flush=True)
 finally:
     frappe.destroy()
 """
@@ -334,13 +348,14 @@ finally:
                         print("CCPC install exception class: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",result.stderr)[-1:]),flush=True)
                         print("CCPC install diagnostic: "+result.stderr[-4000:],flush=True)
                     need(result.returncode==0 and "CCPC_SITE_INSTALL_PASS" in result.stdout.splitlines(),"Native CCPC site installation failed")
+                    need(any(line.startswith("CCPC_NATIVE_ISSUE_PASS:") for line in result.stdout.splitlines()),"Native issue probe failed")
                     need(any(line.startswith("CCPC_PHP_WEIGHTED_RECEIPTS_PASS:") for line in result.stdout.splitlines()),"Weighted receipt valuation probe failed")
                     need("CCPC_WITHDRAWAL_REQUEST_PASS" in result.stdout.splitlines(),"Withdrawal request probe failed")
                     need("CCPC_EQUIPMENT_MASTER_PASS" in result.stdout.splitlines(),"Equipment master probe failed")
                     need("CCPC_DEPARTMENT_REPAIR_PASS" in result.stdout.splitlines(),"Department repair probe failed")
                     print(result.stdout[-1500:],flush=True)
                     need(snapshot(DATABASES[1])==second,"Second database changed during CCPC installation")
-                    print("PASS: native CCPC site installation, custom schema, empty ledgers and independent database isolation",flush=True)
+                    print("PASS: native CCPC site installation, business probes and independent database isolation",flush=True)
 
             finally:
                 sql("DROP USER "+identity)
