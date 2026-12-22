@@ -1,3 +1,7 @@
+## 2026-12-22 — PHP company and stock types PASS; fiscal year prerequisite
+
+51031932966 job 157557892938 actual markers through CCPC_NATIVE_STOCK_TYPES_PASS; receipt blocked by FiscalYearError for 2026-12-22. Reviewed pinned FiscalYear controller. Script 7e8b9d616104eb816b83ec1f2cf2fe0cc62b1f86 readback verified: native calendar-year Fiscal Year scoped to two synthetic companies, dynamically uses current year, native get_fiscal_year checks both, no validation bypass. Calendar year is fixture choice not confirmed plant fiscal year. Workflow b984c844342d81e8f7e1b5f220fac2e864219642 retest. Runs {"workflow_runs":[]}. No live changes.
+
 ## 2026-12-22 — Plant currency PHP confirmed; stock type prerequisite correction
 
 Operator confirmed plant uses Philippine Peso (PHP), previously confirmed Moving Average. 51028201637 job 157545195177 passed equipment and prior runtime markers but failed missing Stock Entry Type Material Receipt before receipt posting. Reviewed pinned ERPNext setup wizard presets and StockEntryType controller. Script dd86b299a466878ea33ce4e9bf1337ccdc5149c2 readback verified: synthetic companies now PHP/Philippines, standard chart retained, native stock entry type presets inserted only if absent, purpose verified. Workflow 02b546f63d8546456b09f739c9e1a1da4a77ad15 retest. Philippine localization and stock posting still unverified; synthetic chart not actual plant chart. Runs {"workflow_runs":[]}. No live changes.
