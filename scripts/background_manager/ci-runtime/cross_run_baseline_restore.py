@@ -179,7 +179,7 @@ finally:
                 need(sql("SELECT COUNT(*) FROM "+quote("tabUser"),DATABASES[1])=="0","Second database mutated")
                 print("PASS: actual cross-run Frappe accounts, HTTP authentication, Redis and executed background job; second database unchanged",flush=True)
                 if os.environ.get("CCPC_SITE_INSTALL_PROBE") == "1":
-                    need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="6b0479ba4aa534f90678c9af4812c30cce247905","CCPC pin mismatch")
+                    need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="1f0a8797ce0b64c852afbfb160f2c3ca4fba7b13","CCPC pin mismatch")
                     install_probe="""import frappe,sys
 from frappe.installer import install_app
 frappe.init('ci-cross.localhost',sites_path='.')
@@ -1173,6 +1173,32 @@ try:
         else:
             raise AssertionError('Invalid return allocation accepted: '+str(args))
     print('CCPC_LINKED_RETURN_POLICY_PASS: 2 valid allocations and 10 rejected cases; original posted cost',flush=True)
+    # Read locked original issue evidence, without granting return posting access.
+    from ccpcerp.ccpc_erp.linked_return_source import read_original_issue
+    frappe.db.rollback()
+    before_source=cross_snapshot()
+    frappe.db.rollback()
+    original_row=posted.items[0].name
+    try:
+        source=read_original_issue(linked.name,issue_name,original_row)
+        assert (source.quantity,source.cost_cents)==(3,37500)
+        assert (source.company,source.item,source.warehouse)==(company,item.name,warehouse)
+        assert (source.department,source.expense_account,source.cost_center)==(dep,account,center)
+        assert (source.equipment,source.equipment_code,source.item_group)==(valid.name,valid.name,item.item_group)
+        assert (source.expense_revision,source.center_revision)==(approved['Expense'],approved['Center'])
+    finally:
+        frappe.db.rollback()
+    for args in [(linked.name,issue_name,'nonexistent-row'),(cancelled_slip.name,cancelled_issue,original_row),(cross.name,issue_name,original_row),(linked.name,final_issue['name'],original_row)]:
+        try:
+            read_original_issue(*args)
+        except ReturnPolicyError:
+            frappe.db.rollback()
+        else:
+            frappe.db.rollback()
+            raise AssertionError('Invalid original return source accepted')
+    assert before_source==cross_snapshot(),'Source read modified accounting or inventory'
+    frappe.db.rollback()
+    print('CCPC_LINKED_RETURN_SOURCE_PASS: actual locked SLE and GL evidence, four invalid sources rejected, no writes',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -1188,6 +1214,7 @@ finally:
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
                     need(any(line.startswith("CCPC_LINKED_REISSUE_PASS:") for line in result.stdout.splitlines()),"Linked reissue after cancellation failed")
+                    need(any(line.startswith("CCPC_LINKED_RETURN_SOURCE_PASS:") for line in result.stdout.splitlines()),"Original return source verification failed")
                     need(any(line.startswith("CCPC_LINKED_RETURN_POLICY_PASS:") for line in result.stdout.splitlines()),"Linked return policy failed")
                     need(any(line.startswith("CCPC_CANCEL_ISSUE_CONTENTION_PASS:") for line in result.stdout.splitlines()),"Cancellation/issuance contention probe failed")
                     need(any(line.startswith("CCPC_CANCEL_SHAPE_SCOPE_GUARDS_PASS:") for line in result.stdout.splitlines()),"Cancellation scope guard failed")
