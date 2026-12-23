@@ -910,6 +910,60 @@ try:
     else:
         raise AssertionError('Billing release gate unexpectedly open')
     print('CCPC_INTERCOMPANY_SCOPE_REJECTION_PASS: both company ledgers and stock unchanged',flush=True)
+    # Test the correction against an actual linked issue, including rollback
+    # of a completed cancellation before the caller commits.
+    frappe.db.rollback()
+    frappe.set_user('ci-preparer@example.invalid')
+    cancelled_slip=withdrawal(1).insert()
+    cancelled_slip=apply_workflow(cancelled_slip.as_dict(),'Approve & Send to Stockroom')
+    frappe.db.commit()
+    frappe.set_user(issuer)
+    cancelled_slip=apply_workflow(cancelled_slip.as_dict(),'Start Review')
+    cancelled_slip.received_by='Synthetic cancellation receiver'
+    cancelled_slip.save()
+    frappe.db.commit()
+    cancelled_issue=issue_withdrawal_slip(cancelled_slip.name)['name']
+    frappe.db.commit()
+    frappe.set_user('Administrator')
+    def cancel_snapshot():
+        state=cross_snapshot()
+        state['linked_slip']=frappe.get_doc('Withdrawal Slip',cancelled_slip.name).as_dict()
+        state['reposts']=frappe.get_all('Repost Item Valuation',fields=['name','status','voucher_no'],order_by='name')
+        return state
+    before_cancel=cancel_snapshot()
+    frappe.db.rollback()
+    def verify_linked_cancellation():
+        cb=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+        assert flt(cb.actual_qty,6)==15 and flt(cb.valuation_rate,6)==125 and flt(cb.stock_value,2)==1875,dict(cb)
+        assert frappe.db.get_value('Stock Entry',cancelled_issue,'docstatus')==2
+        cs=frappe.get_doc('Withdrawal Slip',cancelled_slip.name)
+        assert cs.status=='Stockroom Review' and not cs.issued_by and not cs.issued_on
+        assert flt(cs.items[0].issued_qty)==0 and flt(cs.items[0].net_used_qty)==0
+        assert not frappe.db.count('Stock Ledger Entry',{'voucher_no':cancelled_issue,'is_cancelled':0})
+        cg=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':cancelled_issue},fields=['account','debit','credit','company'])
+        assert cg and all(g.company==company for g in cg)
+        for account_name in {g.account for g in cg}:
+            assert flt(sum(g.debit-g.credit for g in cg if g.account==account_name),2)==0
+    frappe.get_doc('Stock Entry',cancelled_issue).cancel()
+    verify_linked_cancellation()
+    frappe.db.rollback()
+    assert before_cancel==cancel_snapshot(),'Cancellation rollback left persisted changes'
+    frappe.db.rollback()
+    print('CCPC_LINKED_CANCEL_ROLLBACK_PASS',flush=True)
+    frappe.get_doc('Stock Entry',cancelled_issue).cancel()
+    verify_linked_cancellation()
+    frappe.db.commit()
+    print('CCPC_LINKED_CANCEL_IMMEDIATE_PASS',flush=True)
+    pending=get_repost_item_valuation_entries()
+    assert pending,'Expected linked cancellation valuation repost'
+    for record in pending:
+        assert frappe.db.get_value('Repost Item Valuation',record.name,'company')==company
+        execute_reposting_entry(record.name)
+        assert frappe.db.get_value('Repost Item Valuation',record.name,'status') in ('Completed','Skipped')
+    assert not get_repost_item_valuation_entries()
+    frappe.db.commit()
+    verify_linked_cancellation()
+    print('CCPC_LINKED_CANCEL_POST_REPOST_PASS: quantity=15 value=1875 net GL zero and review status restored',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -924,6 +978,8 @@ finally:
                     need(result.returncode==0 and "CCPC_SITE_INSTALL_PASS" in result.stdout.splitlines(),"CCPC business integration failed; inspect individual markers")
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
+                    need("CCPC_LINKED_CANCEL_ROLLBACK_PASS" in result.stdout.splitlines(),"Linked cancellation rollback probe failed")
+                    need(any(line.startswith("CCPC_LINKED_CANCEL_POST_REPOST_PASS:") for line in result.stdout.splitlines()),"Linked cancellation integration failed")
                     need(any(line.startswith("CCPC_INTERCOMPANY_SCOPE_REJECTION_PASS:") for line in result.stdout.splitlines()),"Intercompany release boundary probe failed")
                     need("CCPC_UNSUPPORTED_LINKED_RECEIPT_REJECTED_PASS" in result.stdout.splitlines(),"Unsupported linked receipt scope probe failed")
                     need(any(line.startswith("CCPC_NATIVE_RETURN_ACCOUNTING_CONTROL_PASS:") for line in result.stdout.splitlines()),"Native return accounting control failed")
