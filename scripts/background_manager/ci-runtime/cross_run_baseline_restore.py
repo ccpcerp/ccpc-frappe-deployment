@@ -541,6 +541,62 @@ try:
     assert frappe.db.count('Stock Entry',{'withdrawal_slip':linked.name})==0
     assert frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},'actual_qty')==20
     print('CCPC_SIGNED_FINANCE_MAPPINGS_PASS',flush=True)
+    # Real linked issue through original endpoint, not a manually linked native voucher.
+    issuer='ci-issuer@example.invalid'
+    frappe.set_user(issuer)
+    try:
+        result=issue_withdrawal_slip(linked.name)
+        assert result['submitted']==1
+        issue_name=result['name']
+        frappe.db.commit()
+    finally:
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    posted=frappe.get_doc('Stock Entry',issue_name)
+    assert posted.docstatus==1 and posted.company==company and posted.withdrawal_slip==linked.name
+    assert posted.department==dep and posted.withdrawal_slip_issued_by==issuer
+    assert len(posted.items)==1
+    row=posted.items[0]
+    assert row.withdrawal_slip_item==linked.items[0].name
+    assert row.department==dep and row.expense_account==account and row.cost_center==center
+    assert row.ccpc_equipment_at_issue==valid.name and row.ccpc_equipment_code_at_issue==valid.name
+    assert row.ccpc_item_group_at_issue==item.item_group
+    assert row.ccpc_expense_mapping_revision==approved['Expense']
+    assert row.ccpc_center_mapping_revision==approved['Center']
+    assert row.ccpc_center_assignment_source=='Signed Department Revision'
+    assert flt(row.transfer_qty,6)==3
+    balance=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(balance.actual_qty,6)==17 and flt(balance.valuation_rate,6)==125 and flt(balance.stock_value,2)==2125,dict(balance)
+    sle=frappe.get_all('Stock Ledger Entry',filters={'voucher_no':issue_name,'is_cancelled':0},fields=['actual_qty','stock_value_difference'])
+    assert len(sle)==1 and flt(sle[0].actual_qty,6)==-3 and flt(sle[0].stock_value_difference,2)==-375
+    entries=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':issue_name,'is_cancelled':0},fields=['account','debit','credit','company','department','cost_center'])
+    assert entries and all(e.company==company for e in entries)
+    assert flt(sum(e.debit for e in entries),2)==375 and flt(sum(e.credit for e in entries),2)==375
+    expense=[e for e in entries if e.account==account]
+    assert expense and all(e.department==dep and e.cost_center==center for e in expense)
+    assert flt(sum(e.debit-e.credit for e in expense),2)==375
+    linked.reload()
+    assert linked.status=='Fully Issued' and linked.issued_by==issuer
+    assert flt(linked.items[0].issued_qty,6)==3 and flt(linked.items[0].net_used_qty,6)==3
+    assert frappe.db.count('Stock Entry',{'withdrawal_slip':linked.name,'docstatus':1})==1
+    print('CCPC_LINKED_ISSUE_PASS: quantity=17 rate=125 value=2125 expense=375 department and equipment provenance',flush=True)
+    frappe.set_user(issuer)
+    try:
+        try:
+            issue_withdrawal_slip(linked.name)
+        except frappe.ValidationError as exc:
+            assert 'must be in Stockroom Review' in str(exc) or 'already has a submitted' in str(exc),str(exc)
+            frappe.db.rollback()
+        else:
+            raise AssertionError('Duplicate linked issue accepted')
+    finally:
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert frappe.db.count('Stock Entry',{'withdrawal_slip':linked.name})==1
+    assert frappe.db.count('Stock Ledger Entry',{'voucher_no':issue_name,'is_cancelled':0})==1
+    assert frappe.db.count('GL Entry',{'voucher_type':'Stock Entry','voucher_no':issue_name,'is_cancelled':0})==len(entries)
+    assert frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)==balance
+    print('CCPC_LINKED_ISSUE_RETRY_REJECTED_PASS',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -552,6 +608,7 @@ finally:
                         print("CCPC install diagnostic: "+result.stderr[-4000:],flush=True)
                     need(result.returncode==0 and "CCPC_SITE_INSTALL_PASS" in result.stdout.splitlines(),"Native CCPC site installation failed")
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
+                    need("CCPC_LINKED_ISSUE_RETRY_REJECTED_PASS" in result.stdout.splitlines(),"Linked issue retry guard failed")
                     need("CCPC_SIGNED_FINANCE_MAPPINGS_PASS" in result.stdout.splitlines(),"Signed Finance mappings probe failed")
                     need("CCPC_UNSIGNED_MAPPING_ISSUE_REJECTED_PASS" in result.stdout.splitlines(),"Unsigned mapping issue rejection probe failed")
                     need("CCPC_NAMED_ISSUER_GUARDS_PASS" in result.stdout.splitlines(),"Named issuer guard probe failed")
