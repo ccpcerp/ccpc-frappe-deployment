@@ -1032,6 +1032,123 @@ try:
         for excluded in cases:
             reconcile_latest_issue_bin(excluded)
     print('CCPC_CANCEL_SHAPE_SCOPE_GUARDS_PASS: 4 direct negative cases',flush=True)
+    # Real cancellation/issue overlap: the replacement voucher is cancelled
+    # in the parent while a separate Stockroom connection has a stale snapshot.
+    frappe.db.rollback()
+    cancel_race_code=chr(10).join([
+        "import frappe,sys",
+        "from ccpcerp.ccpc_erp.withdrawal_slip_stock import issue_withdrawal_slip",
+        "frappe.init('ci-cross.localhost',sites_path='.')",
+        "frappe.connect()",
+        "try:",
+        "    assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]",
+        "    frappe.set_user(sys.argv[3])",
+        "    assert frappe.db.get_value('Withdrawal Slip',sys.argv[2],'status')=='Fully Issued'",
+        "    print('CCPC_CANCEL_RACE_READY:'+str(frappe.db.sql('SELECT CONNECTION_ID()')[0][0]),flush=True)",
+        "    try:",
+        "        issue_withdrawal_slip(sys.argv[2])",
+        "    except frappe.QueryDeadlockError as exc:",
+        "        cause=exc.__cause__",
+        "        assert cause is not None and cause.args[0]==1020 and 'tabWithdrawal Slip' in str(cause),str(exc)",
+        "        frappe.db.rollback()",
+        "        print('CCPC_CANCEL_RACE_STALE_READ_REJECTED',flush=True)",
+        "    except frappe.ValidationError as exc:",
+        "        assert 'changed during issuance' in str(exc) or 'must be in Stockroom Review' in str(exc),str(exc)",
+        "        frappe.db.rollback()",
+        "        print('CCPC_CANCEL_RACE_STALE_READ_REJECTED',flush=True)",
+        "    else:",
+        "        frappe.db.rollback()",
+        "        raise AssertionError('Stale issuance attempt unexpectedly succeeded')",
+        "    assert frappe.db.get_value('Withdrawal Slip',sys.argv[2],'status')=='Stockroom Review'",
+        "    assert not frappe.db.count('Stock Entry',{'withdrawal_slip':sys.argv[2],'docstatus':1})",
+        "    frappe.db.rollback()",
+        "    print('CCPC_CANCEL_RACE_FRESH_STATE_PASS',flush=True)",
+        "finally:",
+        "    frappe.destroy()"
+    ])
+    competitor=None
+    try:
+        frappe.get_doc('Stock Entry',replacement['name']).cancel()
+        assert frappe.db.get_value('Withdrawal Slip',cancelled_slip.name,'status')=='Stockroom Review'
+        competitor=subprocess.Popen([sys.executable,'-B','-c',cancel_race_code,sys.argv[1],cancelled_slip.name,issuer],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        deadline=time.monotonic()+30
+        connection_id=None
+        while time.monotonic()<deadline:
+            if not select.select([competitor.stdout],[],[],1)[0]:
+                continue
+            line=competitor.stdout.readline()
+            if line.startswith('CCPC_CANCEL_RACE_READY:'):
+                connection_id=int(line.split(':',1)[1])
+                break
+            if not line:
+                break
+        assert connection_id is not None,'Cancellation race peer did not reach stale read'
+        assert connection_id!=frappe.db.sql('SELECT CONNECTION_ID()')[0][0]
+        blocked=False
+        deadline=time.monotonic()+20
+        while time.monotonic()<deadline:
+            for process in frappe.db.sql('SHOW FULL PROCESSLIST',as_dict=True):
+                query=process.get('Info') or ''
+                if int(process.get('Id') or 0)==connection_id and 'tabWithdrawal Slip' in query and 'FOR UPDATE' in query.upper():
+                    blocked=True
+                    break
+            if blocked:
+                break
+            assert competitor.poll() is None,'Peer exited before lock contention'
+            time.sleep(0.1)
+        assert blocked,'No observed cancellation/issuance lock contention'
+        print('CCPC_CANCEL_RACE_LOCK_OBSERVED',flush=True)
+        frappe.db.commit()
+        output,errors=competitor.communicate(timeout=45)
+        print(chr(10).join(line for line in output.splitlines() if line.startswith('CCPC_CANCEL_RACE_')),flush=True)
+        assert competitor.returncode==0 and 'CCPC_CANCEL_RACE_FRESH_STATE_PASS' in output.splitlines(),('Cancellation race peer failed',competitor.returncode,errors[-1200:])
+    finally:
+        if competitor is not None and competitor.poll() is None:
+            competitor.kill()
+            competitor.communicate()
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    pending=get_repost_item_valuation_entries()
+    assert pending
+    for record in pending:
+        assert frappe.db.get_value('Repost Item Valuation',record.name,'company')==company
+        execute_reposting_entry(record.name)
+        assert frappe.db.get_value('Repost Item Valuation',record.name,'status') in ('Completed','Skipped')
+    assert not get_repost_item_valuation_entries()
+    frappe.db.commit()
+    assert frappe.db.get_value('Withdrawal Slip',cancelled_slip.name,'status')=='Stockroom Review'
+    assert frappe.db.count('Stock Entry',{'withdrawal_slip':cancelled_slip.name,'docstatus':2})==2
+    assert not frappe.db.count('Stock Entry',{'withdrawal_slip':cancelled_slip.name,'docstatus':1})
+    assert not frappe.db.count('Stock Entry',{'withdrawal_slip':cancelled_slip.name,'docstatus':0})
+    for voucher in (cancelled_issue,replacement['name']):
+        assert not frappe.db.count('Stock Ledger Entry',{'voucher_no':voucher,'is_cancelled':0})
+        cg=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':voucher},fields=['account','debit','credit'])
+        assert cg and all(flt(sum(g.debit-g.credit for g in cg if g.account==acc),2)==0 for acc in {g.account for g in cg})
+    cb=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(cb.actual_qty,6)==15 and flt(cb.valuation_rate,6)==125 and flt(cb.stock_value,2)==1875,dict(cb)
+    assert historical==cancelled_history()
+    frappe.db.rollback()
+    frappe.set_user(issuer)
+    try:
+        final_issue=issue_withdrawal_slip(cancelled_slip.name)
+        assert final_issue['submitted']==1
+        frappe.db.commit()
+    finally:
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert frappe.db.count('Stock Entry',{'withdrawal_slip':cancelled_slip.name})==3
+    assert frappe.db.count('Stock Entry',{'withdrawal_slip':cancelled_slip.name,'docstatus':1})==1
+    assert frappe.db.get_value('Withdrawal Slip',cancelled_slip.name,'status')=='Fully Issued'
+    final_bin=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(final_bin.actual_qty,6)==14 and flt(final_bin.valuation_rate,6)==125 and flt(final_bin.stock_value,2)==1750
+    ls=frappe.get_all('Stock Ledger Entry',filters={'voucher_no':final_issue['name'],'is_cancelled':0},fields=['actual_qty','stock_value_difference'])
+    assert len(ls)==1 and flt(ls[0].actual_qty,6)==-1 and flt(ls[0].stock_value_difference,2)==-125
+    lg=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':final_issue['name'],'is_cancelled':0},fields=['account','debit','credit','department','cost_center'])
+    assert flt(sum(g.debit for g in lg),2)==125 and flt(sum(g.credit for g in lg),2)==125
+    assert flt(sum(g.debit-g.credit for g in lg if g.account==account and g.department==dep and g.cost_center==center),2)==125
+    print('CCPC_CANCEL_ISSUE_CONTENTION_PASS: stale request rejected, one fresh replacement, quantity=14 value=1750 expense=125',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -1047,6 +1164,7 @@ finally:
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
                     need(any(line.startswith("CCPC_LINKED_REISSUE_PASS:") for line in result.stdout.splitlines()),"Linked reissue after cancellation failed")
+                    need(any(line.startswith("CCPC_CANCEL_ISSUE_CONTENTION_PASS:") for line in result.stdout.splitlines()),"Cancellation/issuance contention probe failed")
                     need(any(line.startswith("CCPC_CANCEL_SHAPE_SCOPE_GUARDS_PASS:") for line in result.stdout.splitlines()),"Cancellation scope guard failed")
                     need("CCPC_LINKED_CANCEL_ROLLBACK_PASS" in result.stdout.splitlines(),"Linked cancellation rollback probe failed")
                     need(any(line.startswith("CCPC_LINKED_CANCEL_POST_REPOST_PASS:") for line in result.stdout.splitlines()),"Linked cancellation integration failed")
