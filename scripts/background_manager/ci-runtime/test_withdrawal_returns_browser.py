@@ -16,12 +16,23 @@ assert os.environ.get("GITHUB_ACTIONS") == "true"
 assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
 assert db == "ci_ccpc_cross_run_a"
 assert os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
+assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
 frappe.init("ci-cross.localhost", sites_path=".")
 frappe.connect()
 try:
     assert frappe.db.sql("SELECT DATABASE()")[0][0] == db
     assert frappe.conf.pause_scheduler and frappe.conf.disable_scheduler
     assert not frappe.conf.ignore_csrf
+    # The synthetic baseline is reconstructed directly, not through the
+    # onboarding wizard. Mark only this disposable fixture ready for Desk
+    # using the native helper; this is NOT setup-wizard acceptance.
+    from frappe.desk.page.setup_wizard.setup_wizard import enable_setup_wizard_complete
+    assert frappe.db.count("Company") >= 2
+    assert frappe.db.exists("Withdrawal Slip", slip)
+    for name in ("frappe", "erpnext"):
+        assert frappe.db.exists("Installed Application", {"app_name": name})
+        enable_setup_wizard_complete(name)
+    frappe.clear_cache()
     passwords = {user: secrets.token_hex(24) for user in (actor, peer)}
     for user, password in passwords.items():
         update_password(user, password)
