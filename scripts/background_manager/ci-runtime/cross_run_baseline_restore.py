@@ -2457,6 +2457,70 @@ finally:
                     need(snapshot(DATABASES[1])==second,"Second database changed during CCPC installation")
                     print("PASS: native CCPC site installation, business probes and independent database isolation",flush=True)
 
+                    # Separate third restored synthetic site. Do not reuse the
+                    # current-version business database or untouched control.
+                    upgrade_db="ci_ccpc_cross_run_upgrade"
+                    need(sql("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='"+upgrade_db+"'")=="0","Existing upgrade target")
+                    sql("CREATE DATABASE "+upgrade_db+" CHARACTER SET utf8mb4 COLLATE "+collation)
+                    created.append(upgrade_db)
+                    for name in FILES:
+                        with (package/name).open("rb") as stream:
+                            restored=subprocess.run(cli+["--database="+upgrade_db],stdin=stream,env=env,timeout=120,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+                            need(restored.returncode==0,"Upgrade restore failed: "+name)
+                    for name,definition in sequences.items():
+                        reported,separator,ddl=definition.partition("\t")
+                        need(separator and reported==name and ddl.startswith("CREATE SEQUENCE "+quote(name)+" ") and not any(c in ddl for c in ";\n\r"),"Invalid upgrade sequence")
+                        sql(ddl,upgrade_db)
+                    need(snapshot(upgrade_db)==second,"Upgrade seed differs from independent control")
+                    upgrade_user="ci_upgrade_"+secrets.token_hex(8)
+                    upgrade_password=secrets.token_hex(32)
+                    upgrade_identity="'"+upgrade_user+"'@'%'"
+                    sql("CREATE USER "+upgrade_identity+" IDENTIFIED BY '"+upgrade_password+"'")
+                    try:
+                        sql("GRANT ALL PRIVILEGES ON "+quote(upgrade_db)+".* TO "+upgrade_identity)
+                        upgrade_site=sites/"ci-upgrade.localhost"
+                        upgrade_site.mkdir(mode=0o700)
+                        for rel in ("public/files","private/files","private/backups","locks","logs"):
+                            (upgrade_site/rel).mkdir(parents=True,exist_ok=True)
+                        upgrade_config=upgrade_site/"site_config.json"
+                        upgrade_config.write_text(json.dumps(dict(db_name=upgrade_db,db_user=upgrade_user,db_password=upgrade_password,db_type="mariadb",db_host="127.0.0.1",db_port=3306,developer_mode=0,pause_scheduler=1,disable_scheduler=1)))
+                        upgrade_config.chmod(0o600)
+                        old="e7882b2f80e55b8b94bc6edfb13ed0381a335a90"
+                        new="bf7cad04de0d21703fa2d92108604a2a12b02672"
+                        app_dir=bench/"apps/ccpcerp"
+                        git=["git","-C",str(app_dir)]
+                        need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==new,"Unexpected initial candidate")
+                        need(not subprocess.check_output(git+["status","--porcelain"],text=True).strip(),"Disposable app checkout is not clean")
+                        subprocess.run(git+["fetch","--no-tags","--depth=1","https://github.com/ccpcerp/ccpcerp.git",old],check=True,timeout=90)
+                        need(subprocess.check_output(git+["rev-parse","FETCH_HEAD"],text=True).strip()==old,"Old application pin mismatch")
+                        state_path=Path(os.environ["RUNNER_TEMP"])/"ccpc-synthetic-upgrade-state.json"
+                        need(not state_path.exists(),"Existing upgrade state file")
+                        upgrade_child=dict(child)
+                        upgrade_child.pop("CI_DB_ROOT_PASSWORD",None)
+                        command=[str(bench/"env/bin/python"),"-B",os.environ["CCPC_UPGRADE_PROBE"]]
+                        def upgrade_stage(mode,markers):
+                            stage=subprocess.run(command+[mode,str(state_path)],cwd=sites,env=upgrade_child,capture_output=True,text=True,timeout=600)
+                            print("\n".join(line for line in stage.stdout.splitlines() if line.startswith("CCPC_") or line.startswith("Department ")),flush=True)
+                            if stage.returncode:
+                                # Only exception categories and source locations;
+                                # no arbitrary stderr or credentials.
+                                print("Upgrade failure classes: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",stage.stderr)[-3:]),flush=True)
+                                print("Upgrade failure frames: "+str(re.findall(r'File "[^"]*/([A-Za-z0-9_.-]+)", line (\d+), in ([A-Za-z0-9_<>]+)',stage.stderr)[-8:]),flush=True)
+                            need(stage.returncode==0 and all(any(line.startswith(m) for line in stage.stdout.splitlines()) for m in markers),"Existing-site upgrade stage failed: "+mode)
+                        try:
+                            subprocess.run(git+["switch","--detach",old],check=True,timeout=30)
+                            upgrade_stage("seed",("CCPC_OLD_VERSION_ISSUE_PASS:",))
+                        finally:
+                            # This is the disposable hosted checkout only.
+                            subprocess.run(git+["switch","--detach",new],check=True,timeout=30)
+                        need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==new,"New application pin mismatch")
+                        upgrade_stage("upgrade",("CCPC_EXISTING_SITE_UPGRADE_PRESERVATION_PASS:","CCPC_HISTORICAL_ISSUE_RETURN_REVERSAL_PASS:"))
+                        need(snapshot(DATABASES[1])==second,"Upgrade changed independent control database")
+                        print("PASS: separate existing-site upgrade and historical return; independent control unchanged",flush=True)
+                    finally:
+                        sql("DROP USER "+upgrade_identity)
+
+
             finally:
                 sql("DROP USER "+identity)
 
