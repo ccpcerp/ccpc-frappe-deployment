@@ -179,7 +179,7 @@ finally:
                 need(sql("SELECT COUNT(*) FROM "+quote("tabUser"),DATABASES[1])=="0","Second database mutated")
                 print("PASS: actual cross-run Frappe accounts, HTTP authentication, Redis and executed background job; second database unchanged",flush=True)
                 if os.environ.get("CCPC_SITE_INSTALL_PROBE") == "1":
-                    need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="ebe8fac8a4fbebf3c6a1b34379cbcff73a5d83aa","CCPC pin mismatch")
+                    need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="c3ecaa2d75de4b469ff12869e5b4ef78dcad9504","CCPC pin mismatch")
                     install_probe="""import frappe,sys
 from frappe.installer import install_app
 frappe.init('ci-cross.localhost',sites_path='.')
@@ -1549,6 +1549,83 @@ try:
     race_bin=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
     assert flt(race_bin.actual_qty,6)==17 and flt(race_bin.valuation_rate,6)==125 and flt(race_bin.stock_value,2)==2125,dict(race_bin)
     print('CCPC_CONCURRENT_RETURN_PASS: one receipt/audit, competing return and retry rejected, quantity=17 value=2125',flush=True)
+    # Multiple legitimate returns via the new cumulative path; retain and
+    # rerun all earlier first-return service regressions unchanged.
+    from ccpcerp.ccpc_erp.linked_return_posting import post_return
+    first_record_before=frappe.get_doc('CCPC Material Return',return_id).as_dict()
+    before_cumulative=return_snapshot()
+    frappe.db.rollback()
+    frappe.set_user(return_actor)
+    try:
+        for qty,rid,reason in [(1,'ci-first-return-001','identifier already used'),(3,'ci-excess-return-001','within the unreturned issue quantity')]:
+            try:
+                post_return(linked.name,issue_name,original_row,qty,rid)
+            except ReturnPolicyError as exc:
+                assert reason in str(exc),str(exc)
+                frappe.db.rollback()
+            else:
+                frappe.db.rollback()
+                raise AssertionError('Invalid cumulative return accepted')
+    finally:
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert before_cumulative==return_snapshot()
+    frappe.db.rollback()
+    frappe.set_user(race_peer)
+    try:
+        second_id=post_return(linked.name,issue_name,original_row,2,'ci-cumulative-return-002')
+        assert second_id=='ci-cumulative-return-002'
+        frappe.db.commit()
+    finally:
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert first_record_before==frappe.get_doc('CCPC Material Return',return_id).as_dict()
+    records=frappe.get_all('CCPC Material Return',filters={'original_issue':issue_name},fields=['name','receipt','returned_qty','returned_cost_cents','returned_by'],order_by='name')
+    assert len(records)==2 and len({r.receipt for r in records})==2
+    assert sum(r.returned_qty for r in records)==3 and sum(r.returned_cost_cents for r in records)==37500
+    second_return=frappe.get_doc('CCPC Material Return',second_id)
+    assert second_return.returned_qty==2 and second_return.returned_cost_cents==25000 and second_return.returned_by==race_peer
+    assert second_return.expense_revision==approved['Expense'] and second_return.center_revision==approved['Center']
+    total_receipt_qty=total_receipt_cost=total_credit=0
+    for r in records:
+        assert frappe.db.get_value('Stock Entry',r.receipt,'docstatus')==1
+        sles=frappe.get_all('Stock Ledger Entry',filters={'voucher_no':r.receipt,'is_cancelled':0},fields=['actual_qty','stock_value_difference'])
+        assert len(sles)==1 and flt(sles[0].actual_qty,6)==r.returned_qty and flt(sles[0].stock_value_difference,2)==r.returned_cost_cents/100
+        total_receipt_qty+=sles[0].actual_qty
+        total_receipt_cost+=sles[0].stock_value_difference
+        gls=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':r.receipt,'is_cancelled':0},fields=['debit','credit','account','department','cost_center','company'])
+        assert gls and all(g.company==company for g in gls)
+        assert flt(sum(g.debit for g in gls),2)==r.returned_cost_cents/100 and flt(sum(g.credit for g in gls),2)==r.returned_cost_cents/100
+        total_credit+=sum(g.credit-g.debit for g in gls if g.account==account and g.department==dep and g.cost_center==center)
+    assert flt(total_receipt_qty,6)==3 and flt(total_receipt_cost,2)==375 and flt(total_credit,2)==375
+    linked.reload()
+    assert linked.status=='Fully Issued' and flt(linked.items[0].issued_qty)==3 and flt(linked.items[0].returned_qty)==3 and flt(linked.items[0].net_used_qty)==0
+    assert original_before==frappe.get_doc('Stock Entry',issue_name).as_dict()
+    assert original_ledger==frappe.get_all('Stock Ledger Entry',filters={'voucher_no':issue_name},fields=['name','actual_qty','stock_value_difference','is_cancelled'],order_by='name')
+    assert original_gl==frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':issue_name},fields=['name','account','debit','credit','is_cancelled','department','cost_center'],order_by='name')
+    final_return_bin=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(final_return_bin.actual_qty,6)==19 and flt(final_return_bin.valuation_rate,6)==125 and flt(final_return_bin.stock_value,2)==2375,dict(final_return_bin)
+    completed_returns=return_snapshot()
+    frappe.db.rollback()
+    frappe.set_user(return_actor)
+    try:
+        try:
+            post_return(linked.name,issue_name,original_row,1,'ci-over-complete-001')
+        except ReturnPolicyError as exc:
+            assert 'within the unreturned issue quantity' in str(exc),str(exc)
+            frappe.db.rollback()
+        else:
+            raise AssertionError('Return accepted after full quantity recovered')
+    finally:
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert completed_returns==return_snapshot()
+    assert frappe.db.count('CCPC Material Return')==4
+    frappe.db.rollback()
+    print('CCPC_CUMULATIVE_RETURN_PASS: 2 receipts, 3 returned, net used zero, expense credit375, quantity=19 value=2375',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -1564,6 +1641,7 @@ finally:
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
                     need(any(line.startswith("CCPC_LINKED_REISSUE_PASS:") for line in result.stdout.splitlines()),"Linked reissue after cancellation failed")
+                    need(any(line.startswith("CCPC_CUMULATIVE_RETURN_PASS:") for line in result.stdout.splitlines()),"Cumulative return integration failed")
                     need(any(line.startswith("CCPC_CONCURRENT_RETURN_PASS:") for line in result.stdout.splitlines()),"Concurrent return integration failed")
                     need("CCPC_RETURN_TRANSACTION_ROLLBACK_PASS" in result.stdout.splitlines(),"Return transaction rollback failed")
                     need(any(line.startswith("CCPC_RETURN_TRANSACTION_RETRY_PASS:") for line in result.stdout.splitlines()),"Return transaction retry failed")
