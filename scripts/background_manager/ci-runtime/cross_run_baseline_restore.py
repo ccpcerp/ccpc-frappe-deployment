@@ -179,7 +179,7 @@ finally:
                 need(sql("SELECT COUNT(*) FROM "+quote("tabUser"),DATABASES[1])=="0","Second database mutated")
                 print("PASS: actual cross-run Frappe accounts, HTTP authentication, Redis and executed background job; second database unchanged",flush=True)
                 if os.environ.get("CCPC_SITE_INSTALL_PROBE") == "1":
-                    need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="483820baa42a7a289f61810b050be5b7d09f8407","CCPC pin mismatch")
+                    need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="ebe8fac8a4fbebf3c6a1b34379cbcff73a5d83aa","CCPC pin mismatch")
                     install_probe="""import frappe,sys
 from frappe.installer import install_app
 frappe.init('ci-cross.localhost',sites_path='.')
@@ -1281,6 +1281,89 @@ try:
     assert prepared_before==cross_snapshot()
     frappe.db.rollback()
     print('CCPC_RETURN_RECORD_SCHEMA_PASS: 21 fields, two unique indexes, disabled record creation and history guards',flush=True)
+    # Actual first linked return, with an independent Company-authorized actor.
+    from ccpcerp.ccpc_erp.linked_return_posting import post_first_return
+    assert 'ccpcerp.ccpc_erp.linked_return_posting.protect_return_voucher' in frappe.get_doc_hooks()['Stock Entry']['before_cancel']
+    original_before=frappe.get_doc('Stock Entry',issue_name).as_dict()
+    original_ledger=frappe.get_all('Stock Ledger Entry',filters={'voucher_no':issue_name},fields=['name','actual_qty','stock_value_difference','is_cancelled'],order_by='name')
+    original_gl=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':issue_name},fields=['name','account','debit','credit','is_cancelled','department','cost_center'],order_by='name')
+    frappe.db.rollback()
+    frappe.set_user(return_actor)
+    try:
+        return_id=post_first_return(linked.name,issue_name,original_row,1,'ci-first-return-001')
+        assert return_id=='ci-first-return-001'
+        frappe.db.commit()
+    finally:
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    evidence=frappe.get_doc('CCPC Material Return',return_id)
+    assert evidence.withdrawal_slip==linked.name and evidence.original_issue==issue_name and evidence.original_issue_row==original_row
+    assert evidence.returned_qty==1 and evidence.returned_cost_cents==12500 and evidence.returned_by==return_actor
+    assert (evidence.company,evidence.item_code,evidence.warehouse,evidence.department,evidence.expense_account,evidence.cost_center)==(company,item.name,warehouse,dep,account,center)
+    assert (evidence.equipment_at_issue,evidence.equipment_code_at_issue,evidence.expense_revision,evidence.center_revision)==(valid.name,valid.name,approved['Expense'],approved['Center'])
+    actual_receipt=frappe.get_doc('Stock Entry',evidence.receipt)
+    assert actual_receipt.docstatus==1 and actual_receipt.purpose=='Material Receipt' and actual_receipt.items[0].name==evidence.receipt_row
+    assert not actual_receipt.withdrawal_slip
+    return_sle=frappe.get_all('Stock Ledger Entry',filters={'voucher_no':evidence.receipt,'is_cancelled':0},fields=['actual_qty','stock_value_difference'])
+    assert len(return_sle)==1 and flt(return_sle[0].actual_qty,6)==1 and flt(return_sle[0].stock_value_difference,2)==125
+    return_gl=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':evidence.receipt,'is_cancelled':0},fields=['account','debit','credit','department','cost_center','company'])
+    assert return_gl and all(g.company==company for g in return_gl)
+    assert flt(sum(g.debit for g in return_gl),2)==125 and flt(sum(g.credit for g in return_gl),2)==125
+    assert flt(sum(g.credit-g.debit for g in return_gl if g.account==account and g.department==dep and g.cost_center==center),2)==125
+    return_bin=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(return_bin.actual_qty,6)==15 and flt(return_bin.valuation_rate,6)==125 and flt(return_bin.stock_value,2)==1875,dict(return_bin)
+    linked.reload()
+    assert linked.status=='Fully Issued' and linked.issued_by==issuer
+    assert flt(linked.items[0].issued_qty)==3 and flt(linked.items[0].returned_qty)==1 and flt(linked.items[0].net_used_qty)==2
+    assert original_before==frappe.get_doc('Stock Entry',issue_name).as_dict()
+    assert original_ledger==frappe.get_all('Stock Ledger Entry',filters={'voucher_no':issue_name},fields=['name','actual_qty','stock_value_difference','is_cancelled'],order_by='name')
+    assert original_gl==frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':issue_name},fields=['name','account','debit','credit','is_cancelled','department','cost_center'],order_by='name')
+    print('CCPC_FIRST_LINKED_RETURN_PASS: 1 unit/125 expense credit, quantity=15 value=1875, immutable source',flush=True)
+    def return_snapshot():
+        state=cross_snapshot()
+        state['return_slip']=frappe.get_doc('Withdrawal Slip',linked.name).as_dict()
+        state['return_records']=[frappe.get_doc('CCPC Material Return',name).as_dict() for name in frappe.get_all('CCPC Material Return',pluck='name',order_by='name')]
+        return state
+    posted_return_state=return_snapshot()
+    frappe.db.rollback()
+    frappe.set_user(return_actor)
+    try:
+        for duplicate in ('ci-first-return-001','ci-second-return-002'):
+            try:
+                post_first_return(linked.name,issue_name,original_row,1,duplicate)
+            except ReturnPolicyError as exc:
+                assert 'without recorded returns' in str(exc) or 'already recorded' in str(exc),str(exc)
+                frappe.db.rollback()
+            else:
+                raise AssertionError('Additional return accepted outside first-return scope')
+    finally:
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    for name in (issue_name,evidence.receipt):
+        try:
+            frappe.get_doc('Stock Entry',name).cancel()
+        except frappe.ValidationError as exc:
+            assert 'Material return evidence exists' in str(exc),str(exc)
+            frappe.db.rollback()
+        else:
+            frappe.db.rollback()
+            raise AssertionError('Audited voucher cancellation accepted')
+    try:
+        edited=frappe.get_doc('CCPC Material Return',return_id)
+        edited.returned_qty=2
+        edited.save(ignore_permissions=True)
+    except frappe.ValidationError as exc:
+        assert 'disabled until controlled posting' in str(exc),str(exc)
+        frappe.db.rollback()
+    else:
+        frappe.db.rollback()
+        raise AssertionError('Return audit edit accepted')
+    assert posted_return_state==return_snapshot()
+    assert frappe.db.count('CCPC Material Return')==1
+    frappe.db.rollback()
+    print('CCPC_FIRST_RETURN_GUARDS_PASS: duplicate and second return, voucher cancellation and evidence edit rejected',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -1296,6 +1379,8 @@ finally:
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
                     need(any(line.startswith("CCPC_LINKED_REISSUE_PASS:") for line in result.stdout.splitlines()),"Linked reissue after cancellation failed")
+                    need(any(line.startswith("CCPC_FIRST_LINKED_RETURN_PASS:") for line in result.stdout.splitlines()),"First linked return posting failed")
+                    need(any(line.startswith("CCPC_FIRST_RETURN_GUARDS_PASS:") for line in result.stdout.splitlines()),"First return guards failed")
                     need(any(line.startswith("CCPC_RETURN_RECORD_SCHEMA_PASS:") for line in result.stdout.splitlines()),"Persistent return record schema failed")
                     need(any(line.startswith("CCPC_LINKED_RETURN_PREPARATION_PASS:") for line in result.stdout.splitlines()),"Historical Finance and return authority verification failed")
                     need(any(line.startswith("CCPC_LINKED_RETURN_SOURCE_PASS:") for line in result.stdout.splitlines()),"Original return source verification failed")
