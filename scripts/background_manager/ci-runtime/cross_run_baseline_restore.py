@@ -191,6 +191,20 @@ try:
     frappe.set_user('Administrator')
     install_app('ccpcerp')
     frappe.db.commit()
+    # install_app runs inside the original context, which cached document hooks
+    # before CCPC was installed. Start a normal new site context before business tests.
+    old_hooks=frappe.get_doc_hooks().get('Stock Entry',{})
+    print('CCPC_INSTALL_CONTEXT_HOOKS: '+str(any('ccpcerp.' in h for h in old_hooks.get('before_submit',[]))),flush=True)
+    frappe.destroy()
+    frappe.init('ci-cross.localhost',sites_path='.')
+    frappe.connect()
+    frappe.set_user('Administrator')
+    assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]
+    assert frappe.conf.pause_scheduler and frappe.conf.disable_scheduler
+    hooks=frappe.get_doc_hooks().get('Stock Entry',{})
+    for event,handler in [('validate','validate_withdrawal_slip_stock_entry'),('before_submit','validate_withdrawal_slip_stock_entry'),('on_submit','sync_withdrawal_slip_issue_status')]:
+        assert 'ccpcerp.ccpc_erp.withdrawal_slip_stock.'+handler in hooks.get(event,[]),event
+    print('CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS',flush=True)
     assert set(frappe.get_installed_apps())=={'frappe','erpnext','ccpcerp'}
     for name in ('Equipment Registry','Withdrawal Slip','CCPC Expense Mapping Scope'):
         assert frappe.db.exists('DocType',name), name
@@ -554,7 +568,9 @@ try:
         frappe.db.rollback()
     posted=frappe.get_doc('Stock Entry',issue_name)
     assert posted.docstatus==1 and posted.company==company and posted.withdrawal_slip==linked.name
-    assert posted.department==dep and posted.withdrawal_slip_issued_by==issuer
+    print('CCPC_LINKED_POSTED_HEADER: '+str(dict(department=posted.department,expected_department=dep,issuer=posted.withdrawal_slip_issued_by,expected_issuer=issuer)),flush=True)
+    assert posted.department==dep,(posted.department,dep)
+    assert posted.withdrawal_slip_issued_by==issuer,(posted.withdrawal_slip_issued_by,issuer)
     assert len(posted.items)==1
     row=posted.items[0]
     assert row.withdrawal_slip_item==linked.items[0].name
@@ -608,6 +624,7 @@ finally:
                         print("CCPC install diagnostic: "+result.stderr[-4000:],flush=True)
                     need(result.returncode==0 and "CCPC_SITE_INSTALL_PASS" in result.stdout.splitlines(),"Native CCPC site installation failed")
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
+                    need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
                     need("CCPC_LINKED_ISSUE_RETRY_REJECTED_PASS" in result.stdout.splitlines(),"Linked issue retry guard failed")
                     need("CCPC_SIGNED_FINANCE_MAPPINGS_PASS" in result.stdout.splitlines(),"Signed Finance mappings probe failed")
                     need("CCPC_UNSIGNED_MAPPING_ISSUE_REJECTED_PASS" in result.stdout.splitlines(),"Unsigned mapping issue rejection probe failed")
