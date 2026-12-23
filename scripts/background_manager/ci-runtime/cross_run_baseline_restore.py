@@ -179,7 +179,7 @@ finally:
                 need(sql("SELECT COUNT(*) FROM "+quote("tabUser"),DATABASES[1])=="0","Second database mutated")
                 print("PASS: actual cross-run Frappe accounts, HTTP authentication, Redis and executed background job; second database unchanged",flush=True)
                 if os.environ.get("CCPC_SITE_INSTALL_PROBE") == "1":
-                    need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="86d78d45d54d038fae4b58858f3918fb3c119cba","CCPC pin mismatch")
+                    need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="8c13adeb7dfc7e5871ebe4c057ab25408b627f76","CCPC pin mismatch")
                     install_probe="""import frappe,sys
 from frappe.installer import install_app
 frappe.init('ci-cross.localhost',sites_path='.')
@@ -2100,6 +2100,90 @@ try:
     balance=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
     assert flt(balance.actual_qty,6)==19 and flt(balance.valuation_rate,6)==125 and flt(balance.stock_value,2)==2375,dict(balance)
     print('CCPC_REVERSAL_CONCURRENCY_AND_RETRY_PASS: one committed compensation, quantity=19 value=2375 expense debit125',flush=True)
+    # Actual Frappe WSGI requests, independent request transactions and token
+    # authentication. Random disposable credentials never printed or exported.
+    frappe.db.rollback()
+    http_code=chr(10).join([
+        "import frappe,sys,secrets",
+        "from frappe.utils.password import set_encrypted_password",
+        "from frappe.app import application",
+        "from werkzeug.test import Client",
+        "from werkzeug.wrappers import Response",
+        "db,slip,good,peer,wrong=sys.argv[1:]",
+        "def connect():",
+        "    frappe.init('ci-cross.localhost',sites_path='.')",
+        "    frappe.connect()",
+        "    assert frappe.db.sql('SELECT DATABASE()')[0][0]==db",
+        "connect()",
+        "try:",
+        "    headers={}",
+        "    for actor in (good,peer,wrong):",
+        "        key=secrets.token_hex(12)",
+        "        secret=secrets.token_hex(32)",
+        "        frappe.db.set_value('User',actor,'api_key',key)",
+        "        set_encrypted_password('User',actor,secret,'api_secret')",
+        "        headers[actor]={'Host':'ci-cross.localhost','Authorization':'token '+key+':'+secret}",
+        "    frappe.db.commit()",
+        "finally:",
+        "    frappe.destroy()",
+        "prefix='/api/method/ccpcerp.ccpc_erp.linked_return_api.'",
+        "def call(method,actor,payload,verb='POST'):",
+        "    client=Client(application,Response,use_cookies=False)",
+        "    response=client.open(prefix+method,method=verb,json=payload if verb=='POST' else None,",
+        "        query_string=payload if verb=='GET' else None,",
+        "        headers=headers.get(actor,{'Host':'ci-cross.localhost'}),buffered=True)",
+        "    return response",
+        "def denied(response,label):",
+        "    assert response.status_code in (401,403,405,417), (label,response.status_code)",
+        "ctx={'withdrawal_slip':slip}",
+        "r=call('get_return_context',good,ctx)",
+        "assert r.status_code==200,('context',r.status_code)",
+        "assert r.json['message']['remaining_qty']==1",
+        "payload=dict(ctx,requested_qty=1,request_id='ci-http-return-001')",
+        "denied(call('submit_return',None,payload),'guest')",
+        "denied(call('submit_return',wrong,payload),'wrong Company')",
+        "denied(call('submit_return',good,payload,'GET'),'GET')",
+        "denied(call('submit_return',good,dict(payload,requested_qty='1.5')),'fraction')",
+        "r=call('submit_return',good,payload)",
+        "assert r.status_code==200 and r.json['message']=={'name':'ci-http-return-001','submitted':1},('return',r.status_code)",
+        "denied(call('submit_return',good,payload),'duplicate')",
+        "r=call('get_return_context',peer,ctx)",
+        "assert r.status_code==200",
+        "result=r.json['message']",
+        "assert result['remaining_qty']==0",
+        "assert any(x['name']=='ci-http-return-001' and x['can_reverse'] for x in result['records'])",
+        "rev=dict(ctx,material_return='ci-http-return-001',request_id='ci-http-reversal-001',reason='Synthetic HTTP reversal')",
+        "denied(call('submit_reversal',good,rev),'self reversal')",
+        "denied(call('submit_reversal',wrong,rev),'wrong Company reversal')",
+        "denied(call('submit_reversal',peer,rev,'GET'),'GET reversal')",
+        "r=call('submit_reversal',peer,rev)",
+        "assert r.status_code==200 and r.json['message']=={'name':'ci-http-reversal-001','submitted':1},('reversal',r.status_code)",
+        "denied(call('submit_reversal',peer,rev),'duplicate reversal')",
+        "r=call('get_return_context',good,ctx)",
+        "assert r.status_code==200 and r.json['message']['remaining_qty']==1",
+        "assert any(x['name']=='ci-http-return-001' and x['reversed'] for x in r.json['message']['records'])",
+        "print('CCPC_RETURN_HTTP_REQUESTS_PASS',flush=True)"
+    ])
+    http_result=subprocess.run([sys.executable,'-B','-c',http_code,sys.argv[1],target_slip,return_actor,race_peer,wrong_actor],capture_output=True,text=True,timeout=120)
+    assert http_result.returncode==0 and 'CCPC_RETURN_HTTP_REQUESTS_PASS' in http_result.stdout.splitlines(),('HTTP probe failed',http_result.returncode,http_result.stderr[-1500:])
+    frappe.db.rollback()
+    http_record=frappe.get_doc('CCPC Material Return','ci-http-return-001')
+    http_reverse=frappe.get_doc('CCPC Material Return Reversal','ci-http-reversal-001')
+    assert http_record.original_issue==target_issue and http_record.returned_by==return_actor
+    assert http_reverse.material_return==http_record.name and http_reverse.reversed_by==race_peer
+    assert frappe.db.count('CCPC Material Return')==7 and frappe.db.count('CCPC Material Return Reversal')==3
+    for voucher,qty,debit in [(http_record.receipt,1,-125),(http_reverse.compensation,-1,125)]:
+        assert frappe.db.get_value('Stock Entry',voucher,'docstatus')==1
+        ls=frappe.get_all('Stock Ledger Entry',filters={'voucher_no':voucher,'is_cancelled':0},fields=['actual_qty','stock_value_difference'])
+        assert len(ls)==1 and flt(ls[0].actual_qty,6)==qty and flt(ls[0].stock_value_difference,2)==qty*125
+        lg=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':voucher,'is_cancelled':0},fields=['account','debit','credit','department','cost_center'])
+        assert flt(sum(g.debit for g in lg),2)==125 and flt(sum(g.credit for g in lg),2)==125
+        assert flt(sum(g.debit-g.credit for g in lg if g.account==account and g.department==dep and g.cost_center==center),2)==debit
+    totals=frappe.db.get_value('Withdrawal Slip Item',target_child,['issued_qty','returned_qty','net_used_qty'],as_dict=True)
+    assert flt(totals.issued_qty)==1 and flt(totals.returned_qty)==0 and flt(totals.net_used_qty)==1
+    balance=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(balance.actual_qty,6)==19 and flt(balance.valuation_rate,6)==125 and flt(balance.stock_value,2)==2375
+    print('CCPC_RETURN_HTTP_INTEGRATION_PASS: authenticated return/reversal committed, nine denied requests, exact stock and GL',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -2115,6 +2199,7 @@ finally:
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
                     need(any(line.startswith("CCPC_LINKED_REISSUE_PASS:") for line in result.stdout.splitlines()),"Linked reissue after cancellation failed")
+                    need(any(line.startswith("CCPC_RETURN_HTTP_INTEGRATION_PASS:") for line in result.stdout.splitlines()),"Return HTTP integration failed")
                     need("CCPC_REVERSAL_TRANSACTION_ROLLBACK_PASS" in result.stdout.splitlines(),"Reversal rollback failed")
                     need(any(line.startswith("CCPC_REVERSAL_CONCURRENCY_AND_RETRY_PASS:") for line in result.stdout.splitlines()),"Reversal concurrency or retry failed")
                     need(any(line.startswith("CCPC_RETURN_REVERSAL_POSTING_PASS:") for line in result.stdout.splitlines()),"Return reversal posting failed")
