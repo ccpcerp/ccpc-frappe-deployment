@@ -2324,6 +2324,74 @@ try:
     assert flt(balance.actual_qty,6)==19 and flt(balance.valuation_rate,6)==125 and flt(balance.stock_value,2)==2375
     print('CCPC_REAL_DESK_BROWSER_INTEGRATION_PASS: native Desk return and reversal dialogs, exact stock and GL',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
+    # Release rehearsal on the exact installed candidate, not yet an upgrade
+    # from the older DEVELOPMENT application. Preserve posted financial rows
+    # and immutable evidence across native schema/fixture/hook migration.
+    protected_tables=('Stock Entry','Stock Entry Detail','Stock Ledger Entry','GL Entry','Bin',
+        'CCPC Material Return','CCPC Material Return Reversal','CCPC Mapping Decision Use',
+        'CCPC Expense Mapping Revision','CCPC Center Mapping Revision')
+    def migration_business_snapshot():
+        state={}
+        for dt in protected_tables:
+            state[dt]=frappe.get_all(dt,fields=['*'],order_by='name')
+        state['Withdrawal Slip']=frappe.get_all('Withdrawal Slip',fields=['name','company','requesting_company','status','issued_by','issued_on'],order_by='name')
+        state['Withdrawal Slip Item']=frappe.get_all('Withdrawal Slip Item',fields=['name','parent','item_code','requested_qty','issued_qty','returned_qty','net_used_qty'],order_by='name')
+        return state
+    migration_before=migration_business_snapshot()
+    assert len(migration_before['CCPC Material Return'])==9
+    assert len(migration_before['CCPC Material Return Reversal'])==5
+    frappe.db.rollback()
+    migration_code=chr(10).join([
+        "import os,sys,frappe",
+        "from frappe.migrate import SiteMigration",
+        "assert os.environ.get('GITHUB_ACTIONS')=='true'",
+        "assert os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted'",
+        "assert os.environ.get('GITHUB_REPOSITORY')=='ccpcerp/ccpc-frappe-deployment'",
+        "assert os.environ.get('GITHUB_REF')=='refs/heads/review/production-background-processing-2026-12-11'",
+        "assert sys.argv[1]=='ci_ccpc_cross_run_a'",
+        "frappe.init('ci-cross.localhost',sites_path='.')",
+        "frappe.connect()",
+        "try:",
+        "    assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]",
+        "    assert frappe.conf.pause_scheduler and frappe.conf.disable_scheduler",
+        "    assert set(frappe.get_installed_apps())=={'frappe','erpnext','ccpcerp'}",
+        "    assert frappe.db.count('CCPC Material Return')==9",
+        "    assert frappe.db.count('CCPC Material Return Reversal')==5",
+        "    frappe.set_user('Administrator')",
+        "    # Do not skip failing patches or fixture synchronization. Search indexing",
+        "    # alone is excluded: it enqueues an unrelated asynchronous task.",
+        "    SiteMigration(skip_failing=False,skip_search_index=True,skip_fixtures=False).run(None)",
+        "    print('CCPC_NATIVE_POPULATED_MIGRATION_COMPLETED',flush=True)",
+        "finally:",
+        "    frappe.destroy()"
+    ])
+    # Release the parent connection before native migration acquires locks.
+    frappe.destroy()
+    migration_result=subprocess.run([sys.executable,'-B','-c',migration_code,sys.argv[1]],capture_output=True,text=True,timeout=480)
+    if migration_result.returncode:
+        import re
+        classes=re.findall(r'(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):',migration_result.stderr)
+        print('CCPC_MIGRATION_FAILURE_CLASS:'+str(classes[-1:] ),flush=True)
+    assert migration_result.returncode==0 and 'CCPC_NATIVE_POPULATED_MIGRATION_COMPLETED' in migration_result.stdout.splitlines(),'Native populated migration failed'
+    frappe.init('ci-cross.localhost',sites_path='.')
+    frappe.connect()
+    frappe.set_user('Administrator')
+    assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]
+    assert frappe.conf.pause_scheduler and frappe.conf.disable_scheduler
+    migration_after=migration_business_snapshot()
+    for dt in migration_before:
+        assert migration_before[dt]==migration_after[dt],'Migration changed protected records: '+dt
+    for dt,fields in [('CCPC Material Return',('request_id','receipt')),('CCPC Material Return Reversal',('request_id','material_return','compensation'))]:
+        assert not frappe.get_meta(dt).permissions
+        indexes=frappe.db.sql('SHOW INDEX FROM '+chr(96)+'tab'+dt+chr(96),as_dict=True)
+        for field in fields:
+            assert any(r.Column_name==field and int(r.Non_unique)==0 and int(r.Seq_in_index)==1 for r in indexes),field
+    hooks=frappe.get_doc_hooks().get('Stock Entry',{})
+    assert 'ccpcerp.ccpc_erp.linked_return_posting.protect_return_voucher' in hooks.get('before_cancel',[])
+    assert 'ccpcerp.ccpc_erp.linked_return_posting.protect_return_voucher' in hooks.get('before_update_after_submit',[])
+    assert frappe.db.get_singles_dict('Print Settings').get('name')=='Print Settings'
+    frappe.db.rollback()
+    print('CCPC_POPULATED_MIGRATION_PRESERVATION_PASS: 12 protected datasets, 5 unique indexes, native hooks and print identity',flush=True)
 finally:
     frappe.destroy()
 """
@@ -2332,7 +2400,7 @@ finally:
                     # has room. Python "-" preserves the site cwd and argv[1].
                     compile(install_probe,"<ccpc-business-probe>","exec")
                     print("Executing business probe via stdin; UTF-8 bytes: "+str(len(install_probe.encode("utf-8"))),flush=True)
-                    result=subprocess.run([str(bench/"env/bin/python"),"-B","-",db],input=install_probe,cwd=sites,env=child,capture_output=True,text=True,timeout=900)
+                    result=subprocess.run([str(bench/"env/bin/python"),"-B","-",db],input=install_probe,cwd=sites,env=child,capture_output=True,text=True,timeout=1500)
                     print('\n'.join(line for line in result.stdout.splitlines() if line.startswith('CCPC_') or line.startswith('Department ')),flush=True)
                     if result.returncode:
                         print("CCPC install exception class: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",result.stderr)[-1:]),flush=True)
@@ -2343,6 +2411,7 @@ finally:
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
                     need(any(line.startswith("CCPC_LINKED_REISSUE_PASS:") for line in result.stdout.splitlines()),"Linked reissue after cancellation failed")
+                    need(any(line.startswith("CCPC_POPULATED_MIGRATION_PRESERVATION_PASS:") for line in result.stdout.splitlines()),"Native populated migration preservation failed")
                     need(any(line.startswith("CCPC_REAL_DESK_BROWSER_INTEGRATION_PASS:") for line in result.stdout.splitlines()),"Real Desk browser integration failed")
                     need(any(line.startswith("CCPC_SESSION_CSRF_INTEGRATION_PASS:") for line in result.stdout.splitlines()),"Session CSRF integration failed")
                     need(any(line.startswith("CCPC_RETURN_HTTP_INTEGRATION_PASS:") for line in result.stdout.splitlines()),"Return HTTP integration failed")
