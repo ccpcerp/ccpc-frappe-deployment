@@ -299,7 +299,7 @@ jobs:
           test "$(git -C apps/ccpcerp rev-parse HEAD)" = e7882b2f80e55b8b94bc6edfb13ed0381a335a90
           echo "PASS: exact CCPC application source installed in disposable Bench"
 
-      - name: Restore ERPNext databases and verify post-install hooks and linked issue
+      - name: Restore ERPNext databases and verify concurrent linked withdrawal issuance
         env:
           CCPC_CI_DB_ID: ${{ job.services.mariadb.id }}
         run: |
