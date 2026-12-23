@@ -179,7 +179,7 @@ finally:
                 need(sql("SELECT COUNT(*) FROM "+quote("tabUser"),DATABASES[1])=="0","Second database mutated")
                 print("PASS: actual cross-run Frappe accounts, HTTP authentication, Redis and executed background job; second database unchanged",flush=True)
                 if os.environ.get("CCPC_SITE_INSTALL_PROBE") == "1":
-                    need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="1958cb0c2b264143f3a09bbe253ff0b4f51c4568","CCPC pin mismatch")
+                    need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="483820baa42a7a289f61810b050be5b7d09f8407","CCPC pin mismatch")
                     install_probe="""import frappe,sys
 from frappe.installer import install_app
 frappe.init('ci-cross.localhost',sites_path='.')
@@ -1245,6 +1245,42 @@ try:
     assert prepared_before==cross_snapshot(),'Return preparation modified inventory or accounting'
     frappe.db.rollback()
     print('CCPC_LINKED_RETURN_PREPARATION_PASS: signed historical approvals, one authorized actor, five denied actors, four invalid financial references',flush=True)
+    # Physical schema and server-side guards for future immutable return records.
+    meta=frappe.get_meta('CCPC Material Return')
+    assert meta.autoname=='field:request_id' and not meta.allow_rename
+    assert not meta.permissions
+    expected_return_fields=('request_id','withdrawal_slip','original_issue','original_issue_row','receipt','receipt_row','company','item_code','warehouse','department','expense_account','cost_center','equipment_at_issue','equipment_code_at_issue','item_group_at_issue','expense_revision','center_revision','returned_qty','returned_cost_cents','returned_by','returned_at')
+    for fieldname in expected_return_fields:
+        df=meta.get_field(fieldname)
+        assert df and df.read_only and df.no_copy and frappe.db.has_column('CCPC Material Return',fieldname),fieldname
+    for fieldname in ('request_id','receipt'):
+        assert meta.get_field(fieldname).unique
+    indexes=frappe.db.sql('SHOW INDEX FROM '+chr(96)+'tabCCPC Material Return'+chr(96),as_dict=True)
+    for fieldname in ('request_id','receipt'):
+        assert any(row.Column_name==fieldname and int(row.Non_unique)==0 and int(row.Seq_in_index)==1 for row in indexes),fieldname
+    assert not frappe.db.count('CCPC Material Return')
+    frappe.db.rollback()
+    from frappe.utils import now_datetime
+    record=frappe.get_doc(dict(doctype='CCPC Material Return',request_id='ci-return-record-probe',withdrawal_slip=source.slip,original_issue=source.voucher,original_issue_row=source.row,receipt=native_return.name,receipt_row=native_return.items[0].name,company=source.company,item_code=source.item,warehouse=source.warehouse,department=source.department,expense_account=source.expense_account,cost_center=source.cost_center,equipment_at_issue=source.equipment,equipment_code_at_issue=source.equipment_code,item_group_at_issue=source.item_group,expense_revision=source.expense_revision,center_revision=source.center_revision,returned_qty=1,returned_cost_cents=12500,returned_by=return_actor,returned_at=now_datetime()))
+    try:
+        record.insert(ignore_permissions=True)
+    except frappe.ValidationError as exc:
+        assert 'disabled until controlled posting' in str(exc),str(exc)
+        frappe.db.rollback()
+    else:
+        frappe.db.rollback()
+        raise AssertionError('Uncontrolled return evidence creation accepted')
+    for operation,reason in [(lambda: record.before_rename('old','new'),'cannot be renamed'),(record.on_trash,'cannot be deleted')]:
+        try:
+            operation()
+        except frappe.ValidationError as exc:
+            assert reason in str(exc),str(exc)
+        else:
+            raise AssertionError('Uncontrolled return history operation accepted')
+    assert not frappe.db.count('CCPC Material Return')
+    assert prepared_before==cross_snapshot()
+    frappe.db.rollback()
+    print('CCPC_RETURN_RECORD_SCHEMA_PASS: 21 fields, two unique indexes, disabled record creation and history guards',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -1260,6 +1296,7 @@ finally:
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
                     need(any(line.startswith("CCPC_LINKED_REISSUE_PASS:") for line in result.stdout.splitlines()),"Linked reissue after cancellation failed")
+                    need(any(line.startswith("CCPC_RETURN_RECORD_SCHEMA_PASS:") for line in result.stdout.splitlines()),"Persistent return record schema failed")
                     need(any(line.startswith("CCPC_LINKED_RETURN_PREPARATION_PASS:") for line in result.stdout.splitlines()),"Historical Finance and return authority verification failed")
                     need(any(line.startswith("CCPC_LINKED_RETURN_SOURCE_PASS:") for line in result.stdout.splitlines()),"Original return source verification failed")
                     need(any(line.startswith("CCPC_LINKED_RETURN_POLICY_PASS:") for line in result.stdout.splitlines()),"Linked return policy failed")
