@@ -117,7 +117,17 @@ def open_slip(browser, user):
                  "read_only": "set_read_only", "setup": "setup_std_layout",
                  "script_manager": "ScriptManager", "frappe_missing": "frappe is not defined",
                  "csp": "Content Security Policy", "eval_blocked": "unsafe-eval",
-                 "undefined": "undefined", "null": "null"}
+                 "undefined": "undefined", "null": "null",
+                 "stack_overflow": "Maximum call stack size exceeded",
+                 "invalid_time": "Invalid time value", "invalid_timezone": "Invalid time zone",
+                 "invalid_language": "Incorrect locale information",
+                 "invalid_array_length": "Invalid array length",
+                 "invalid_precision": "toFixed() digits argument",
+                 "refresh": "refresh", "fetch_permissions": "fetch_permissions",
+                 "workflow_roles": "get_document_state_roles", "workflow_read_only": "is_read_only",
+                 "setup_form": "FrappeForm.setup", "make_app_page": "make_app_page",
+                 "filter_dict": "filter_dict", "jquery_extend": "extend",
+                 "native_callback": "Unable to handle success response"}
         flags = ",".join(k for k, marker in hints.items() if marker in value)
         frames = re.findall(r"([A-Za-z0-9_.-]+\\.js):(\\d{1,7}):(\\d{1,7})", value)[:8]
         locations = ",".join(":".join(frame) for frame in frames)
@@ -127,6 +137,26 @@ def open_slip(browser, user):
     def observe_console(message):
         if message.type in ("error", "warning"):
             browser_error("console_" + message.type, message.text)
+            # Frappe request.js catches errors in successful AJAX callbacks and
+            # logs the Error object itself. ConsoleMessage.text omits its stack.
+            for argument in message.args[:8]:
+                try:
+                    evidence = argument.evaluate("""value => {
+                        if (!(value instanceof Error)) return null;
+                        return [value.name, value.message, value.stack]
+                            .filter(v => typeof v === "string").join("\\n").slice(0, 16000);
+                    }""")
+                    if evidence:
+                        browser_error("console_error_object", evidence)
+                except Exception:
+                    diagnostic("console_error_object_unavailable")
+            # Source location is emitted only as a JS basename plus numbers.
+            location = message.location
+            url = urlsplit(location.get("url", "")).path
+            filename = url.rsplit("/", 1)[-1]
+            if re.fullmatch(r"[A-Za-z0-9_.-]+\\.js", filename):
+                diagnostic("console_origin:" + filename + ":" + str(location.get("lineNumber", 0))
+                           + ":" + str(location.get("columnNumber", 0)))
     page.on("console", observe_console)
     page.add_init_script("""() => {
         // Observation only; no preventDefault, no replacement of handlers.
