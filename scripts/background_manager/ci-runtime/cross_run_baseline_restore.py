@@ -2291,6 +2291,38 @@ try:
     balance=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
     assert flt(balance.actual_qty,6)==19 and flt(balance.valuation_rate,6)==125 and flt(balance.stock_value,2)==2375
     print('CCPC_SESSION_CSRF_INTEGRATION_PASS: 3 real logins, 5 CSRF denials, 2 permission denials, exact committed stock and GL',flush=True)
+    # Real browser network and actual compiled Desk assets. Test owns a
+    # loopback-only ephemeral server and never exports credentials or screenshots.
+    import os
+    frappe.db.rollback()
+    browser_result=subprocess.run([sys.executable,'-B',os.environ['CCPC_BROWSER_PROBE'],sys.argv[1],target_slip,return_actor,race_peer],capture_output=True,text=True,timeout=300)
+    for line in browser_result.stdout.splitlines():
+        if line.startswith('CCPC_BROWSER_FAILED_STAGE:'):
+            print(line,flush=True)
+    assert browser_result.returncode==0 and 'CCPC_REAL_DESK_BROWSER_PASS' in browser_result.stdout.splitlines(),('Real browser probe failed',browser_result.returncode)
+    def browser_id(prefix):
+        ids=[line[len(prefix):] for line in browser_result.stdout.splitlines() if line.startswith(prefix)]
+        assert len(ids)==1 and len(ids[0])==39 and ids[0].startswith('return-')
+        return ids[0]
+    frappe.db.rollback()
+    browser_record=frappe.get_doc('CCPC Material Return',browser_id('CCPC_BROWSER_RETURN_ID:'))
+    browser_reverse=frappe.get_doc('CCPC Material Return Reversal',browser_id('CCPC_BROWSER_REVERSAL_ID:'))
+    assert browser_record.original_issue==target_issue and browser_record.returned_by==return_actor
+    assert browser_reverse.material_return==browser_record.name and browser_reverse.reversed_by==race_peer
+    assert frappe.db.count('CCPC Material Return')==9 and frappe.db.count('CCPC Material Return Reversal')==5
+    for voucher,qty,debit in [(browser_record.receipt,1,-125),(browser_reverse.compensation,-1,125)]:
+        assert frappe.db.get_value('Stock Entry',voucher,'docstatus')==1
+        ls=frappe.get_all('Stock Ledger Entry',filters={'voucher_no':voucher,'is_cancelled':0},fields=['actual_qty','stock_value_difference'])
+        assert len(ls)==1 and flt(ls[0].actual_qty,6)==qty and flt(ls[0].stock_value_difference,2)==qty*125
+        lg=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':voucher,'is_cancelled':0},fields=['account','debit','credit','department','cost_center','company'])
+        assert lg and all(g.company==company for g in lg)
+        assert flt(sum(g.debit for g in lg),2)==125 and flt(sum(g.credit for g in lg),2)==125
+        assert flt(sum(g.debit-g.credit for g in lg if g.account==account and g.department==dep and g.cost_center==center),2)==debit
+    totals=frappe.db.get_value('Withdrawal Slip Item',target_child,['issued_qty','returned_qty','net_used_qty'],as_dict=True)
+    assert flt(totals.issued_qty)==1 and flt(totals.returned_qty)==0 and flt(totals.net_used_qty)==1
+    balance=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(balance.actual_qty,6)==19 and flt(balance.valuation_rate,6)==125 and flt(balance.stock_value,2)==2375
+    print('CCPC_REAL_DESK_BROWSER_INTEGRATION_PASS: native Desk return and reversal dialogs, exact stock and GL',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -2300,7 +2332,7 @@ finally:
                     # has room. Python "-" preserves the site cwd and argv[1].
                     compile(install_probe,"<ccpc-business-probe>","exec")
                     print("Executing business probe via stdin; UTF-8 bytes: "+str(len(install_probe.encode("utf-8"))),flush=True)
-                    result=subprocess.run([str(bench/"env/bin/python"),"-B","-",db],input=install_probe,cwd=sites,env=child,capture_output=True,text=True,timeout=600)
+                    result=subprocess.run([str(bench/"env/bin/python"),"-B","-",db],input=install_probe,cwd=sites,env=child,capture_output=True,text=True,timeout=900)
                     print('\n'.join(line for line in result.stdout.splitlines() if line.startswith('CCPC_') or line.startswith('Department ')),flush=True)
                     if result.returncode:
                         print("CCPC install exception class: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",result.stderr)[-1:]),flush=True)
@@ -2311,6 +2343,7 @@ finally:
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
                     need(any(line.startswith("CCPC_LINKED_REISSUE_PASS:") for line in result.stdout.splitlines()),"Linked reissue after cancellation failed")
+                    need(any(line.startswith("CCPC_REAL_DESK_BROWSER_INTEGRATION_PASS:") for line in result.stdout.splitlines()),"Real Desk browser integration failed")
                     need(any(line.startswith("CCPC_SESSION_CSRF_INTEGRATION_PASS:") for line in result.stdout.splitlines()),"Session CSRF integration failed")
                     need(any(line.startswith("CCPC_RETURN_HTTP_INTEGRATION_PASS:") for line in result.stdout.splitlines()),"Return HTTP integration failed")
                     need("CCPC_REVERSAL_TRANSACTION_ROLLBACK_PASS" in result.stdout.splitlines(),"Reversal rollback failed")
