@@ -1626,6 +1626,113 @@ try:
     assert frappe.db.count('CCPC Material Return')==4
     frappe.db.rollback()
     print('CCPC_CUMULATIVE_RETURN_PASS: 2 receipts, 3 returned, net used zero, expense credit375, quantity=19 value=2375',flush=True)
+    # Compete for the last unreturned unit of the previously partially returned issue.
+    first_race_record=frappe.get_doc('CCPC Material Return',winning_return).as_dict()
+    assert frappe.db.get_value('Withdrawal Slip Item',race_child,'returned_qty')==1
+    assert frappe.db.count('CCPC Material Return',{'original_issue':race_issue})==1
+    frappe.db.rollback()
+    cumulative_race_code=chr(10).join([
+        "import frappe,sys",
+        "from ccpcerp.ccpc_erp.linked_return_posting import post_return",
+        "from ccpcerp.ccpc_erp.linked_return_policy import ReturnPolicyError",
+        "frappe.init('ci-cross.localhost',sites_path='.')",
+        "frappe.connect()",
+        "try:",
+        "    assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]",
+        "    frappe.set_user(sys.argv[5])",
+        "    assert frappe.db.get_value('Withdrawal Slip Item',sys.argv[6],'returned_qty')==1",
+        "    print('CCPC_CUMULATIVE_RACE_READY:'+str(frappe.db.sql('SELECT CONNECTION_ID()')[0][0]),flush=True)",
+        "    try:",
+        "        post_return(sys.argv[2],sys.argv[3],sys.argv[4],1,'ci-cumulative-race-loser')",
+        "    except frappe.QueryDeadlockError as exc:",
+        "        cause=exc.__cause__",
+        "        assert cause is not None and cause.args[0]==1020 and 'tabWithdrawal Slip' in str(cause),str(exc)",
+        "        frappe.db.rollback()",
+        "    except ReturnPolicyError as exc:",
+        "        assert 'within the unreturned issue quantity' in str(exc),str(exc)",
+        "        frappe.db.rollback()",
+        "    else:",
+        "        frappe.db.rollback()",
+        "        raise AssertionError('Competing last-unit return accepted')",
+        "    assert frappe.db.count('CCPC Material Return',{'original_issue':sys.argv[3]})==2",
+        "    assert frappe.db.get_value('Withdrawal Slip Item',sys.argv[6],'returned_qty')==2",
+        "    frappe.db.rollback()",
+        "    try:",
+        "        post_return(sys.argv[2],sys.argv[3],sys.argv[4],1,'ci-cumulative-race-loser')",
+        "    except ReturnPolicyError as exc:",
+        "        assert 'within the unreturned issue quantity' in str(exc),str(exc)",
+        "        frappe.db.rollback()",
+        "    else:",
+        "        frappe.db.rollback()",
+        "        raise AssertionError('Fresh excess return accepted')",
+        "    print('CCPC_CUMULATIVE_RACE_LOSER_AND_RETRY_REJECTED',flush=True)",
+        "finally:",
+        "    frappe.destroy()"
+    ])
+    competitor=None
+    frappe.set_user(return_actor)
+    try:
+        last_return=post_return(race.name,race_issue,race_row,1,'ci-cumulative-race-winner')
+        assert last_return=='ci-cumulative-race-winner'
+        competitor=subprocess.Popen([sys.executable,'-B','-c',cumulative_race_code,sys.argv[1],race.name,race_issue,race_row,race_peer,race_child],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        deadline=time.monotonic()+30
+        connection_id=None
+        while time.monotonic()<deadline:
+            if not select.select([competitor.stdout],[],[],1)[0]:
+                continue
+            line=competitor.stdout.readline()
+            if line.startswith('CCPC_CUMULATIVE_RACE_READY:'):
+                connection_id=int(line.split(':',1)[1])
+                break
+            if not line:
+                break
+        assert connection_id is not None,'Cumulative return peer did not reach pre-commit read'
+        assert connection_id!=frappe.db.sql('SELECT CONNECTION_ID()')[0][0]
+        blocked=False
+        deadline=time.monotonic()+20
+        while time.monotonic()<deadline:
+            for process in frappe.db.sql('SHOW FULL PROCESSLIST',as_dict=True):
+                query=process.get('Info') or ''
+                if int(process.get('Id') or 0)==connection_id and 'tabWithdrawal Slip' in query and 'FOR UPDATE' in query.upper():
+                    blocked=True
+                    break
+            if blocked:
+                break
+            assert competitor.poll() is None,'Cumulative return peer exited before lock contention'
+            time.sleep(0.1)
+        assert blocked,'No observed cumulative return lock contention'
+        print('CCPC_CUMULATIVE_RACE_LOCK_OBSERVED',flush=True)
+        frappe.db.commit()
+        output,errors=competitor.communicate(timeout=45)
+        print(chr(10).join(line for line in output.splitlines() if line.startswith('CCPC_CUMULATIVE_RACE_')),flush=True)
+        assert competitor.returncode==0 and 'CCPC_CUMULATIVE_RACE_LOSER_AND_RETRY_REJECTED' in output.splitlines(),('Cumulative return peer failed',competitor.returncode,errors[-1200:])
+    finally:
+        if competitor is not None and competitor.poll() is None:
+            competitor.kill()
+            competitor.communicate()
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert first_race_record==frappe.get_doc('CCPC Material Return',winning_return).as_dict()
+    assert frappe.db.count('CCPC Material Return')==5
+    assert not frappe.db.exists('CCPC Material Return','ci-cumulative-race-loser')
+    assert not frappe.db.count('Stock Entry',{'remarks':'Controlled CCPC material return: ci-cumulative-race-loser'})
+    records=frappe.get_all('CCPC Material Return',filters={'original_issue':race_issue},fields=['name','receipt','returned_qty','returned_cost_cents'],order_by='name')
+    assert len(records)==2 and len({r.receipt for r in records})==2
+    assert sum(r.returned_qty for r in records)==2 and sum(r.returned_cost_cents for r in records)==25000
+    for r in records:
+        assert frappe.db.get_value('Stock Entry',r.receipt,'docstatus')==1
+        sles=frappe.get_all('Stock Ledger Entry',filters={'voucher_no':r.receipt,'is_cancelled':0},fields=['actual_qty','stock_value_difference'])
+        assert len(sles)==1 and flt(sles[0].actual_qty,6)==1 and flt(sles[0].stock_value_difference,2)==125
+        gls=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':r.receipt,'is_cancelled':0},fields=['account','debit','credit','department','cost_center','company'])
+        assert gls and all(g.company==company for g in gls)
+        assert flt(sum(g.debit for g in gls),2)==125 and flt(sum(g.credit for g in gls),2)==125
+        assert flt(sum(g.credit-g.debit for g in gls if g.account==account and g.department==dep and g.cost_center==center),2)==125
+    totals=frappe.db.get_value('Withdrawal Slip Item',race_child,['issued_qty','returned_qty','net_used_qty'],as_dict=True)
+    assert flt(totals.issued_qty)==2 and flt(totals.returned_qty)==2 and flt(totals.net_used_qty)==0
+    final_bin=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(final_bin.actual_qty,6)==20 and flt(final_bin.valuation_rate,6)==125 and flt(final_bin.stock_value,2)==2500,dict(final_bin)
+    print('CCPC_CUMULATIVE_RETURN_CONCURRENCY_PASS: one final receipt, two total returns, net used zero, quantity=20 value=2500',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -1641,6 +1748,7 @@ finally:
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
                     need(any(line.startswith("CCPC_LINKED_REISSUE_PASS:") for line in result.stdout.splitlines()),"Linked reissue after cancellation failed")
+                    need(any(line.startswith("CCPC_CUMULATIVE_RETURN_CONCURRENCY_PASS:") for line in result.stdout.splitlines()),"Cumulative return concurrency failed")
                     need(any(line.startswith("CCPC_CUMULATIVE_RETURN_PASS:") for line in result.stdout.splitlines()),"Cumulative return integration failed")
                     need(any(line.startswith("CCPC_CONCURRENT_RETURN_PASS:") for line in result.stdout.splitlines()),"Concurrent return integration failed")
                     need("CCPC_RETURN_TRANSACTION_ROLLBACK_PASS" in result.stdout.splitlines(),"Return transaction rollback failed")
