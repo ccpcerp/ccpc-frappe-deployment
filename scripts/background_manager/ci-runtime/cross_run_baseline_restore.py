@@ -179,7 +179,7 @@ finally:
                 need(sql("SELECT COUNT(*) FROM "+quote("tabUser"),DATABASES[1])=="0","Second database mutated")
                 print("PASS: actual cross-run Frappe accounts, HTTP authentication, Redis and executed background job; second database unchanged",flush=True)
                 if os.environ.get("CCPC_SITE_INSTALL_PROBE") == "1":
-                    need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="db834f285f85273aef2ba61fe2e1d08205d8a3fc","CCPC pin mismatch")
+                    need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="86d78d45d54d038fae4b58858f3918fb3c119cba","CCPC pin mismatch")
                     install_probe="""import frappe,sys
 from frappe.installer import install_app
 frappe.init('ci-cross.localhost',sites_path='.')
@@ -1809,6 +1809,143 @@ try:
         assert protected==protection_snapshot()
         frappe.db.rollback()
     print('CCPC_RETURN_HISTORY_INTEGRITY_PASS: five inconsistent history cases rejected and rolled back',flush=True)
+    # Full compensating reversal of the first one-unit return, with original
+    # issue and receipt remaining submitted. Reuse restored allowance once.
+    from ccpcerp.ccpc_erp.linked_return_posting import reverse_return
+    reversal_meta=frappe.get_meta('CCPC Material Return Reversal')
+    assert not reversal_meta.permissions and not reversal_meta.allow_rename
+    reversal_fields=('request_id','material_return','withdrawal_slip','original_issue','company','compensation','compensation_row','reversed_qty','reversed_cost_cents','reversed_by','reversed_at','reason')
+    for fieldname in reversal_fields:
+        df=reversal_meta.get_field(fieldname)
+        assert df and df.read_only and df.no_copy and frappe.db.has_column('CCPC Material Return Reversal',fieldname)
+    indexes=frappe.db.sql('SHOW INDEX FROM '+chr(96)+'tabCCPC Material Return Reversal'+chr(96),as_dict=True)
+    for fieldname in ('request_id','material_return','compensation'):
+        assert any(r.Column_name==fieldname and int(r.Non_unique)==0 and int(r.Seq_in_index)==1 for r in indexes)
+    def reversal_snapshot():
+        state=protection_snapshot()
+        state['reversals']=[frappe.get_doc('CCPC Material Return Reversal',name).as_dict() for name in frappe.get_all('CCPC Material Return Reversal',pluck='name',order_by='name')]
+        return state
+    initial_reversal_state=reversal_snapshot()
+    original_return_before=frappe.get_doc('CCPC Material Return',return_id).as_dict()
+    original_receipt_before=frappe.get_doc('Stock Entry',evidence.receipt).as_dict()
+    frappe.db.rollback()
+    frappe.set_user(return_actor)
+    try:
+        try:
+            reverse_return(linked.name,issue_name,original_row,return_id,'ci-reversal-self-001','Synthetic same actor test')
+        except ReturnPolicyError as exc:
+            assert 'different authorized employee' in str(exc),str(exc)
+        else:
+            raise AssertionError('Original return actor reversed own transaction')
+    finally:
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert initial_reversal_state==reversal_snapshot()
+    frappe.db.rollback()
+    frappe.set_user(race_peer)
+    try:
+        reversal_id=reverse_return(linked.name,issue_name,original_row,return_id,'ci-return-reversal-001','Synthetic corrected return')
+        assert reversal_id=='ci-return-reversal-001'
+        frappe.db.commit()
+    finally:
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    rev=frappe.get_doc('CCPC Material Return Reversal',reversal_id)
+    assert rev.material_return==return_id and rev.original_issue==issue_name and rev.withdrawal_slip==linked.name
+    assert rev.reversed_qty==1 and rev.reversed_cost_cents==12500 and rev.reversed_by==race_peer
+    assert rev.reason=='Synthetic corrected return'
+    assert frappe.db.get_value('Stock Entry',rev.compensation,'docstatus')==1
+    cs=frappe.get_all('Stock Ledger Entry',filters={'voucher_no':rev.compensation,'is_cancelled':0},fields=['actual_qty','stock_value_difference','voucher_detail_no'])
+    assert len(cs)==1 and cs[0].voucher_detail_no==rev.compensation_row and flt(cs[0].actual_qty,6)==-1 and flt(cs[0].stock_value_difference,2)==-125
+    cg=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':rev.compensation,'is_cancelled':0},fields=['account','debit','credit','company','department','cost_center'])
+    assert cg and all(g.company==company for g in cg)
+    assert flt(sum(g.debit for g in cg),2)==125 and flt(sum(g.credit for g in cg),2)==125
+    assert flt(sum(g.debit-g.credit for g in cg if g.account==account and g.department==dep and g.cost_center==center),2)==125
+    linked.reload()
+    assert flt(linked.items[0].issued_qty)==3 and flt(linked.items[0].returned_qty)==2 and flt(linked.items[0].net_used_qty)==1
+    cb=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(cb.actual_qty,6)==19 and flt(cb.valuation_rate,6)==125 and flt(cb.stock_value,2)==2375,dict(cb)
+    assert original_return_before==frappe.get_doc('CCPC Material Return',return_id).as_dict()
+    assert original_receipt_before==frappe.get_doc('Stock Entry',evidence.receipt).as_dict()
+    assert original_before==frappe.get_doc('Stock Entry',issue_name).as_dict()
+    print('CCPC_RETURN_REVERSAL_POSTING_PASS: expense debit125, quantity=19 value=2375, original receipt preserved',flush=True)
+    reversed_state=reversal_snapshot()
+    frappe.db.rollback()
+    frappe.set_user(race_peer)
+    try:
+        try:
+            reverse_return(linked.name,issue_name,original_row,return_id,'ci-return-reversal-002','Synthetic duplicate reversal')
+        except ReturnPolicyError as exc:
+            assert 'already reversed' in str(exc),str(exc)
+        else:
+            raise AssertionError('Duplicate reversal accepted')
+    finally:
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    try:
+        frappe.get_doc('Stock Entry',rev.compensation).cancel()
+    except frappe.ValidationError as exc:
+        assert 'Material return evidence exists' in str(exc),str(exc)
+    else:
+        raise AssertionError('Compensating voucher cancellation accepted')
+    finally:
+        frappe.db.rollback()
+    try:
+        edited=frappe.get_doc('CCPC Material Return Reversal',reversal_id)
+        edited.reason='Changed evidence'
+        edited.save(ignore_permissions=True)
+    except frappe.ValidationError as exc:
+        assert 'controlled by the reversal service' in str(exc),str(exc)
+    else:
+        raise AssertionError('Reversal evidence edit accepted')
+    finally:
+        frappe.db.rollback()
+    assert reversed_state==reversal_snapshot()
+    frappe.db.rollback()
+    frappe.set_user(return_actor)
+    try:
+        restored_id=post_return(linked.name,issue_name,original_row,1,'ci-restored-return-001')
+        assert restored_id=='ci-restored-return-001'
+        frappe.db.commit()
+    finally:
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    linked.reload()
+    assert flt(linked.items[0].issued_qty)==3 and flt(linked.items[0].returned_qty)==3 and flt(linked.items[0].net_used_qty)==0
+    assert frappe.db.count('CCPC Material Return',{'original_issue':issue_name})==3
+    assert frappe.db.count('CCPC Material Return Reversal',{'original_issue':issue_name})==1
+    assert frappe.db.count('CCPC Material Return')==6
+    assert original_return_before==frappe.get_doc('CCPC Material Return',return_id).as_dict()
+    assert original_receipt_before==frappe.get_doc('Stock Entry',evidence.receipt).as_dict()
+    cb=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(cb.actual_qty,6)==20 and flt(cb.valuation_rate,6)==125 and flt(cb.stock_value,2)==2500,dict(cb)
+    print('CCPC_RETURN_REVERSAL_RESTORE_ALLOWANCE_PASS: duplicate reversal blocked, restored quantity returned once',flush=True)
+    # Actual native cost mismatch, deliberately uncommitted extra receipt.
+    mismatch_before=reversal_snapshot()
+    frappe.db.rollback()
+    try:
+        repriced=frappe.get_doc(dict(doctype='Stock Entry',stock_entry_type='Material Receipt',purpose='Material Receipt',company=company,department=dep,items=[dict(item_code=item.name,t_warehouse=warehouse,qty=20,basic_rate=175,expense_account=account,cost_center=center,department=dep)]))
+        repriced.insert()
+        repriced.submit()
+        test_bin=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+        assert flt(test_bin.actual_qty,6)==40 and flt(test_bin.valuation_rate,6)==150 and flt(test_bin.stock_value,2)==6000,dict(test_bin)
+        frappe.set_user(return_actor)
+        try:
+            reverse_return(linked.name,issue_name,original_row,second_id,'ci-return-cost-mismatch','Synthetic native cost mismatch')
+        except ReturnPolicyError as exc:
+            assert 'Native reversal cost differs' in str(exc),str(exc)
+        else:
+            raise AssertionError('Reversal at differing native valuation accepted')
+    finally:
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert mismatch_before==reversal_snapshot()
+    print('CCPC_RETURN_REVERSAL_COST_MISMATCH_PASS: native cost150 rejected against original125; full rollback',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -1824,6 +1961,9 @@ finally:
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
                     need(any(line.startswith("CCPC_LINKED_REISSUE_PASS:") for line in result.stdout.splitlines()),"Linked reissue after cancellation failed")
+                    need(any(line.startswith("CCPC_RETURN_REVERSAL_POSTING_PASS:") for line in result.stdout.splitlines()),"Return reversal posting failed")
+                    need(any(line.startswith("CCPC_RETURN_REVERSAL_RESTORE_ALLOWANCE_PASS:") for line in result.stdout.splitlines()),"Return reversal allowance failed")
+                    need(any(line.startswith("CCPC_RETURN_REVERSAL_COST_MISMATCH_PASS:") for line in result.stdout.splitlines()),"Return reversal cost mismatch protection failed")
                     need(any(line.startswith("CCPC_POSTED_TRACKING_GUARD_PASS:") for line in result.stdout.splitlines()),"Posted tracking edit protection failed")
                     need(any(line.startswith("CCPC_RETURN_HISTORY_INTEGRITY_PASS:") for line in result.stdout.splitlines()),"Return history integrity checks failed")
                     need(any(line.startswith("CCPC_CUMULATIVE_RETURN_CONCURRENCY_PASS:") for line in result.stdout.splitlines()),"Cumulative return concurrency failed")
