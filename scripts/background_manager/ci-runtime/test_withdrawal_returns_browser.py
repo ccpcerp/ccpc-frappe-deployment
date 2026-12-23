@@ -46,6 +46,39 @@ class QuietHandler(WSGIRequestHandler):
         pass
 
 
+# Observe native exception handling without changing its response or rollback.
+# Never emit exception messages, source text, locals, request URLs or cookies.
+import traceback
+from pathlib import Path
+from urllib.parse import urlsplit
+import frappe.website.serve as website_serve
+
+
+def diagnostic(message):
+    print("CCPC_BROWSER_DIAGNOSTIC:" + message, flush=True)
+
+
+def observe_exception(handler, label):
+    def observed(exc, *args, **kwargs):
+        chain = exc
+        seen = set()
+        while chain is not None and id(chain) not in seen and len(seen) < 5:
+            seen.add(id(chain))
+            frames = traceback.extract_tb(chain.__traceback__)[-10:]
+            locations = ",".join(
+                Path(frame.filename).name + ":" + str(frame.lineno) + ":" + frame.name
+                for frame in frames
+            )
+            diagnostic(label + ":" + type(chain).__name__ + ":" + locations)
+            chain = chain.__cause__ or (None if chain.__suppress_context__ else chain.__context__)
+        return handler(exc, *args, **kwargs)
+    return observed
+
+
+website_serve.handle_exception = observe_exception(website_serve.handle_exception, "website")
+app.handle_exception = observe_exception(app.handle_exception, "request")
+
+
 app._site = "ci-cross.localhost"
 app._sites_path = "."
 server = make_server("127.0.0.1", 0, app.application_with_statics(),
@@ -67,15 +100,31 @@ def open_slip(browser, user):
     login = context.request.post(base + "/api/method/login",
                                  form={"usr": user, "pwd": passwords[user]})
     assert login.status == 200 and login.json()["message"] == "Logged In"
-    stage = "native Desk boot"
+    stage = "native session preflight"
+    identity = context.request.get(base + "/api/method/frappe.auth.get_logged_user")
+    diagnostic("session_status=" + str(identity.status))
+    assert identity.status == 200 and identity.json()["message"] == user
+    page.on("pageerror", lambda error: diagnostic("browser_script_error"))
+    def observe_response(response):
+        if response.status >= 400 and response.url.startswith(base + "/"):
+            path = urlsplit(response.url).path
+            category = "asset" if path.startswith("/assets/") else "api" if path.startswith("/api/") else "page"
+            diagnostic("browser_response:" + category + ":" + str(response.status))
+    page.on("response", observe_response)
+    stage = "native Desk HTTP response"
     response = page.goto(base + "/desk/withdrawal-slip/" + quote(slip, safe=""),
                          wait_until="domcontentloaded")
+    diagnostic("desk_status=" + str(response.status if response else "none"))
+    diagnostic("desk_route=" + ("desk" if urlsplit(page.url).path.startswith("/desk") else "login" if urlsplit(page.url).path.startswith("/login") else "other"))
     assert response and response.status == 200
+    stage = "native Desk form initialization"
     page.wait_for_function("""() => window.cur_frm &&
         cur_frm.doctype === 'Withdrawal Slip' &&
         cur_frm.doc && Boolean(window.frappe?.csrf_token)""", timeout=90000)
+    stage = "native Desk form identity"
     assert page.evaluate("cur_frm.doc.name") == slip
     assert page.evaluate("frappe.session.user") == user
+    stage = "native Desk Stockroom actions"
     expect(page.locator('.inner-group-button[data-label="Stockroom"] button:visible')).to_be_visible(timeout=45000)
     return context, page
 
