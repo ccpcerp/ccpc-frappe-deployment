@@ -1,0 +1,473 @@
+"""Hosted synthetic upgrade from the previously accepted Phase 2 application.
+
+No live site, credentials, or company records are allowed. Seed using the
+old installed app, then migrate and verify using the exact new application.
+"""
+import json
+import os
+from pathlib import Path
+import sys
+
+import frappe
+
+OLD = "e7882b2f80e55b8b94bc6edfb13ed0381a335a90"
+NEW = "bf7cad04de0d21703fa2d92108604a2a12b02672"
+SITE = "ci-upgrade.localhost"
+DB = "ci_ccpc_cross_run_upgrade"
+TABLES = (
+    "Stock Entry", "Stock Entry Detail", "Stock Ledger Entry", "GL Entry", "Bin",
+    "Withdrawal Slip", "Withdrawal Slip Item", "Equipment Registry",
+    "CCPC Expense Mapping Revision", "CCPC Center Mapping Revision",
+    "CCPC Mapping Decision Use",
+)
+
+
+def connect():
+    frappe.init(SITE, sites_path=".")
+    frappe.connect()
+    frappe.set_user("Administrator")
+    assert frappe.db.sql("SELECT DATABASE()")[0][0] == DB
+    assert frappe.conf.pause_scheduler and frappe.conf.disable_scheduler
+
+
+def snapshot():
+    return {dt: frappe.get_all(dt, fields=["*"], order_by="name") for dt in TABLES}
+
+
+def normalize(value):
+    return json.loads(json.dumps(value, default=str, sort_keys=True))
+
+
+def seed(state_path):
+    from frappe.utils.install import install_basic_docs
+    from frappe.permissions import AUTOMATIC_ROLES
+    from frappe.desk.page.setup_wizard.setup_wizard import add_all_roles_to
+    from frappe.installer import install_app
+    assert set(frappe.get_installed_apps()) == {"frappe", "erpnext"}
+    assert frappe.db.count("User") == 0
+    frappe.flags.in_install = "frappe"
+    install_basic_docs()
+    frappe.get_doc("User", "Administrator").add_roles(*sorted(AUTOMATIC_ROLES))
+    add_all_roles_to("Administrator")
+    frappe.flags.in_install = False
+    frappe.db.commit()
+    install_app("ccpcerp")
+    frappe.db.commit()
+    frappe.destroy()
+    connect()
+    assert not frappe.db.table_exists("CCPC Material Return")
+    assert not frappe.db.table_exists("CCPC Material Return Reversal")
+    assert frappe.db.count("GL Entry") == 0
+    assert frappe.db.count("Stock Ledger Entry") == 0
+    from ccpcerp.patches.v1_0 import create_department_accounting_dimension as department
+    from frappe.modules.patch_handler import run_single
+    patch_name='ccpcerp.patches.v1_0.create_department_accounting_dimension'
+    targets=sorted(set(department.get_doctypes_with_dimensions()))
+    assert department.REQUIRED.issubset(targets)
+    print('Department targets: '+str(len(targets)),flush=True)
+    print('Department missing before repair: '+str(len(department._missing_fields(targets))),flush=True)
+    # Fresh app installation may mark patches as completed without executing them.
+    # Exercise the exact native repair directly; do not delete or forge Patch Logs.
+    logs=frappe.get_all('Patch Log',fields=['name','patch','skipped'],order_by='name')
+    department.execute()
+    frappe.db.commit()
+    assert department._existing_dimension() is not None
+    assert not department._missing_fields(targets)
+    assert department._budget_options().count('Department')==1
+    before=frappe.get_all('Custom Field',filters={'fieldname':'department'},fields=['name','dt','fieldtype','options','modified'],order_by='name')
+    department.execute()
+    frappe.db.commit()
+    assert before==frappe.get_all('Custom Field',filters={'fieldname':'department'},fields=['name','dt','fieldtype','options','modified'],order_by='name')
+    assert logs==frappe.get_all('Patch Log',fields=['name','patch','skipped'],order_by='name')
+    assert frappe.db.count('GL Entry')==0 and frappe.db.count('Stock Ledger Entry')==0
+    print('CCPC_DEPARTMENT_REPAIR_PASS',flush=True)
+    # Fresh install skips the app's after_migrate helper; exercise the exact reviewed helper.
+    from ccpcerp.setup import ensure_withdrawal_slip_stock_entry_fields
+    expected_fields={
+        'Stock Entry': {'withdrawal_slip':('Link','Withdrawal Slip'),'withdrawal_slip_issued_by':('Link','User')},
+        'Stock Entry Detail': {'withdrawal_slip_item':('Data',None),'ccpc_equipment_at_issue':('Link','Equipment Registry'),'ccpc_equipment_code_at_issue':('Data',None),'ccpc_item_group_at_issue':('Link','Item Group'),'ccpc_expense_mapping_revision':('Link','CCPC Expense Mapping Revision'),'ccpc_center_mapping_revision':('Link','CCPC Center Mapping Revision'),'ccpc_center_assignment_source':('Select','Company Default\nSigned Department Revision')}
+    }
+    def missing_withdrawal_fields():
+        return [(dt,field) for dt,fields in expected_fields.items() for field in fields if not frappe.get_meta(dt).has_field(field) or not frappe.db.has_column(dt,field)]
+    print('CCPC_WITHDRAWAL_SCHEMA_MISSING_BEFORE: '+str(len(missing_withdrawal_fields())),flush=True)
+    ensure_withdrawal_slip_stock_entry_fields()
+    frappe.db.commit()
+    for dt,fields in expected_fields.items():
+        frappe.clear_cache(doctype=dt)
+        for field,(kind,options) in fields.items():
+            df=frappe.get_meta(dt).get_field(field)
+            assert df and df.fieldtype==kind and (not options or df.options==options), (dt,field)
+            assert df.read_only and df.no_copy,(dt,field)
+            assert frappe.db.has_column(dt,field),(dt,field)
+            assert frappe.db.count('Custom Field',{'dt':dt,'fieldname':field})==1,(dt,field)
+    before_fields=frappe.get_all('Custom Field',filters={'name':['in',[dt+'-'+field for dt,fields in expected_fields.items() for field in fields]]},fields=['name','fieldtype','options','read_only','no_copy'],order_by='name')
+    assert len(before_fields)==9
+    ensure_withdrawal_slip_stock_entry_fields()
+    frappe.db.commit()
+    assert not missing_withdrawal_fields()
+    assert before_fields==frappe.get_all('Custom Field',filters={'name':['in',[r.name for r in before_fields]]},fields=['name','fieldtype','options','read_only','no_copy'],order_by='name')
+    print('CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS: 9 metadata and physical fields',flush=True)
+    # Native synthetic company and department masters; no private plant data.
+    from erpnext.setup.setup_wizard.operations.install_fixtures import get_preset_records
+    transit=[r for r in get_preset_records('Philippines') if r.get('doctype')=='Warehouse Type' and r.get('name')=='Transit']
+    assert len(transit)==1
+    if not frappe.db.exists('Warehouse Type','Transit'):
+        frappe.get_doc(transit[0]).insert()
+    assert frappe.db.exists('Warehouse Type','Transit')
+    print('CCPC_NATIVE_TRANSIT_FIXTURE_PASS',flush=True)
+    companies=[]
+    for label,abbr in [('CI Synthetic Alpha','CIA'),('CI Synthetic Beta','CIB')]:
+        company=frappe.get_doc(dict(doctype='Company',company_name=label,abbr=abbr,default_currency='PHP',country='Philippines',create_chart_of_accounts_based_on='Standard Template',chart_of_accounts='Standard')).insert()
+        assert company.default_currency=='PHP'
+        dep=frappe.get_doc(dict(doctype='Department',department_name='CI Maintenance',company=company.name,is_group=0)).insert()
+        companies.append((company.name,dep.name))
+    company,dep=companies[0]
+    other,other_dep=companies[1]
+    def equipment(number,department_name):
+        return frappe.get_doc(dict(doctype='Equipment Registry',equipment_number=number,equipment_description='Synthetic pump',company=company,department=department_name,status='Active'))
+    valid=equipment('CI-PUMP-001',dep).insert()
+    assert frappe.db.get_value('Equipment Registry',valid.name,'department')==dep
+    def rejected(number,department_name):
+        frappe.db.savepoint('equipment_negative')
+        try:
+            equipment(number,department_name).insert()
+        except frappe.ValidationError:
+            frappe.db.rollback(save_point='equipment_negative')
+        else:
+            raise AssertionError('Invalid equipment accepted')
+        assert not frappe.db.exists('Equipment Registry',number)
+    rejected('CI-PUMP-WRONG',other_dep)
+    frappe.db.set_value('Department',dep,'disabled',1)
+    frappe.clear_document_cache('Department',dep)
+    rejected('CI-PUMP-DISABLED',dep)
+    frappe.db.set_value('Department',dep,'disabled',0)
+    frappe.clear_document_cache('Department',dep)
+    frappe.db.commit()
+    assert frappe.db.count('Equipment Registry')==1
+    assert frappe.db.count('GL Entry')==0 and frappe.db.count('Stock Ledger Entry')==0
+    print('CCPC_EQUIPMENT_MASTER_PASS',flush=True)
+    for preset in get_preset_records('Philippines'):
+        if preset.get('doctype')=='Stock Entry Type':
+            if not frappe.db.exists('Stock Entry Type',preset['name']):
+                frappe.get_doc(preset).insert()
+            assert frappe.db.get_value('Stock Entry Type',preset['name'],'purpose')==preset['purpose']
+    assert frappe.db.exists('Stock Entry Type','Material Receipt')
+    assert frappe.db.exists('Stock Entry Type','Material Issue')
+    print('CCPC_NATIVE_STOCK_TYPES_PASS',flush=True)
+    from frappe.utils import getdate
+    from erpnext.accounts.utils import get_fiscal_year
+    today=getdate()
+    year='CI-'+str(today.year)
+    if not frappe.db.exists('Fiscal Year',year):
+        frappe.get_doc(dict(doctype='Fiscal Year',year=year,year_start_date=str(today.year)+'-01-01',year_end_date=str(today.year)+'-12-31',companies=[dict(company=c) for c,d in companies])).insert()
+    for c,d in companies:
+        assert get_fiscal_year(today,company=c)[0]==year
+    frappe.db.commit()
+    print('CCPC_FISCAL_YEAR_PASS',flush=True)
+    # Use actual stock receipts, not fabricated Bin balances.
+    warehouse=frappe.db.get_value('Warehouse',{'company':company,'warehouse_name':'Stores','is_group':0},'name')
+    assert warehouse
+    for dt,name,fields in [('UOM','Nos',{'uom_name':'Nos','must_be_whole_number':1}),('Item Group','CI Materials',{'item_group_name':'CI Materials','is_group':0})]:
+        if not frappe.db.exists(dt,name):
+            frappe.get_doc(dict(doctype=dt,**fields)).insert()
+    item=frappe.get_doc(dict(doctype='Item',item_code='CI-BEARING-001',item_name='Synthetic bearing',item_group='CI Materials',stock_uom='Nos',is_stock_item=1,valuation_method='Moving Average')).insert()
+    receipt=frappe.get_doc(dict(doctype='Stock Entry',stock_entry_type='Material Receipt',purpose='Material Receipt',company=company,items=[dict(item_code=item.name,t_warehouse=warehouse,qty=10,basic_rate=100,allow_zero_valuation_rate=0)]))
+    receipt.insert()
+    receipt.submit()
+    frappe.db.commit()
+    assert frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},'actual_qty')==10
+    assert frappe.db.count('Stock Ledger Entry',{'voucher_no':receipt.name,'is_cancelled':0})==1
+    print('CCPC_NATIVE_STOCK_RECEIPT_PASS',flush=True)
+    def withdrawal(qty):
+        return frappe.get_doc(dict(doctype='Withdrawal Slip',requestor='Synthetic Requestor',company=company,requesting_company=company,department=dep,equipment=valid.name,source_warehouse=warehouse,physical_location='Synthetic plant',purpose='Synthetic maintenance',items=[dict(item_code=item.name,requested_qty=qty)]))
+    slip=withdrawal(3).insert()
+    assert slip.items[0].available_qty==10
+    assert slip.work_for_department==dep
+    assert slip.equipment_description=='Synthetic pump'
+    frappe.db.savepoint('withdrawal_negative')
+    try:
+        withdrawal(11).insert()
+    except frappe.ValidationError as exc:
+        assert 'exceeds the current available stock' in str(exc), str(exc)
+        frappe.db.rollback(save_point='withdrawal_negative')
+    else:
+        raise AssertionError('Overstock withdrawal accepted')
+    assert frappe.db.count('Withdrawal Slip')==1
+    assert frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},'actual_qty')==10
+    frappe.db.commit()
+    print('CCPC_WITHDRAWAL_REQUEST_PASS',flush=True)
+    # A second actual receipt establishes the weighted average before issue.
+    receipt2=frappe.get_doc(dict(doctype='Stock Entry',stock_entry_type='Material Receipt',purpose='Material Receipt',company=company,items=[dict(item_code=item.name,t_warehouse=warehouse,qty=10,basic_rate=150,allow_zero_valuation_rate=0)]))
+    receipt2.insert()
+    receipt2.submit()
+    frappe.db.commit()
+    from frappe.utils import flt
+    balance=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(balance.actual_qty,6)==20
+    assert flt(balance.valuation_rate,6)==125
+    assert flt(balance.stock_value,2)==2500
+    assert frappe.db.get_value('Item',item.name,'valuation_method')=='Moving Average'
+    for voucher,expected in [(receipt.name,1000),(receipt2.name,1500)]:
+        entries=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':voucher,'is_cancelled':0},fields=['debit','credit','company'])
+        assert entries and all(e.company==company for e in entries)
+        assert flt(sum(e.debit for e in entries),2)==expected
+        assert flt(sum(e.credit for e in entries),2)==expected
+    print('CCPC_PHP_WEIGHTED_RECEIPTS_PASS: quantity=20 rate=125 value=2500 balanced GL',flush=True)
+    # Named, synthetic actors: no real employee data and no welcome email.
+    from ccpcerp.setup import ensure_withdrawal_slip_workflow, ensure_withdrawal_slip_requestor_permissions, ensure_stockroom_personnel_permissions
+    ensure_withdrawal_slip_requestor_permissions()
+    ensure_stockroom_personnel_permissions()
+    ensure_withdrawal_slip_workflow()
+    frappe.db.commit()
+    from frappe.model.workflow import apply_workflow, get_workflow
+    assert get_workflow('Withdrawal Slip').workflow_state_field=='status'
+    print('CCPC_WITHDRAWAL_WORKFLOW_READY',flush=True)
+    from ccpcerp.ccpc_erp.withdrawal_slip_stock import issue_withdrawal_slip, _assert_independent_issuer
+    for email,role in [('ci-preparer@example.invalid','Stockroom Personnel'),('ci-issuer@example.invalid','Stockroom Personnel'),('ci-outsider@example.invalid','Maintenance Supervisor')]:
+        assert frappe.db.exists('Role',role)
+        user=frappe.get_doc(dict(doctype='User',email=email,first_name=email.split('@')[0],enabled=1,user_type='System User',send_welcome_email=0,roles=[dict(role=r) for r in ([role,'Withdrawal Slip Requestor'] if email=='ci-preparer@example.invalid' else [role])]))
+        user.insert()
+        assert role in frappe.get_roles(email)
+    frappe.db.commit()
+    # Real workflow transitions on a new slip owned by a named requestor.
+    from ccpcerp.ccpc_erp.bc_mapping_policy import MappingPolicyError
+    frappe.set_user('ci-preparer@example.invalid')
+    try:
+        linked=withdrawal(3).insert()
+        assert linked.owner==linked.approving_supervisor=='ci-preparer@example.invalid'
+        linked=apply_workflow(linked.as_dict(),'Approve & Send to Stockroom')
+        assert linked.status=='Approved'
+        frappe.db.commit()
+        frappe.set_user('ci-issuer@example.invalid')
+        linked=apply_workflow(linked.as_dict(),'Start Review')
+        assert linked.status=='Stockroom Review'
+        linked.received_by='Synthetic receiver'
+        linked.save()
+        frappe.db.commit()
+        print('CCPC_REAL_WITHDRAWAL_REVIEW_PASS',flush=True)
+        assert not frappe.db.count('CCPC Expense Mapping Scope',{'company':company,'item_group':item.item_group})
+        try:
+            issue_withdrawal_slip(linked.name)
+        except MappingPolicyError as exc:
+            assert 'Expected exactly one locked CCPC Expense Mapping Scope' in str(exc),str(exc)
+            frappe.db.rollback()
+        else:
+            raise AssertionError('Issue accepted without signed expense mapping')
+    finally:
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert frappe.db.count('Stock Entry',{'withdrawal_slip':linked.name})==0
+    assert frappe.db.get_value('Withdrawal Slip',linked.name,'status')=='Stockroom Review'
+    assert frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},'actual_qty')==20
+    assert flt(frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},'stock_value'),2)==2500
+    print('CCPC_UNSIGNED_MAPPING_ISSUE_REJECTED_PASS',flush=True)
+    # Synthetic Finance actors with explicit Company-scoped permission, not Stockroom.
+    from ccpcerp.ccpc_erp.bc_mapping_workflow import propose_mapping, get_mapping_review, approve_mapping
+    from ccpcerp.ccpc_erp.bc_finance_evidence import sign_mapping_decision
+    maker='ci-finance-maker@example.invalid'
+    checker='ci-finance-checker@example.invalid'
+    for email,role in [(maker,'CCPC Mapping Preparer'),(checker,'CCPC Accounting Mapping Approver')]:
+        user=frappe.get_doc(dict(doctype='User',email=email,first_name=email.split('@')[0],enabled=1,user_type='System User',send_welcome_email=0,roles=[dict(role=role)]))
+        user.insert()
+        frappe.get_doc(dict(doctype='User Permission',user=email,allow='Company',for_value=company,apply_to_all_doctypes=1)).insert()
+        assert role in frappe.get_roles(email) and 'Stockroom Personnel' not in frappe.get_roles(email)
+    account=frappe.db.get_value('Company',company,'stock_adjustment_account')
+    center=frappe.db.get_value('Company',company,'cost_center')
+    assert account and center
+    assert frappe.db.get_value('Account',account,'root_type')=='Expense'
+    frappe.db.commit()
+    approved={}
+    for kind,source,value in [('Expense',item.item_group,account),('Center',dep,center)]:
+        frappe.set_user(maker)
+        try:
+            proposal=propose_mapping(kind,company,source,value)
+            assert proposal['state']=='Draft'
+            frappe.db.commit()
+            frappe.set_user(checker)
+            review=get_mapping_review(kind,proposal['name'])
+            assert review['owner']==maker and review['value']==value and review['company']==company and review['state']=='Draft'
+            signed=sign_mapping_decision(kind,proposal['name'],review['modified'],'Approve')
+            assert signed['state']=='Signed'
+            frappe.db.commit()
+            rev_dt='CCPC '+kind+' Mapping Revision'
+            assert frappe.db.get_value(rev_dt,proposal['name'],'approval_state')=='Draft'
+            assert not frappe.db.exists('CCPC Mapping Decision Use',{'decision':signed['name']})
+            result=approve_mapping(kind,proposal['name'],review['modified'],signed['name'])
+            assert result['state']=='Approved' and result['approved_by']==checker
+            frappe.db.commit()
+            assert frappe.db.count('CCPC Mapping Decision Use',{'decision':signed['name']})==1
+            assert frappe.db.get_value(rev_dt,proposal['name'],'approval_reference')==signed['name']
+            approved[kind]=proposal['name']
+            print('CCPC_SIGNED_'+kind.upper()+'_MAPPING_PASS',flush=True)
+        finally:
+            frappe.set_user('Administrator')
+            frappe.db.rollback()
+    assert len(approved)==2
+    assert frappe.db.count('Stock Entry',{'withdrawal_slip':linked.name})==0
+    assert frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},'actual_qty')==20
+    print('CCPC_SIGNED_FINANCE_MAPPINGS_PASS',flush=True)
+    # Real linked issue through original endpoint, not a manually linked native voucher.
+    issuer='ci-issuer@example.invalid'
+    frappe.set_user(issuer)
+    try:
+        result=issue_withdrawal_slip(linked.name)
+        assert result['submitted']==1
+        issue_name=result['name']
+        frappe.db.commit()
+    finally:
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    posted=frappe.get_doc('Stock Entry',issue_name)
+    assert posted.docstatus==1 and posted.company==company and posted.withdrawal_slip==linked.name
+    print('CCPC_LINKED_POSTED_HEADER: '+str(dict(department=posted.department,expected_department=dep,issuer=posted.withdrawal_slip_issued_by,expected_issuer=issuer)),flush=True)
+    assert posted.department==dep,(posted.department,dep)
+    assert posted.withdrawal_slip_issued_by==issuer,(posted.withdrawal_slip_issued_by,issuer)
+    assert len(posted.items)==1
+    row=posted.items[0]
+    assert row.withdrawal_slip_item==linked.items[0].name
+    assert row.department==dep and row.expense_account==account and row.cost_center==center
+    assert row.ccpc_equipment_at_issue==valid.name and row.ccpc_equipment_code_at_issue==valid.name
+    assert row.ccpc_item_group_at_issue==item.item_group
+    assert row.ccpc_expense_mapping_revision==approved['Expense']
+    assert row.ccpc_center_mapping_revision==approved['Center']
+    assert row.ccpc_center_assignment_source=='Signed Department Revision'
+    assert flt(row.transfer_qty,6)==3
+    balance=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(balance.actual_qty,6)==17 and flt(balance.valuation_rate,6)==125 and flt(balance.stock_value,2)==2125,dict(balance)
+    sle=frappe.get_all('Stock Ledger Entry',filters={'voucher_no':issue_name,'is_cancelled':0},fields=['actual_qty','stock_value_difference'])
+    assert len(sle)==1 and flt(sle[0].actual_qty,6)==-3 and flt(sle[0].stock_value_difference,2)==-375
+    entries=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':issue_name,'is_cancelled':0},fields=['account','debit','credit','company','department','cost_center'])
+    assert entries and all(e.company==company for e in entries)
+    assert flt(sum(e.debit for e in entries),2)==375 and flt(sum(e.credit for e in entries),2)==375
+    expense=[e for e in entries if e.account==account]
+    assert expense and all(e.department==dep and e.cost_center==center for e in expense)
+    assert flt(sum(e.debit-e.credit for e in expense),2)==375
+    linked.reload()
+    assert linked.status=='Fully Issued' and linked.issued_by==issuer
+    assert flt(linked.items[0].issued_qty,6)==3 and flt(linked.items[0].net_used_qty,6)==3
+    assert frappe.db.count('Stock Entry',{'withdrawal_slip':linked.name,'docstatus':1})==1
+    print('CCPC_LINKED_ISSUE_PASS: quantity=17 rate=125 value=2125 expense=375 department and equipment provenance',flush=True)
+    frappe.set_user(issuer)
+    try:
+        try:
+            issue_withdrawal_slip(linked.name)
+        except frappe.ValidationError as exc:
+            assert 'must be in Stockroom Review' in str(exc) or 'already has a submitted' in str(exc),str(exc)
+            frappe.db.rollback()
+        else:
+            raise AssertionError('Duplicate linked issue accepted')
+    finally:
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert frappe.db.count('Stock Entry',{'withdrawal_slip':linked.name})==1
+    assert frappe.db.count('Stock Ledger Entry',{'voucher_no':issue_name,'is_cancelled':0})==1
+    assert frappe.db.count('GL Entry',{'voucher_type':'Stock Entry','voucher_no':issue_name,'is_cancelled':0})==len(entries)
+    assert frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)==balance
+    print('CCPC_LINKED_ISSUE_RETRY_REJECTED_PASS',flush=True)
+
+    # Grant two independent named actors authority without modifying original
+    # transaction provenance. All actors are disposable synthetic users.
+    actors = ["ci-upgrade-return@example.invalid", "ci-upgrade-reverse@example.invalid"]
+    for actor in actors:
+        frappe.get_doc(dict(doctype="User", email=actor, first_name="Synthetic upgrade actor",
+            enabled=1, user_type="System User", send_welcome_email=0,
+            roles=[dict(role="Stockroom Personnel")])).insert()
+        frappe.get_doc(dict(doctype="User Permission", user=actor, allow="Company",
+            for_value=company, apply_to_all_doctypes=1)).insert()
+    frappe.db.commit()
+    data = normalize(dict(records=snapshot(), slip=linked.name, issue=issue_name,
+        row=row.name, item=item.name, warehouse=warehouse, company=company,
+        department=dep, account=account, center=center, approved=approved, actors=actors))
+    fd = os.open(state_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        json.dump(data, stream, sort_keys=True)
+    print("CCPC_OLD_VERSION_ISSUE_PASS: actual three-unit issue, PHP375, before-upgrade evidence captured", flush=True)
+
+
+def upgrade(state_path):
+    from frappe.migrate import SiteMigration
+    from frappe.utils import flt
+    state = json.loads(state_path.read_text())
+    assert not frappe.db.table_exists("CCPC Material Return")
+    assert state["records"] == normalize(snapshot())
+    frappe.db.rollback()
+    SiteMigration(skip_failing=False, skip_search_index=True, skip_fixtures=False).run(None)
+    connect()
+    after = normalize(snapshot())
+    for dt, rows in state["records"].items():
+        assert rows == after[dt], "Upgrade altered existing records: " + dt
+    for dt, fields in (("CCPC Material Return", ("request_id", "receipt")),
+                       ("CCPC Material Return Reversal", ("request_id", "material_return", "compensation"))):
+        assert frappe.db.table_exists(dt) and frappe.db.count(dt) == 0
+        assert not frappe.get_meta(dt).permissions
+        indexes = frappe.db.sql("SHOW INDEX FROM " + chr(96) + "tab" + dt + chr(96), as_dict=True)
+        for field in fields:
+            assert any(r.Column_name == field and int(r.Non_unique) == 0 and int(r.Seq_in_index) == 1 for r in indexes)
+    print("CCPC_EXISTING_SITE_UPGRADE_PRESERVATION_PASS: 11 complete datasets and new unique indexes", flush=True)
+    frappe.db.rollback()
+    from ccpcerp.ccpc_erp.linked_return_api import get_return_context, submit_return, submit_reversal
+    actor, peer = state["actors"]
+    frappe.set_user(actor)
+    ctx = get_return_context(state["slip"])
+    assert ctx["issued_qty"] == 3 and ctx["returned_qty"] == 0 and ctx["remaining_qty"] == 3 and ctx["unit_cost_cents"] == 12500
+    result = submit_return(state["slip"], 1, "ci-upgrade-return-001")
+    assert result == {"name": "ci-upgrade-return-001", "submitted": 1}
+    frappe.db.commit()
+    frappe.set_user("Administrator")
+    receipt = frappe.get_doc("CCPC Material Return", result["name"])
+    assert receipt.original_issue == state["issue"] and receipt.returned_cost_cents == 12500
+    assert receipt.expense_revision == state["approved"]["Expense"] and receipt.center_revision == state["approved"]["Center"]
+    def check_balance(qty, value, returned):
+        row = frappe.db.get_value("Bin", {"item_code": state["item"], "warehouse": state["warehouse"]},
+            ["actual_qty", "valuation_rate", "stock_value"], as_dict=True)
+        assert (flt(row.actual_qty,6), flt(row.valuation_rate,6), flt(row.stock_value,2)) == (qty,125,value)
+        slip = frappe.get_doc("Withdrawal Slip", state["slip"])
+        assert (flt(slip.items[0].issued_qty), flt(slip.items[0].returned_qty), flt(slip.items[0].net_used_qty)) == (3,returned,3-returned)
+    check_balance(18,2250,1)
+    frappe.db.rollback()
+    frappe.set_user(peer)
+    rev = submit_reversal(state["slip"], result["name"], "ci-upgrade-reversal-001", "Synthetic upgrade rehearsal")
+    assert rev == {"name": "ci-upgrade-reversal-001", "submitted": 1}
+    frappe.db.commit()
+    frappe.set_user("Administrator")
+    reversal = frappe.get_doc("CCPC Material Return Reversal", rev["name"])
+    assert reversal.material_return == receipt.name and reversal.reversed_cost_cents == 12500
+    for voucher, qty, debit in ((receipt.receipt,1,-125),(reversal.compensation,-1,125)):
+        sle = frappe.get_all("Stock Ledger Entry", filters={"voucher_no": voucher,"is_cancelled":0},
+            fields=["actual_qty","stock_value_difference"])
+        assert len(sle)==1 and flt(sle[0].actual_qty,6)==qty and flt(sle[0].stock_value_difference,2)==qty*125
+        gl = frappe.get_all("GL Entry", filters={"voucher_type":"Stock Entry","voucher_no":voucher,"is_cancelled":0},
+            fields=["account","debit","credit","company","department","cost_center"])
+        assert gl and all(g.company==state["company"] for g in gl)
+        assert flt(sum(g.debit for g in gl),2)==125 and flt(sum(g.credit for g in gl),2)==125
+        assert flt(sum(g.debit-g.credit for g in gl if g.account==state["account"] and g.department==state["department"] and g.cost_center==state["center"]),2)==debit
+    check_balance(17,2125,0)
+    for dt in ("Stock Entry","Stock Entry Detail","Stock Ledger Entry","GL Entry","Equipment Registry",
+               "CCPC Expense Mapping Revision","CCPC Center Mapping Revision","CCPC Mapping Decision Use"):
+        original = state["records"][dt]
+        if original:
+            now = normalize(frappe.get_all(dt, filters={"name":["in",[row["name"] for row in original]]},
+                fields=["*"], order_by="name"))
+            assert now == original, "Historical row changed after upgraded return: " + dt
+    assert frappe.db.count("CCPC Material Return") == 1
+    assert frappe.db.count("CCPC Material Return Reversal") == 1
+    frappe.db.rollback()
+    print("CCPC_HISTORICAL_ISSUE_RETURN_REVERSAL_PASS: PHP125 each; original records unchanged", flush=True)
+
+
+if __name__ == "__main__":
+    import subprocess
+    assert os.environ.get("GITHUB_ACTIONS") == "true"
+    assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    assert os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
+    assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
+    mode, filename = sys.argv[1:]
+    assert mode in ("seed", "upgrade")
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == (OLD if mode=="seed" else NEW)
+    state_path = Path(filename)
+    assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
+    connect()
+    try:
+        (seed if mode == "seed" else upgrade)(state_path)
+    finally:
+        frappe.destroy()
