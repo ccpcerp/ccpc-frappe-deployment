@@ -722,6 +722,82 @@ try:
     final_balance=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
     assert flt(final_balance.actual_qty,6)==15 and flt(final_balance.valuation_rate,6)==125 and flt(final_balance.stock_value,2)==1875,dict(final_balance)
     print('CCPC_CONCURRENT_ISSUE_PASS: one committed issue, one rejected, quantity=15 value=1875 expense=250',flush=True)
+    # Inject a failure AFTER real submission, including SLE, GL and status hooks,
+    # to exercise the caller-owned rollback boundary. No production code changes.
+    from unittest.mock import patch
+    frappe.set_user('ci-preparer@example.invalid')
+    rollback_slip=withdrawal(1).insert()
+    rollback_slip=apply_workflow(rollback_slip.as_dict(),'Approve & Send to Stockroom')
+    frappe.db.commit()
+    frappe.set_user(issuer)
+    rollback_slip=apply_workflow(rollback_slip.as_dict(),'Start Review')
+    rollback_slip.received_by='Synthetic rollback receiver'
+    rollback_slip.save()
+    frappe.db.commit()
+    frappe.set_user('Administrator')
+    def rollback_snapshot():
+        return {
+            'entries':frappe.get_all('Stock Entry',filters={'company':company},fields=['name','docstatus','withdrawal_slip'],order_by='name'),
+            'details':frappe.get_all('Stock Entry Detail',fields=['name','parent','item_code','transfer_qty'],order_by='name'),
+            'stock':frappe.get_all('Stock Ledger Entry',filters={'company':company},fields=['name','voucher_no','actual_qty','stock_value_difference','is_cancelled'],order_by='name'),
+            'gl':frappe.get_all('GL Entry',filters={'company':company},fields=['name','voucher_no','account','debit','credit','department','cost_center','is_cancelled'],order_by='name'),
+            'bin':frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True),
+            'slip':frappe.get_doc('Withdrawal Slip',rollback_slip.name).as_dict()
+        }
+    before=rollback_snapshot()
+    frappe.db.rollback()
+    class InjectedPostingFailure(Exception):
+        pass
+    captured=[]
+    stock_entry_class=type(frappe.new_doc('Stock Entry'))
+    original_submit=stock_entry_class.submit
+    def submit_then_fail(doc,*args,**kwargs):
+        result=original_submit(doc,*args,**kwargs)
+        if doc.get('withdrawal_slip')==rollback_slip.name:
+            assert doc.docstatus==1
+            assert frappe.db.count('Stock Ledger Entry',{'voucher_no':doc.name,'is_cancelled':0})==1
+            assert frappe.db.count('GL Entry',{'voucher_type':'Stock Entry','voucher_no':doc.name,'is_cancelled':0})>0
+            assert frappe.db.get_value('Withdrawal Slip',rollback_slip.name,'status')=='Fully Issued'
+            captured.append(doc.name)
+            print('CCPC_ROLLBACK_INJECTED_AFTER_REAL_POSTING',flush=True)
+            raise InjectedPostingFailure('Synthetic failure after native posting, before commit')
+        return result
+    frappe.set_user(issuer)
+    try:
+        with patch.object(stock_entry_class,'submit',submit_then_fail):
+            try:
+                issue_withdrawal_slip(rollback_slip.name)
+            except InjectedPostingFailure:
+                frappe.db.rollback()
+            else:
+                raise AssertionError('Injected failure was not propagated')
+    finally:
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert len(captured)==1
+    assert not frappe.db.exists('Stock Entry',captured[0])
+    assert before==rollback_snapshot(),'Rollback changed persisted transaction state'
+    frappe.db.rollback()
+    print('CCPC_POSTING_FAILURE_ROLLBACK_PASS',flush=True)
+    frappe.set_user(issuer)
+    try:
+        recovered_issue=issue_withdrawal_slip(rollback_slip.name)
+        assert recovered_issue['submitted']==1
+        frappe.db.commit()
+    finally:
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert frappe.db.count('Stock Entry',{'withdrawal_slip':rollback_slip.name})==1
+    assert frappe.db.get_value('Withdrawal Slip',rollback_slip.name,'status')=='Fully Issued'
+    rb=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(rb.actual_qty,6)==14 and flt(rb.valuation_rate,6)==125 and flt(rb.stock_value,2)==1750,dict(rb)
+    rr=frappe.get_all('Stock Ledger Entry',filters={'voucher_no':recovered_issue['name'],'is_cancelled':0},fields=['actual_qty','stock_value_difference'])
+    assert len(rr)==1 and flt(rr[0].actual_qty,6)==-1 and flt(rr[0].stock_value_difference,2)==-125
+    rgl=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':recovered_issue['name'],'is_cancelled':0},fields=['debit','credit','account','department','cost_center'])
+    assert flt(sum(e.debit for e in rgl),2)==125 and flt(sum(e.credit for e in rgl),2)==125
+    assert flt(sum(e.debit-e.credit for e in rgl if e.account==account and e.department==dep and e.cost_center==center),2)==125
+    print('CCPC_POSTING_FAILURE_RETRY_PASS: quantity=14 value=1750 expense=125',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -734,6 +810,8 @@ finally:
                     need(result.returncode==0 and "CCPC_SITE_INSTALL_PASS" in result.stdout.splitlines(),"Native CCPC site installation failed")
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
+                    need("CCPC_POSTING_FAILURE_ROLLBACK_PASS" in result.stdout.splitlines(),"Posting failure rollback probe failed")
+                    need(any(line.startswith("CCPC_POSTING_FAILURE_RETRY_PASS:") for line in result.stdout.splitlines()),"Posting failure recovery probe failed")
                     need(any(line.startswith("CCPC_CONCURRENT_ISSUE_PASS:") for line in result.stdout.splitlines()),"Concurrent issue probe failed")
                     need("CCPC_LINKED_ISSUE_RETRY_REJECTED_PASS" in result.stdout.splitlines(),"Linked issue retry guard failed")
                     need("CCPC_SIGNED_FINANCE_MAPPINGS_PASS" in result.stdout.splitlines(),"Signed Finance mappings probe failed")
