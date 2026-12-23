@@ -32,6 +32,31 @@ try:
     for name in ("frappe", "erpnext"):
         assert frappe.db.exists("Installed Application", {"app_name": name})
         enable_setup_wizard_complete(name)
+    # Native boot.load_print passes raw tabSingles data into model.sync.
+    # The client indexes by name and can_print_doc expects "Print Settings".
+    # Reconstructed singleton fields may lack the native document identity.
+    # Repair only the synthetic fixture through the ordinary native save.
+    frappe.set_user("Administrator")
+    before_print = frappe.db.get_singles_dict("Print Settings")
+    identity_missing = before_print.get("name") != "Print Settings"
+    print("CCPC_BROWSER_DIAGNOSTIC:print_settings_identity_missing=" + str(identity_missing), flush=True)
+    assert before_print.get("name") in (None, "", "Print Settings")
+    if identity_missing:
+        settings = frappe.get_single("Print Settings")
+        assert settings.name == "Print Settings"
+        settings.save()
+    after_print = frappe.db.get_singles_dict("Print Settings")
+    assert after_print.get("name") == "Print Settings"
+    for field in ("allow_print_for_draft", "allow_print_for_cancelled"):
+        if field in before_print:
+            from frappe.utils import cint
+            assert cint(after_print.get(field)) == cint(before_print[field])
+    from frappe.boot import load_print
+    print_docs = []
+    load_print(frappe._dict(), print_docs)
+    assert len(print_docs) == 1 and print_docs[0].doctype == ":Print Settings"
+    assert print_docs[0].name == "Print Settings"
+    print("CCPC_BROWSER_DIAGNOSTIC:native_print_settings_boot_identity_valid=True", flush=True)
     frappe.clear_cache()
     passwords = {user: secrets.token_hex(24) for user in (actor, peer)}
     for user, password in passwords.items():
@@ -259,6 +284,12 @@ def open_slip(browser, user):
         cur_frm.doctype === 'Withdrawal Slip' &&
         cur_frm.doc && Boolean(window.frappe?.csrf_token)""", timeout=90000)
     stage = "native Desk form identity"
+    print_identity = page.evaluate("""() => {
+        const doc = frappe.model.get_doc(":Print Settings", "Print Settings");
+        return Boolean(doc && doc.name === "Print Settings");
+    }""")
+    diagnostic("client_print_settings_identity_valid=" + str(print_identity))
+    assert print_identity
     assert page.evaluate("cur_frm.doc.name") == slip
     assert page.evaluate("frappe.session.user") == user
     stage = "native Desk Stockroom actions"
