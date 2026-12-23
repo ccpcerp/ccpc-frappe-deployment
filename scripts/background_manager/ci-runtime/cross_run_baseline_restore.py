@@ -179,7 +179,7 @@ finally:
                 need(sql("SELECT COUNT(*) FROM "+quote("tabUser"),DATABASES[1])=="0","Second database mutated")
                 print("PASS: actual cross-run Frappe accounts, HTTP authentication, Redis and executed background job; second database unchanged",flush=True)
                 if os.environ.get("CCPC_SITE_INSTALL_PROBE") == "1":
-                    need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="1f0a8797ce0b64c852afbfb160f2c3ca4fba7b13","CCPC pin mismatch")
+                    need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="1958cb0c2b264143f3a09bbe253ff0b4f51c4568","CCPC pin mismatch")
                     install_probe="""import frappe,sys
 from frappe.installer import install_app
 frappe.init('ci-cross.localhost',sites_path='.')
@@ -1199,6 +1199,52 @@ try:
     assert before_source==cross_snapshot(),'Source read modified accounting or inventory'
     frappe.db.rollback()
     print('CCPC_LINKED_RETURN_SOURCE_PASS: actual locked SLE and GL evidence, four invalid sources rejected, no writes',flush=True)
+    # Preparation must revalidate genuine historical approvals and current
+    # explicit return authority. No receipt permission or posting is granted.
+    from ccpcerp.ccpc_erp.linked_return_prepare import prepare_first_return, _verify_historical_finance
+    from dataclasses import replace
+    return_actor='ci-return-actor@example.invalid'
+    wrong_actor='ci-return-other-company@example.invalid'
+    for email,granted_company in [(return_actor,company),(wrong_actor,other)]:
+        frappe.get_doc(dict(doctype='User',email=email,first_name='Synthetic return actor',enabled=1,user_type='System User',send_welcome_email=0,roles=[dict(role='Stockroom Personnel')])).insert()
+        frappe.get_doc(dict(doctype='User Permission',user=email,allow='Company',for_value=granted_company,apply_to_all_doctypes=1)).insert()
+    frappe.get_doc(dict(doctype='User Permission',user='ci-preparer@example.invalid',allow='Company',for_value=company,apply_to_all_doctypes=1)).insert()
+    frappe.db.commit()
+    prepared_before=cross_snapshot()
+    frappe.db.rollback()
+    frappe.set_user(return_actor)
+    try:
+        proof,allocation=prepare_first_return(linked.name,issue_name,original_row,1)
+        assert proof==source and allocation.value_cents==12500 and allocation.remaining_quantity==2
+    finally:
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    for actor,reason in [('Administrator','named Stockroom'),('ci-outsider@example.invalid','explicitly assigned Stockroom'),(issuer,'Explicit Company permission'),(wrong_actor,'Explicit Company permission'),('ci-preparer@example.invalid','differ from the original preparer')]:
+        frappe.set_user(actor)
+        try:
+            try:
+                prepare_first_return(linked.name,issue_name,original_row,1)
+            except frappe.PermissionError as exc:
+                assert reason in str(exc),str(exc)
+                frappe.db.rollback()
+            else:
+                raise AssertionError('Unauthorized return preparation accepted: '+actor)
+        finally:
+            frappe.db.rollback()
+            frappe.set_user('Administrator')
+            frappe.db.rollback()
+    for invalid_source in [replace(source,expense_revision='missing-revision'),replace(source,center_revision='missing-revision'),replace(source,expense_account='invalid-account'),replace(source,cost_center='invalid-center')]:
+        try:
+            _verify_historical_finance(invalid_source)
+        except ReturnPolicyError:
+            frappe.db.rollback()
+        else:
+            frappe.db.rollback()
+            raise AssertionError('Invalid original financial proof accepted')
+    assert prepared_before==cross_snapshot(),'Return preparation modified inventory or accounting'
+    frappe.db.rollback()
+    print('CCPC_LINKED_RETURN_PREPARATION_PASS: signed historical approvals, one authorized actor, five denied actors, four invalid financial references',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -1214,6 +1260,7 @@ finally:
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
                     need(any(line.startswith("CCPC_LINKED_REISSUE_PASS:") for line in result.stdout.splitlines()),"Linked reissue after cancellation failed")
+                    need(any(line.startswith("CCPC_LINKED_RETURN_PREPARATION_PASS:") for line in result.stdout.splitlines()),"Historical Finance and return authority verification failed")
                     need(any(line.startswith("CCPC_LINKED_RETURN_SOURCE_PASS:") for line in result.stdout.splitlines()),"Original return source verification failed")
                     need(any(line.startswith("CCPC_LINKED_RETURN_POLICY_PASS:") for line in result.stdout.splitlines()),"Linked return policy failed")
                     need(any(line.startswith("CCPC_CANCEL_ISSUE_CONTENTION_PASS:") for line in result.stdout.splitlines()),"Cancellation/issuance contention probe failed")
