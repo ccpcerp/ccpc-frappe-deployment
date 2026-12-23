@@ -2520,7 +2520,7 @@ finally:
                         # Evaluate the new intercompany authority module on the
                         # isolated upgrade database; never enable billing or
                         # cross-company issuance in the accepted release.
-                        authority="b6979007d73db44a046ef561cbc57462a92c2a08"
+                        authority="7ddc8f48851104b4d52d916289e3bfd09fa48733"
                         need(not subprocess.check_output(git+["status","--porcelain"],text=True).strip(),"Disposable app checkout is not clean")
                         subprocess.run(git+["fetch","--no-tags","--depth=1","https://github.com/ccpcerp/ccpcerp.git",authority],check=True,timeout=90)
                         need(subprocess.check_output(git+["rev-parse","FETCH_HEAD"],text=True).strip()==authority,"Billing authority pin mismatch")
@@ -2529,11 +2529,12 @@ finally:
                             upgrade_stage("billing-authority",("CCPC_INTERCOMPANY_AUTHORITY_PASS:",))
                             upgrade_stage("cross-company-issue",("CCPC_CROSS_COMPANY_ISSUE_PASS:",))
                             upgrade_stage("billing-source",("CCPC_BILLING_SOURCE_EVIDENCE_PASS:",))
+                            upgrade_stage("billing-batch",("CCPC_MONTHLY_BILLING_DRAFT_PASS:",))
                         finally:
                             subprocess.run(git+["switch","--detach",new],check=True,timeout=30)
                         need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==new,"Accepted candidate not restored")
                         need(snapshot(DATABASES[1])==second,"Authority probe changed independent control database")
-                        print("PASS: isolated intercompany authority, issue and billing source evidence; accepted release and independent control preserved",flush=True)
+                        print("PASS: isolated intercompany authority, issue, source evidence and monthly draft; accepted release and independent control preserved",flush=True)
                     finally:
                         sql("DROP USER "+upgrade_identity)
 
