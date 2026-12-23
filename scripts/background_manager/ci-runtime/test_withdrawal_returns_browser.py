@@ -93,7 +93,7 @@ stage = "server ready"
 def open_slip(browser, user):
     global stage
     stage = "native login"
-    context = browser.new_context(viewport={"width": 1440, "height": 1000})
+    context = browser.new_context(viewport={"width": 1920, "height": 1080})
     page = context.new_page()
     page.set_default_timeout(45000)
     # Actual network login; no API token or injected Desk/CSRF state.
@@ -125,15 +125,51 @@ def open_slip(browser, user):
     assert page.evaluate("cur_frm.doc.name") == slip
     assert page.evaluate("frappe.session.user") == user
     stage = "native Desk Stockroom actions"
-    expect(page.locator('.inner-group-button[data-label="Stockroom"] button:visible')).to_be_visible(timeout=45000)
+    try:
+        expect(stockroom_group(page).locator("button:visible")).to_be_visible(timeout=45000)
+    except AssertionError:
+        # Inspect only bounded booleans and counts, not document or user data.
+        state = page.evaluate("""() => {
+            const f = cur_frm, d = f.doc;
+            const roles = frappe.user_roles || [];
+            const group = document.querySelector('.inner-group-button[data-label="' + encodeURIComponent(__("Stockroom")) + '"]');
+            const handlers = frappe.ui.form.handlers["Withdrawal Slip"] || {};
+            return {
+                standard_script_present: String(f.meta.__js || "").includes("add_material_return_buttons"),
+                refresh_handlers: (handlers.refresh || []).length,
+                issued_status: ["Fully Issued", "Issued with Shortage"].includes(d.status),
+                same_company: Boolean(d.company && d.company === d.requesting_company),
+                single_row: (d.items || []).length === 1,
+                named_independent_actor: !["Guest", "Administrator", d.owner].includes(frappe.session.user),
+                stockroom_role: roles.includes("Stockroom Personnel"),
+                existing_document: !f.is_new(),
+                dirty: f.is_dirty(),
+                registered_return_button: Boolean(f.custom_buttons?.[__("Return Materials")]),
+                registered_history_button: Boolean(f.custom_buttons?.[__("View Return History")]),
+                registered_reversal_button: Boolean(f.custom_buttons?.[__("Reverse Material Return")]),
+                group_present: Boolean(group),
+                group_visible: Boolean(group?.getClientRects().length),
+                groups_count: document.querySelectorAll(".inner-group-button").length
+            };
+        }""")
+        for key, value in state.items():
+            diagnostic("form_" + key + "=" + str(value))
+        raise
     return context, page
 
 
+def stockroom_group(page):
+    # Native Frappe translates and URI-encodes group labels.
+    encoded = page.evaluate('encodeURIComponent(__("Stockroom"))')
+    return page.locator('.inner-group-button[data-label="' + encoded + '"]:visible')
+
+
 def action(page, label, title):
-    group = page.locator('.inner-group-button[data-label="Stockroom"]:visible')
+    group = stockroom_group(page)
     group.locator("button").click()
+    encoded = page.evaluate("(label) => encodeURIComponent(__(label))", label)
     with page.expect_response(lambda r: prefix + "get_return_context" in r.url and r.request.method == "POST") as info:
-        group.get_by_text(label, exact=True).click()
+        group.locator('.dropdown-item[data-label="' + encoded + '"]').click()
     assert info.value.status == 200
     dialog = page.locator(".modal:visible").filter(has=page.get_by_text(title, exact=True)).last
     expect(dialog).to_be_visible()
@@ -160,8 +196,8 @@ try:
         first, page = open_slip(browser, actor)
         stage = "real return dialog"
         dialog = action(page, "Return Materials", "Return Materials")
-        expect(dialog.locator('[data-fieldname="remaining"] input')).to_have_value("1")
-        expect(dialog.locator('[data-fieldname="cost"] input')).to_have_value("PHP 125.00")
+        expect(dialog.locator('[data-fieldname="remaining"] .control-value:visible')).to_have_text("1")
+        expect(dialog.locator('[data-fieldname="cost"] .control-value:visible')).to_have_text("PHP 125.00")
         dialog.locator('[data-fieldname="requested_qty"] input').fill("1")
         receipt = submit(page, dialog, "Confirm return", "submit_return")
         page.wait_for_function("() => cur_frm.doc.items[0].returned_qty == 1")
