@@ -291,15 +291,15 @@ jobs:
           set -euo pipefail
           dir="$RUNNER_TEMP/ccpc-background-pinned-sources/ccpcerp"
           git init --quiet "$dir"
-          git -C "$dir" fetch --quiet --no-tags --depth=1 https://github.com/ccpcerp/ccpcerp.git ebe8fac8a4fbebf3c6a1b34379cbcff73a5d83aa
+          git -C "$dir" fetch --quiet --no-tags --depth=1 https://github.com/ccpcerp/ccpcerp.git c3ecaa2d75de4b469ff12869e5b4ef78dcad9504
           git -C "$dir" switch --quiet --create ci-candidate FETCH_HEAD
-          test "$(git -C "$dir" rev-parse HEAD)" = ebe8fac8a4fbebf3c6a1b34379cbcff73a5d83aa
+          test "$(git -C "$dir" rev-parse HEAD)" = c3ecaa2d75de4b469ff12869e5b4ef78dcad9504
           cd "$BENCH_DIR"
           bench get-app --skip-assets --branch ci-candidate ccpcerp "file://$dir"
-          test "$(git -C apps/ccpcerp rev-parse HEAD)" = ebe8fac8a4fbebf3c6a1b34379cbcff73a5d83aa
+          test "$(git -C apps/ccpcerp rev-parse HEAD)" = c3ecaa2d75de4b469ff12869e5b4ef78dcad9504
           echo "PASS: exact CCPC application source installed in disposable Bench"
 
-      - name: Restore ERPNext databases and verify concurrent material return protection
+      - name: Restore ERPNext databases and verify cumulative linked material returns
         env:
           CCPC_CI_DB_ID: ${{ job.services.mariadb.id }}
         run: |
