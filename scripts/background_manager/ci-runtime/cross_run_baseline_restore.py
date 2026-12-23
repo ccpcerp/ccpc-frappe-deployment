@@ -1364,6 +1364,80 @@ try:
     assert frappe.db.count('CCPC Material Return')==1
     frappe.db.rollback()
     print('CCPC_FIRST_RETURN_GUARDS_PASS: duplicate and second return, voucher cancellation and evidence edit rejected',flush=True)
+    # Independent original issue with no return history: fail after real
+    # receipt, audit insertion and tracking synchronization, before commit.
+    from ccpcerp.ccpc_erp import linked_return_posting as return_service
+    before_return_rollback=return_snapshot()
+    frappe.db.rollback()
+    old_sync=return_service.sync_withdrawal_slip_issue_status_for_name
+    injected=[]
+    class InjectedReturnFailure(Exception):
+        pass
+    def sync_then_fail(slip_name):
+        old_sync(slip_name)
+        assert slip_name==cancelled_slip.name
+        record=frappe.get_doc('CCPC Material Return','ci-return-rollback-001')
+        assert record.original_issue==final_issue['name']
+        assert frappe.db.get_value('Stock Entry',record.receipt,'docstatus')==1
+        assert frappe.db.count('Stock Ledger Entry',{'voucher_no':record.receipt,'is_cancelled':0})==1
+        assert frappe.db.count('GL Entry',{'voucher_type':'Stock Entry','voucher_no':record.receipt,'is_cancelled':0})>0
+        totals=frappe.db.get_value('Withdrawal Slip Item',cancelled_slip.items[0].name,['issued_qty','returned_qty','net_used_qty'],as_dict=True)
+        assert flt(totals.issued_qty)==1 and flt(totals.returned_qty)==1 and flt(totals.net_used_qty)==0
+        injected.append(record.receipt)
+        print('CCPC_RETURN_FAILURE_INJECTED_AFTER_RECEIPT_AUDIT_AND_TRACKING',flush=True)
+        raise InjectedReturnFailure('Synthetic failure before return transaction commit')
+    def rollback_return_snapshot():
+        state=return_snapshot()
+        state['target_slip']=frappe.get_doc('Withdrawal Slip',cancelled_slip.name).as_dict()
+        state['details']=frappe.get_all('Stock Entry Detail',fields=['name','parent','item_code','transfer_qty'],order_by='name')
+        return state
+    baseline_return=rollback_return_snapshot()
+    frappe.db.rollback()
+    final_row=frappe.get_doc('Stock Entry',final_issue['name']).items[0].name
+    frappe.db.rollback()
+    frappe.set_user(return_actor)
+    try:
+        with patch.object(return_service,'sync_withdrawal_slip_issue_status_for_name',sync_then_fail):
+            try:
+                post_first_return(cancelled_slip.name,final_issue['name'],final_row,1,'ci-return-rollback-001')
+            except InjectedReturnFailure:
+                frappe.db.rollback()
+            else:
+                raise AssertionError('Injected return failure was not propagated')
+    finally:
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert len(injected)==1
+    assert not frappe.db.exists('Stock Entry',injected[0])
+    assert not frappe.db.exists('CCPC Material Return','ci-return-rollback-001')
+    assert baseline_return==rollback_return_snapshot(),'Return failure left persisted changes'
+    assert before_return_rollback==return_snapshot()
+    frappe.db.rollback()
+    print('CCPC_RETURN_TRANSACTION_ROLLBACK_PASS',flush=True)
+    frappe.set_user(return_actor)
+    try:
+        retry_id=post_first_return(cancelled_slip.name,final_issue['name'],final_row,1,'ci-return-rollback-001')
+        assert retry_id=='ci-return-rollback-001'
+        frappe.db.commit()
+    finally:
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    rr=frappe.get_doc('CCPC Material Return',retry_id)
+    assert rr.original_issue==final_issue['name'] and rr.returned_qty==1 and rr.returned_cost_cents==12500
+    assert frappe.db.count('CCPC Material Return',{'original_issue':final_issue['name']})==1
+    assert frappe.db.count('CCPC Material Return')==2
+    totals=frappe.db.get_value('Withdrawal Slip Item',cancelled_slip.items[0].name,['issued_qty','returned_qty','net_used_qty'],as_dict=True)
+    assert flt(totals.issued_qty)==1 and flt(totals.returned_qty)==1 and flt(totals.net_used_qty)==0
+    rs=frappe.get_all('Stock Ledger Entry',filters={'voucher_no':rr.receipt,'is_cancelled':0},fields=['actual_qty','stock_value_difference'])
+    assert len(rs)==1 and flt(rs[0].actual_qty,6)==1 and flt(rs[0].stock_value_difference,2)==125
+    rg=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':rr.receipt,'is_cancelled':0},fields=['debit','credit','account','department','cost_center'])
+    assert flt(sum(g.debit for g in rg),2)==125 and flt(sum(g.credit for g in rg),2)==125
+    assert flt(sum(g.credit-g.debit for g in rg if g.account==account and g.department==dep and g.cost_center==center),2)==125
+    rb=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(rb.actual_qty,6)==16 and flt(rb.valuation_rate,6)==125 and flt(rb.stock_value,2)==2000,dict(rb)
+    print('CCPC_RETURN_TRANSACTION_RETRY_PASS: one receipt and audit, net used zero, quantity=16 value=2000',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -1379,6 +1453,8 @@ finally:
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
                     need(any(line.startswith("CCPC_LINKED_REISSUE_PASS:") for line in result.stdout.splitlines()),"Linked reissue after cancellation failed")
+                    need("CCPC_RETURN_TRANSACTION_ROLLBACK_PASS" in result.stdout.splitlines(),"Return transaction rollback failed")
+                    need(any(line.startswith("CCPC_RETURN_TRANSACTION_RETRY_PASS:") for line in result.stdout.splitlines()),"Return transaction retry failed")
                     need(any(line.startswith("CCPC_FIRST_LINKED_RETURN_PASS:") for line in result.stdout.splitlines()),"First linked return posting failed")
                     need(any(line.startswith("CCPC_FIRST_RETURN_GUARDS_PASS:") for line in result.stdout.splitlines()),"First return guards failed")
                     need(any(line.startswith("CCPC_RETURN_RECORD_SCHEMA_PASS:") for line in result.stdout.splitlines()),"Persistent return record schema failed")
