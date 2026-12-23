@@ -1946,6 +1946,160 @@ try:
         frappe.db.rollback()
     assert mismatch_before==reversal_snapshot()
     print('CCPC_RETURN_REVERSAL_COST_MISMATCH_PASS: native cost150 rejected against original125; full rollback',flush=True)
+    # Failure after real compensation, audit and slip synchronization.
+    target_return='ci-return-rollback-001'
+    target_evidence=frappe.get_doc('CCPC Material Return',target_return)
+    target_before=target_evidence.as_dict()
+    target_slip=target_evidence.withdrawal_slip
+    target_issue=target_evidence.original_issue
+    target_row=target_evidence.original_issue_row
+    target_child=frappe.db.get_value('Stock Entry Detail',target_row,'withdrawal_slip_item')
+    reverse_id='ci-reversal-race-winner'
+    def complete_reversal_snapshot():
+        state=reversal_snapshot()
+        state['target_slip']=frappe.get_doc('Withdrawal Slip',target_slip).as_dict()
+        state['details']=frappe.get_all('Stock Entry Detail',fields=['name','parent','item_code','transfer_qty'],order_by='name')
+        return state
+    reversal_peer='ci-reversal-race-peer@example.invalid'
+    frappe.get_doc(dict(doctype='User',email=reversal_peer,first_name='Synthetic reversal peer',enabled=1,user_type='System User',send_welcome_email=0,roles=[dict(role='Stockroom Personnel')])).insert()
+    frappe.get_doc(dict(doctype='User Permission',user=reversal_peer,allow='Company',for_value=company,apply_to_all_doctypes=1)).insert()
+    frappe.db.commit()
+    baseline_reversal=complete_reversal_snapshot()
+    frappe.db.rollback()
+    injected_reversal=[]
+    class InjectedReversalFailure(Exception):
+        pass
+    def reverse_sync_then_fail(slip_name):
+        old_sync(slip_name)
+        assert slip_name==target_slip
+        record=frappe.get_doc('CCPC Material Return Reversal',reverse_id)
+        assert record.material_return==target_return
+        assert frappe.db.get_value('Stock Entry',record.compensation,'docstatus')==1
+        assert frappe.db.count('Stock Ledger Entry',{'voucher_no':record.compensation,'is_cancelled':0})==1
+        assert frappe.db.count('GL Entry',{'voucher_type':'Stock Entry','voucher_no':record.compensation,'is_cancelled':0})>0
+        assert frappe.db.get_value('Withdrawal Slip Item',target_child,'returned_qty')==0
+        injected_reversal.append(record.compensation)
+        print('CCPC_REVERSAL_FAILURE_INJECTED_AFTER_POSTING_AUDIT_AND_TRACKING',flush=True)
+        raise InjectedReversalFailure('Synthetic reversal failure before commit')
+    frappe.set_user(race_peer)
+    try:
+        with patch.object(return_service,'sync_withdrawal_slip_issue_status_for_name',reverse_sync_then_fail):
+            try:
+                reverse_return(target_slip,target_issue,target_row,target_return,reverse_id,'Synthetic recovery rehearsal')
+            except InjectedReversalFailure:
+                frappe.db.rollback()
+            else:
+                raise AssertionError('Injected reversal failure not propagated')
+    finally:
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert len(injected_reversal)==1 and not frappe.db.exists('Stock Entry',injected_reversal[0])
+    assert not frappe.db.exists('CCPC Material Return Reversal',reverse_id)
+    assert baseline_reversal==complete_reversal_snapshot(),'Reversal rollback left persisted changes'
+    frappe.db.rollback()
+    print('CCPC_REVERSAL_TRANSACTION_ROLLBACK_PASS',flush=True)
+    # Retry the same ID while an independent authorized actor competes.
+    reversal_race_code=chr(10).join([
+        "import frappe,sys",
+        "from ccpcerp.ccpc_erp.linked_return_posting import reverse_return",
+        "from ccpcerp.ccpc_erp.linked_return_policy import ReturnPolicyError",
+        "frappe.init('ci-cross.localhost',sites_path='.')",
+        "frappe.connect()",
+        "try:",
+        "    assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]",
+        "    frappe.set_user(sys.argv[6])",
+        "    assert frappe.db.count('CCPC Material Return Reversal',{'material_return':sys.argv[5]})==0",
+        "    print('CCPC_REVERSAL_RACE_READY:'+str(frappe.db.sql('SELECT CONNECTION_ID()')[0][0]),flush=True)",
+        "    try:",
+        "        reverse_return(sys.argv[2],sys.argv[3],sys.argv[4],sys.argv[5],'ci-reversal-race-loser','Synthetic competing reversal')",
+        "    except frappe.QueryDeadlockError as exc:",
+        "        cause=exc.__cause__",
+        "        assert cause is not None and cause.args[0]==1020 and 'tabWithdrawal Slip' in str(cause),str(exc)",
+        "        frappe.db.rollback()",
+        "    except ReturnPolicyError as exc:",
+        "        assert 'already reversed' in str(exc),str(exc)",
+        "        frappe.db.rollback()",
+        "    else:",
+        "        frappe.db.rollback()",
+        "        raise AssertionError('Competing reversal accepted')",
+        "    assert frappe.db.count('CCPC Material Return Reversal',{'material_return':sys.argv[5]})==1",
+        "    frappe.db.rollback()",
+        "    try:",
+        "        reverse_return(sys.argv[2],sys.argv[3],sys.argv[4],sys.argv[5],'ci-reversal-race-loser','Synthetic fresh retry')",
+        "    except ReturnPolicyError as exc:",
+        "        assert 'already reversed' in str(exc),str(exc)",
+        "        frappe.db.rollback()",
+        "    else:",
+        "        frappe.db.rollback()",
+        "        raise AssertionError('Fresh duplicate reversal accepted')",
+        "    print('CCPC_REVERSAL_RACE_LOSER_AND_RETRY_REJECTED',flush=True)",
+        "finally:",
+        "    frappe.destroy()"
+    ])
+    competitor=None
+    frappe.set_user(race_peer)
+    try:
+        assert reverse_return(target_slip,target_issue,target_row,target_return,reverse_id,'Synthetic successful retry')==reverse_id
+        competitor=subprocess.Popen([sys.executable,'-B','-c',reversal_race_code,sys.argv[1],target_slip,target_issue,target_row,target_return,reversal_peer],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        deadline=time.monotonic()+30
+        connection_id=None
+        while time.monotonic()<deadline:
+            if not select.select([competitor.stdout],[],[],1)[0]:
+                continue
+            line=competitor.stdout.readline()
+            if line.startswith('CCPC_REVERSAL_RACE_READY:'):
+                connection_id=int(line.split(':',1)[1])
+                break
+            if not line:
+                break
+        assert connection_id is not None,'Reversal competitor did not reach pre-commit read'
+        assert connection_id!=frappe.db.sql('SELECT CONNECTION_ID()')[0][0]
+        blocked=False
+        deadline=time.monotonic()+20
+        while time.monotonic()<deadline:
+            for process in frappe.db.sql('SHOW FULL PROCESSLIST',as_dict=True):
+                query=process.get('Info') or ''
+                if int(process.get('Id') or 0)==connection_id and 'tabWithdrawal Slip' in query and 'FOR UPDATE' in query.upper():
+                    blocked=True
+                    break
+            if blocked:
+                break
+            assert competitor.poll() is None,'Reversal peer exited before lock contention'
+            time.sleep(0.1)
+        assert blocked,'No observed reversal row-lock contention'
+        print('CCPC_REVERSAL_RACE_LOCK_OBSERVED',flush=True)
+        frappe.db.commit()
+        output,errors=competitor.communicate(timeout=45)
+        print(chr(10).join(line for line in output.splitlines() if line.startswith('CCPC_REVERSAL_RACE_')),flush=True)
+        assert competitor.returncode==0 and 'CCPC_REVERSAL_RACE_LOSER_AND_RETRY_REJECTED' in output.splitlines(),('Reversal competitor failed',competitor.returncode,errors[-1200:])
+    finally:
+        if competitor is not None and competitor.poll() is None:
+            competitor.kill()
+            competitor.communicate()
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert frappe.db.count('CCPC Material Return Reversal')==2
+    assert frappe.db.count('CCPC Material Return Reversal',{'material_return':target_return})==1
+    assert not frappe.db.exists('CCPC Material Return Reversal','ci-reversal-race-loser')
+    assert not frappe.db.count('Stock Entry',{'remarks':'Controlled CCPC material return reversal: ci-reversal-race-loser'})
+    result_reversal=frappe.get_doc('CCPC Material Return Reversal',reverse_id)
+    assert result_reversal.reversed_by==race_peer and result_reversal.reversed_qty==1 and result_reversal.reversed_cost_cents==12500
+    assert target_before==frappe.get_doc('CCPC Material Return',target_return).as_dict()
+    assert frappe.db.get_value('Stock Entry',target_evidence.receipt,'docstatus')==1
+    assert frappe.db.get_value('Stock Entry',result_reversal.compensation,'docstatus')==1
+    totals=frappe.db.get_value('Withdrawal Slip Item',target_child,['issued_qty','returned_qty','net_used_qty'],as_dict=True)
+    assert flt(totals.issued_qty)==1 and flt(totals.returned_qty)==0 and flt(totals.net_used_qty)==1
+    sl=frappe.get_all('Stock Ledger Entry',filters={'voucher_no':result_reversal.compensation,'is_cancelled':0},fields=['actual_qty','stock_value_difference'])
+    assert len(sl)==1 and flt(sl[0].actual_qty,6)==-1 and flt(sl[0].stock_value_difference,2)==-125
+    gl=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':result_reversal.compensation,'is_cancelled':0},fields=['account','debit','credit','company','department','cost_center'])
+    assert gl and all(g.company==company for g in gl)
+    assert flt(sum(g.debit for g in gl),2)==125 and flt(sum(g.credit for g in gl),2)==125
+    assert flt(sum(g.debit-g.credit for g in gl if g.account==account and g.department==dep and g.cost_center==center),2)==125
+    balance=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(balance.actual_qty,6)==19 and flt(balance.valuation_rate,6)==125 and flt(balance.stock_value,2)==2375,dict(balance)
+    print('CCPC_REVERSAL_CONCURRENCY_AND_RETRY_PASS: one committed compensation, quantity=19 value=2375 expense debit125',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -1961,6 +2115,8 @@ finally:
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
                     need(any(line.startswith("CCPC_LINKED_REISSUE_PASS:") for line in result.stdout.splitlines()),"Linked reissue after cancellation failed")
+                    need("CCPC_REVERSAL_TRANSACTION_ROLLBACK_PASS" in result.stdout.splitlines(),"Reversal rollback failed")
+                    need(any(line.startswith("CCPC_REVERSAL_CONCURRENCY_AND_RETRY_PASS:") for line in result.stdout.splitlines()),"Reversal concurrency or retry failed")
                     need(any(line.startswith("CCPC_RETURN_REVERSAL_POSTING_PASS:") for line in result.stdout.splitlines()),"Return reversal posting failed")
                     need(any(line.startswith("CCPC_RETURN_REVERSAL_RESTORE_ALLOWANCE_PASS:") for line in result.stdout.splitlines()),"Return reversal allowance failed")
                     need(any(line.startswith("CCPC_RETURN_REVERSAL_COST_MISMATCH_PASS:") for line in result.stdout.splitlines()),"Return reversal cost mismatch protection failed")
