@@ -1026,7 +1026,8 @@ try:
     # voucher shapes. These are unit-style probes, not native cancellation tests.
     from ccpcerp.ccpc_erp.moving_average_cancel_bin import reconcile_latest_issue_bin
     plain=frappe._dict(item_code=item.name,s_warehouse=warehouse,t_warehouse=None)
-    cases=[frappe._dict(docstatus=1,purpose='Material Issue',items=[plain]),frappe._dict(docstatus=2,purpose='Material Receipt',items=[plain]),frappe._dict(docstatus=2,purpose='Material Issue',items=[plain,plain]),frappe._dict(docstatus=2,purpose='Material Issue',items=[frappe._dict(item_code=item.name,s_warehouse=None,t_warehouse=warehouse)])]
+    from types import SimpleNamespace
+    cases=[SimpleNamespace(docstatus=1,purpose='Material Issue',items=[plain]),SimpleNamespace(docstatus=2,purpose='Material Receipt',items=[plain]),SimpleNamespace(docstatus=2,purpose='Material Issue',items=[plain,plain]),SimpleNamespace(docstatus=2,purpose='Material Issue',items=[frappe._dict(item_code=item.name,s_warehouse=None,t_warehouse=warehouse)])]
     with patch.object(frappe.db,'sql',side_effect=AssertionError('Excluded shape queried ledger')),patch.object(frappe.db,'set_value',side_effect=AssertionError('Excluded shape modified database')):
         for excluded in cases:
             reconcile_latest_issue_bin(excluded)
