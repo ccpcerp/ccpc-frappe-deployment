@@ -307,7 +307,7 @@ jobs:
           node --check "$script"
           node scripts/background_manager/ci-runtime/test_withdrawal_return_dialogs.cjs "$script"
 
-      - name: Restore ERPNext databases and verify return interface and authenticated business operations
+      - name: Restore ERPNext databases and verify session-cookie authentication and native CSRF
         env:
           CCPC_CI_DB_ID: ${{ job.services.mariadb.id }}
         run: |
