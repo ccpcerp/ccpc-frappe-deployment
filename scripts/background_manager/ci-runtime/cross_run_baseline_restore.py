@@ -846,6 +846,67 @@ try:
     rollback_slip.reload()
     assert rollback_slip.status=='Fully Issued' and flt(rollback_slip.items[0].returned_qty)==0 and flt(rollback_slip.items[0].net_used_qty)==1
     print('CCPC_NATIVE_RETURN_ACCOUNTING_CONTROL_PASS: quantity=15 value=1875 expense credit=125; linked return not implemented',flush=True)
+    # The existing Phase 1 release explicitly forbids cross-Company posting.
+    # Use a real second-Company department and a real approved review state.
+    frappe.set_user('ci-preparer@example.invalid')
+    try:
+        cross=withdrawal(1)
+        cross.requesting_company=other
+        cross.department=other_dep
+        cross.equipment=None
+        cross.work_for_department=other_dep
+        cross.insert()
+        cross=apply_workflow(cross.as_dict(),'Approve & Send to Stockroom')
+        frappe.db.commit()
+        frappe.set_user(issuer)
+        cross=apply_workflow(cross.as_dict(),'Start Review')
+        cross.received_by='Synthetic cross-company receiver'
+        cross.save()
+        frappe.db.commit()
+    finally:
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert cross.company==company and cross.requesting_company==other
+    def cross_snapshot():
+        return {
+            'vouchers':frappe.get_all('Stock Entry',fields=['name','company','docstatus','withdrawal_slip'],order_by='name'),
+            'sle':frappe.get_all('Stock Ledger Entry',fields=['name','company','voucher_no','actual_qty','stock_value_difference','is_cancelled'],order_by='name'),
+            'gl':frappe.get_all('GL Entry',fields=['name','company','voucher_no','account','debit','credit','is_cancelled'],order_by='name'),
+            'bins':frappe.get_all('Bin',fields=['name','item_code','warehouse','actual_qty','valuation_rate','stock_value'],order_by='name'),
+            'slip':frappe.get_doc('Withdrawal Slip',cross.name).as_dict()
+        }
+    baseline_cross=cross_snapshot()
+    frappe.db.rollback()
+    frappe.set_user(issuer)
+    try:
+        try:
+            issue_withdrawal_slip(cross.name)
+        except frappe.PermissionError as exc:
+            assert 'issuing and requesting Companies match' in str(exc),str(exc)
+            frappe.db.rollback()
+        else:
+            raise AssertionError('Cross-Company issue accepted outside release scope')
+        bad=frappe.get_doc(dict(doctype='Stock Entry',stock_entry_type='Material Issue',purpose='Material Issue',company=company,withdrawal_slip=cross.name,items=[dict(item_code=item.name,s_warehouse=warehouse,qty=1,withdrawal_slip_item=cross.items[0].name)]))
+        try:
+            validate_withdrawal_slip_stock_entry(bad,'validate')
+        except frappe.PermissionError as exc:
+            assert 'issuing and requesting Companies match' in str(exc),str(exc)
+            frappe.db.rollback()
+        else:
+            raise AssertionError('Direct cross-Company voucher validation accepted')
+    finally:
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert baseline_cross==cross_snapshot(),'Cross-Company rejection changed transaction state'
+    assert not frappe.db.count('Stock Entry',{'withdrawal_slip':cross.name})
+    from ccpcerp.ccpc_erp.phase1_release_scope import require_billing_disabled,Phase1ScopeError
+    try:
+        require_billing_disabled()
+    except Phase1ScopeError as exc:
+        assert 'intercompany material billing is disabled' in str(exc)
+    else:
+        raise AssertionError('Billing release gate unexpectedly open')
+    print('CCPC_INTERCOMPANY_SCOPE_REJECTION_PASS: both company ledgers and stock unchanged',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -855,9 +916,12 @@ finally:
                     if result.returncode:
                         print("CCPC install exception class: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",result.stderr)[-1:]),flush=True)
                         print("CCPC install diagnostic: "+result.stderr[-4000:],flush=True)
-                    need(result.returncode==0 and "CCPC_SITE_INSTALL_PASS" in result.stdout.splitlines(),"Native CCPC site installation failed")
+                    need(snapshot(DATABASES[1])==second,"Second database changed during CCPC business probes")
+                    print("PASS: second database remained unchanged after business probes, including failure paths",flush=True)
+                    need(result.returncode==0 and "CCPC_SITE_INSTALL_PASS" in result.stdout.splitlines(),"CCPC business integration failed; inspect individual markers")
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
+                    need(any(line.startswith("CCPC_INTERCOMPANY_SCOPE_REJECTION_PASS:") for line in result.stdout.splitlines()),"Intercompany release boundary probe failed")
                     need("CCPC_UNSUPPORTED_LINKED_RECEIPT_REJECTED_PASS" in result.stdout.splitlines(),"Unsupported linked receipt scope probe failed")
                     need(any(line.startswith("CCPC_NATIVE_RETURN_ACCOUNTING_CONTROL_PASS:") for line in result.stdout.splitlines()),"Native return accounting control failed")
                     need("CCPC_POSTING_FAILURE_ROLLBACK_PASS" in result.stdout.splitlines(),"Posting failure rollback probe failed")
