@@ -496,6 +496,51 @@ try:
     assert frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},'actual_qty')==20
     assert flt(frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},'stock_value'),2)==2500
     print('CCPC_UNSIGNED_MAPPING_ISSUE_REJECTED_PASS',flush=True)
+    # Synthetic Finance actors with explicit Company-scoped permission, not Stockroom.
+    from ccpcerp.ccpc_erp.bc_mapping_workflow import propose_mapping, get_mapping_review, approve_mapping
+    from ccpcerp.ccpc_erp.bc_finance_evidence import sign_mapping_decision
+    maker='ci-finance-maker@example.invalid'
+    checker='ci-finance-checker@example.invalid'
+    for email,role in [(maker,'CCPC Mapping Preparer'),(checker,'CCPC Accounting Mapping Approver')]:
+        user=frappe.get_doc(dict(doctype='User',email=email,first_name=email.split('@')[0],enabled=1,user_type='System User',send_welcome_email=0,roles=[dict(role=role)]))
+        user.insert()
+        frappe.get_doc(dict(doctype='User Permission',user=email,allow='Company',for_value=company,apply_to_all_doctypes=1)).insert()
+        assert role in frappe.get_roles(email) and 'Stockroom Personnel' not in frappe.get_roles(email)
+    account=frappe.db.get_value('Company',company,'stock_adjustment_account')
+    center=frappe.db.get_value('Company',company,'cost_center')
+    assert account and center
+    assert frappe.db.get_value('Account',account,'root_type')=='Expense'
+    frappe.db.commit()
+    approved={}
+    for kind,source,value in [('Expense',item.item_group,account),('Center',dep,center)]:
+        frappe.set_user(maker)
+        try:
+            proposal=propose_mapping(kind,company,source,value)
+            assert proposal['state']=='Draft'
+            frappe.db.commit()
+            frappe.set_user(checker)
+            review=get_mapping_review(kind,proposal['name'])
+            assert review['owner']==maker and review['value']==value and review['company']==company and review['state']=='Draft'
+            signed=sign_mapping_decision(kind,proposal['name'],review['modified'],'Approve')
+            assert signed['state']=='Signed'
+            frappe.db.commit()
+            rev_dt='CCPC '+kind+' Mapping Revision'
+            assert frappe.db.get_value(rev_dt,proposal['name'],'approval_state')=='Draft'
+            assert not frappe.db.exists('CCPC Mapping Decision Use',{'decision':signed['name']})
+            result=approve_mapping(kind,proposal['name'],review['modified'],signed['name'])
+            assert result['state']=='Approved' and result['approved_by']==checker
+            frappe.db.commit()
+            assert frappe.db.count('CCPC Mapping Decision Use',{'decision':signed['name']})==1
+            assert frappe.db.get_value(rev_dt,proposal['name'],'approval_reference')==signed['name']
+            approved[kind]=proposal['name']
+            print('CCPC_SIGNED_'+kind.upper()+'_MAPPING_PASS',flush=True)
+        finally:
+            frappe.set_user('Administrator')
+            frappe.db.rollback()
+    assert len(approved)==2
+    assert frappe.db.count('Stock Entry',{'withdrawal_slip':linked.name})==0
+    assert frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},'actual_qty')==20
+    print('CCPC_SIGNED_FINANCE_MAPPINGS_PASS',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -507,6 +552,7 @@ finally:
                         print("CCPC install diagnostic: "+result.stderr[-4000:],flush=True)
                     need(result.returncode==0 and "CCPC_SITE_INSTALL_PASS" in result.stdout.splitlines(),"Native CCPC site installation failed")
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
+                    need("CCPC_SIGNED_FINANCE_MAPPINGS_PASS" in result.stdout.splitlines(),"Signed Finance mappings probe failed")
                     need("CCPC_UNSIGNED_MAPPING_ISSUE_REJECTED_PASS" in result.stdout.splitlines(),"Unsigned mapping issue rejection probe failed")
                     need("CCPC_NAMED_ISSUER_GUARDS_PASS" in result.stdout.splitlines(),"Named issuer guard probe failed")
                     need(any(line.startswith("CCPC_NATIVE_CANCEL_PASS:") for line in result.stdout.splitlines()),"Native cancellation probe failed")
