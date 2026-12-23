@@ -590,6 +590,160 @@ def billing_authority(state_path):
     print("CCPC_INTERCOMPANY_AUTHORITY_PASS: 5 positive and 18 negative checks; financial records unchanged; release gates disabled", flush=True)
 
 
+def cross_company_issue(state_path):
+    from frappe.model.workflow import apply_workflow
+    from frappe.utils import flt
+    from ccpcerp.ccpc_erp.intercompany_issue_scope import require_issue_scope
+    from ccpcerp.ccpc_erp.withdrawal_slip_stock import issue_withdrawal_slip
+    from ccpcerp.ccpc_erp.phase1_release_scope import require_billing_disabled, Phase1ScopeError
+    state = json.loads(state_path.read_text())
+    issuing, requesting = state["company"], "CI Synthetic Beta"
+    issuer, preparer = "ci-issuer@example.invalid", "ci-preparer@example.invalid"
+    departments = frappe.get_all("Department", filters={"company":requesting,"is_group":0,"disabled":0}, pluck="name")
+    assert departments
+    buyer_department = sorted(departments)[0]
+    key = "ccpc_intercompany_issue_review_pairs"
+    assert not frappe.conf.get(key), "Unexpected existing review scope"
+    for actor in (issuer, preparer):
+        for company in (issuing, requesting):
+            filters = {"user":actor,"allow":"Company","for_value":company,"apply_to_all_doctypes":1}
+            if not frappe.db.exists("User Permission", filters):
+                frappe.get_doc(dict(doctype="User Permission", **filters)).insert()
+    frappe.db.commit()
+    frappe.set_user(preparer)
+    try:
+        slip = frappe.get_doc(dict(doctype="Withdrawal Slip",requestor="Synthetic cross-company requester",
+            company=issuing,requesting_company=requesting,department=buyer_department,
+            work_for_department=state["department"],source_warehouse=state["warehouse"],
+            physical_location="Synthetic plant",purpose="Synthetic cross-company maintenance",
+            items=[dict(item_code=state["item"],requested_qty=2)])).insert()
+        assert not slip.equipment and not slip.job_order
+        slip = apply_workflow(slip.as_dict(),"Approve & Send to Stockroom")
+        assert slip.status=="Approved"
+        frappe.db.commit()
+        frappe.set_user(issuer)
+        slip=apply_workflow(slip.as_dict(),"Start Review")
+        assert slip.status=="Stockroom Review"
+        slip.received_by="Synthetic cross-company receiver"
+        slip.save()
+        frappe.db.commit()
+    finally:
+        frappe.db.rollback()
+        frappe.set_user("Administrator")
+        frappe.db.rollback()
+
+    def financial_snapshot():
+        records=snapshot()
+        for dt in ("CCPC Material Return","CCPC Material Return Reversal",
+                   "Intercompany Material Billing Batch","Sales Invoice","Purchase Invoice"):
+            records[dt]=frappe.get_all(dt,fields=["*"],order_by="name")
+        return normalize(records)
+
+    before=financial_snapshot()
+    frappe.db.rollback()
+    def denied(operation, reason):
+        frappe.set_user(issuer)
+        try:
+            try:
+                operation()
+            except frappe.PermissionError as exc:
+                assert reason in str(exc),(reason,str(exc))
+            else:
+                raise AssertionError("Unauthorized cross-company issue accepted")
+        finally:
+            frappe.db.rollback()
+            frappe.set_user("Administrator")
+            frappe.db.rollback()
+
+    # Actual endpoint must remain disabled unless the exact direction is opted in.
+    denied(lambda:issue_withdrawal_slip(slip.name),"disabled for this Company pair")
+    frappe.conf[key]=[[requesting,issuing]]
+    denied(lambda:issue_withdrawal_slip(slip.name),"disabled for this Company pair")
+    frappe.conf[key]=[[issuing,requesting]]
+    grant=frappe.db.get_value("User Permission",{"user":issuer,"allow":"Company","for_value":requesting},"name")
+    assert grant
+    frappe.delete_doc("User Permission",grant)
+    frappe.db.commit()
+    denied(lambda:require_issue_scope(frappe.get_doc("Withdrawal Slip",slip.name)),"both Companies required")
+    frappe.get_doc(dict(doctype="User Permission",user=issuer,allow="Company",
+        for_value=requesting,apply_to_all_doctypes=1)).insert()
+    frappe.db.commit()
+    assert financial_snapshot()==before
+    frappe.db.rollback()
+
+    # The opt-in is only an in-process disposable fixture value; no site
+    # config file or production flags are changed. No billing code enabled.
+    frappe.set_user(issuer)
+    try:
+        result=issue_withdrawal_slip(slip.name)
+        assert result["submitted"]==1
+        frappe.db.commit()
+    finally:
+        frappe.db.rollback()
+        frappe.set_user("Administrator")
+        frappe.db.rollback()
+        frappe.conf.pop(key,None)
+    voucher=frappe.get_doc("Stock Entry",result["name"])
+    assert voucher.docstatus==1 and voucher.company==issuing and voucher.withdrawal_slip==slip.name
+    assert voucher.department==state["department"] and voucher.withdrawal_slip_issued_by==issuer
+    assert len(voucher.items)==1
+    row=voucher.items[0]
+    assert row.withdrawal_slip_item==slip.items[0].name and row.department==state["department"]
+    assert row.expense_account==state["account"] and row.cost_center==state["center"]
+    assert row.ccpc_expense_mapping_revision==state["approved"]["Expense"]
+    assert row.ccpc_center_mapping_revision==state["approved"]["Center"]
+    assert flt(row.transfer_qty,6)==2
+    sle=frappe.get_all("Stock Ledger Entry",filters={"voucher_no":voucher.name,"is_cancelled":0},
+        fields=["company","warehouse","item_code","actual_qty","stock_value_difference"])
+    assert len(sle)==1 and sle[0].company==issuing and sle[0].warehouse==state["warehouse"]
+    assert sle[0].item_code==state["item"] and flt(sle[0].actual_qty,6)==-2 and flt(sle[0].stock_value_difference,2)==-250
+    gl=frappe.get_all("GL Entry",filters={"voucher_type":"Stock Entry","voucher_no":voucher.name,"is_cancelled":0},
+        fields=["account","company","debit","credit","department","cost_center"])
+    assert gl and all(g.company==issuing for g in gl)
+    assert flt(sum(g.debit for g in gl),2)==250 and flt(sum(g.credit for g in gl),2)==250
+    expense=[g for g in gl if g.account==state["account"]]
+    assert expense and all(g.department==state["department"] and g.cost_center==state["center"] for g in expense)
+    assert flt(sum(g.debit-g.credit for g in expense),2)==250
+    balance=frappe.db.get_value("Bin",{"item_code":state["item"],"warehouse":state["warehouse"]},
+        ["actual_qty","valuation_rate","stock_value"],as_dict=True)
+    assert (flt(balance.actual_qty,6),flt(balance.valuation_rate,6),flt(balance.stock_value,2))==(15,125,1875)
+    slip.reload()
+    assert slip.status=="Fully Issued" and slip.requesting_company==requesting and slip.department==buyer_department
+    assert (flt(slip.items[0].issued_qty),flt(slip.items[0].returned_qty),flt(slip.items[0].net_used_qty))==(2,0,2)
+    assert frappe.db.count("Stock Entry",{"withdrawal_slip":slip.name})==1
+    for dt in ("Intercompany Material Billing Batch","Sales Invoice","Purchase Invoice","CCPC Material Return","CCPC Material Return Reversal",
+               "CCPC Expense Mapping Revision","CCPC Center Mapping Revision","CCPC Mapping Decision Use"):
+        assert normalize(frappe.get_all(dt,fields=["*"],order_by="name"))==before[dt],dt
+    for dt in ("GL Entry","Stock Ledger Entry"):
+        original=[row for row in before[dt] if row["company"]==requesting]
+        assert normalize(frappe.get_all(dt,filters={"company":requesting},fields=["*"],order_by="name"))==original
+    after=financial_snapshot()
+    frappe.db.rollback()
+    frappe.conf[key]=[[issuing,requesting]]
+    frappe.set_user(issuer)
+    try:
+        try:
+            issue_withdrawal_slip(slip.name)
+        except frappe.ValidationError as exc:
+            assert "must be in Stockroom Review" in str(exc) or "already has a submitted" in str(exc),str(exc)
+        else:
+            raise AssertionError("Duplicate cross-company issue accepted")
+    finally:
+        frappe.db.rollback()
+        frappe.set_user("Administrator")
+        frappe.db.rollback()
+        frappe.conf.pop(key,None)
+    assert financial_snapshot()==after
+    try:
+        require_billing_disabled()
+    except Phase1ScopeError:
+        pass
+    else:
+        raise AssertionError("Billing release gate weakened")
+    frappe.db.rollback()
+    print("CCPC_CROSS_COMPANY_ISSUE_PASS: issuer SLE/GL PHP250; requesting Company unchanged; stock15/125/1875; default scope and replay denied",flush=True)
+
+
 if __name__ == "__main__":
     import subprocess
     assert os.environ.get("GITHUB_ACTIONS") == "true"
@@ -597,12 +751,12 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
-    assert mode in ("seed", "upgrade", "billing-authority")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"29dc1ec7a1e7841802030217790744ee8a3f6b0b"}[mode])
+    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue")
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"cbeac037e5ae18b69d01c5f7f3e4c35c67c73b6e","cross-company-issue":"cbeac037e5ae18b69d01c5f7f3e4c35c67c73b6e"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
     try:
-        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority}[mode](state_path)
+        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue}[mode](state_path)
     finally:
         frappe.destroy()
