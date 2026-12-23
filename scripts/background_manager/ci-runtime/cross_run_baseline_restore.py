@@ -639,13 +639,30 @@ try:
         "    print('CCPC_RACE_READY:'+str(frappe.db.sql('SELECT CONNECTION_ID()')[0][0]),flush=True)",
         "    try:",
         "        issue_withdrawal_slip(sys.argv[2])",
+        "    except frappe.QueryDeadlockError as exc:",
+        "        cause=exc.__cause__",
+        "        assert cause is not None and cause.args[0]==1020 and 'tabWithdrawal Slip' in str(cause),str(exc)",
+        "        frappe.db.rollback()",
+        "        print('CCPC_RACE_STALE_SNAPSHOT_REJECTED',flush=True)",
         "    except frappe.ValidationError as exc:",
         "        assert any(s in str(exc) for s in ('changed during issuance','must be in Stockroom Review','already has a submitted')),str(exc)",
         "        frappe.db.rollback()",
-        "        print('CCPC_RACE_LOSER_REJECTED',flush=True)",
+        "        print('CCPC_RACE_APPLICATION_REJECTED',flush=True)",
         "    else:",
         "        frappe.db.rollback()",
         "        raise AssertionError('Competing issue unexpectedly accepted')",
+        "    assert frappe.db.get_value('Withdrawal Slip',sys.argv[2],'status')=='Fully Issued'",
+        "    assert frappe.db.count('Stock Entry',{'withdrawal_slip':sys.argv[2],'docstatus':1})==1",
+        "    frappe.db.rollback()",
+        "    try:",
+        "        issue_withdrawal_slip(sys.argv[2])",
+        "    except frappe.ValidationError as exc:",
+        "        assert any(s in str(exc) for s in ('must be in Stockroom Review','already has a submitted')),str(exc)",
+        "        frappe.db.rollback()",
+        "    else:",
+        "        frappe.db.rollback()",
+        "        raise AssertionError('Fresh transaction retry unexpectedly accepted')",
+        "    print('CCPC_RACE_LOSER_REJECTED',flush=True)",
         "finally:",
         "    frappe.destroy()"
     ])
@@ -684,6 +701,7 @@ try:
         print('CCPC_RACE_LOCK_CONTENTION_OBSERVED',flush=True)
         frappe.db.commit()
         output,errors=competitor.communicate(timeout=45)
+        print(chr(10).join(line for line in output.splitlines() if line.startswith('CCPC_RACE_')),flush=True)
         assert competitor.returncode==0 and 'CCPC_RACE_LOSER_REJECTED' in output.splitlines(),('Competing session failed',competitor.returncode,errors[-1200:])
     finally:
         if competitor is not None and competitor.poll() is None:
