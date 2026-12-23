@@ -307,8 +307,26 @@ jobs:
           node --check "$script"
           node scripts/background_manager/ci-runtime/test_withdrawal_return_dialogs.cjs "$script"
 
-      - name: Restore ERPNext databases and verify session-cookie authentication and native CSRF
+      - name: Compile real Frappe, ERPNext and CCPC Desk assets
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$BENCH_DIR"
+          bench build --production
+          test -s sites/assets/assets.json
+
+      - name: Install bounded Chromium browser test dependencies
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$BENCH_DIR/env/bin/python" -m pip install --timeout 20 --retries 1 playwright==1.56.0
+          "$BENCH_DIR/env/bin/python" -m playwright install chromium
+
+      - name: Restore ERPNext databases and verify actual Desk browser and financial transactions
         env:
           CCPC_CI_DB_ID: ${{ job.services.mariadb.id }}
+          CCPC_BROWSER_PROBE: ${{ github.workspace }}/scripts/background_manager/ci-runtime/test_withdrawal_returns_browser.py
         run: |
           python3 -I -B scripts/background_manager/ci-runtime/cross_run_baseline_restore.py "$RUNNER_TEMP/ccpc-cross-run-package"
