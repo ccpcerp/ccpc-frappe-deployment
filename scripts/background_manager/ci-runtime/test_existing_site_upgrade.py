@@ -744,6 +744,115 @@ def cross_company_issue(state_path):
     print("CCPC_CROSS_COMPANY_ISSUE_PASS: issuer SLE/GL PHP250; requesting Company unchanged; stock15/125/1875; default scope and replay denied",flush=True)
 
 
+def billing_source(state_path):
+    from datetime import timedelta
+    from frappe.utils import getdate
+    from ccpcerp.ccpc_erp.intercompany_billing_source import read_billing_source
+    from ccpcerp.ccpc_erp.linked_return_source import read_original_issue
+    from ccpcerp.ccpc_erp.linked_return_policy import ReturnPolicyError
+    from ccpcerp.ccpc_erp.phase1_release_scope import require_billing_disabled, Phase1ScopeError
+    state=json.loads(state_path.read_text())
+    issuing,requesting=state["company"],"CI Synthetic Beta"
+    maker="ci-billing-maker@example.invalid"
+    checker="ci-billing-checker@example.invalid"
+    # Previous authority rehearsal intentionally revoked the maker grant.
+    assert not frappe.db.exists("User Permission",{"user":maker,"allow":"Company","for_value":requesting})
+    frappe.get_doc(dict(doctype="User Permission",user=maker,allow="Company",
+        for_value=requesting,apply_to_all_doctypes=1)).insert()
+    frappe.db.commit()
+    slips=frappe.get_all("Withdrawal Slip",filters={"company":issuing,"requesting_company":requesting,"status":"Fully Issued"},pluck="name")
+    assert len(slips)==1
+    slip=frappe.get_doc("Withdrawal Slip",slips[0])
+    vouchers=frappe.get_all("Stock Entry",filters={"withdrawal_slip":slip.name,"docstatus":1},pluck="name")
+    assert len(vouchers)==1
+    voucher=frappe.get_doc("Stock Entry",vouchers[0])
+    assert len(voucher.items)==1
+    row=voucher.items[0]
+    day=getdate(voucher.posting_date)
+    args=(slip.name,voucher.name,row.name,issuing,requesting,day,day)
+    def protected():
+        data=snapshot()
+        for dt in ("CCPC Material Return","CCPC Material Return Reversal",
+                   "Intercompany Material Billing Batch","Intercompany Material Billing Item",
+                   "Sales Invoice","Purchase Invoice"):
+            data[dt]=frappe.get_all(dt,fields=["*"],order_by="name")
+        return normalize(data)
+    before=protected()
+    frappe.db.rollback()
+    frappe.set_user(maker)
+    try:
+        source=read_billing_source(*args)
+        assert (source.quantity,source.unit_cost_cents,source.cost_cents)==(2,12500,25000)
+        assert source.requesting_department==slip.department and source.issuing_department==state["department"]
+        assert source.item==state["item"] and source.posting_date==str(day)
+        assert source.expense_revision==state["approved"]["Expense"] and source.center_revision==state["approved"]["Center"]
+        assert read_billing_source(*args)==source
+    finally:
+        frappe.db.rollback()
+        frappe.set_user("Administrator")
+        frappe.db.rollback()
+    assert protected()==before
+    frappe.db.rollback()
+    rejected=0
+    def denied(operation,reason,actor=maker,mutate=None,kind=ReturnPolicyError):
+        nonlocal rejected
+        try:
+            if mutate:
+                mutate()
+            frappe.set_user(actor)
+            try:
+                operation()
+            except kind as exc:
+                assert reason in str(exc),(reason,str(exc))
+                rejected+=1
+            else:
+                raise AssertionError("Invalid billing source accepted: "+reason)
+        finally:
+            frappe.db.rollback()
+            frappe.set_user("Administrator")
+            frappe.db.rollback()
+        assert protected()==before
+        frappe.db.rollback()
+    denied(lambda:read_billing_source(*args),"required explicit role",actor=checker,kind=frappe.PermissionError)
+    denied(lambda:read_billing_source(*args),"named billing actor",actor="Administrator",kind=frappe.PermissionError)
+    denied(lambda:read_billing_source(*args[:3],requesting,issuing,day,day),"Original cross-company issued slip required")
+    denied(lambda:read_billing_source(*args[:5],day+timedelta(days=1),day+timedelta(days=1)),"outside billing period")
+    denied(lambda:read_original_issue(*args[:3]),"Original same-company issued slip required")
+    denied(lambda:read_billing_source(state["slip"],state["issue"],state["row"],issuing,requesting,day,day),"Original cross-company issued slip required")
+    denied(lambda:read_billing_source(*args),"detail rates or amounts differ",
+        mutate=lambda:frappe.db.set_value("Stock Entry Detail",row.name,"basic_amount",249,update_modified=False))
+    sle=frappe.db.get_value("Stock Ledger Entry",{"voucher_no":voucher.name,"is_cancelled":0},"name")
+    gl=frappe.db.get_value("GL Entry",{"voucher_no":voucher.name,"account":state["account"],"is_cancelled":0},"name")
+    assert sle and gl
+    frappe.db.rollback()
+    denied(lambda:read_billing_source(*args),"Original GL totals mismatch",
+        mutate=lambda:frappe.db.set_value("Stock Ledger Entry",sle,"stock_value_difference",-249,update_modified=False))
+    denied(lambda:read_billing_source(*args),"Original GL totals mismatch",
+        mutate=lambda:frappe.db.set_value("GL Entry",gl,"debit",249,update_modified=False))
+    denied(lambda:read_billing_source(*args),"Original issue tracking mismatch",
+        mutate=lambda:frappe.db.set_value("Withdrawal Slip Item",row.withdrawal_slip_item,"issued_qty",1,update_modified=False))
+    denied(lambda:read_billing_source(*args),"Billing Department ownership or eligibility mismatch",
+        mutate=lambda:frappe.db.set_value("Withdrawal Slip",slip.name,"department",state["department"],update_modified=False))
+    def claim():
+        # Deliberate orphaned claim in uncommitted disposable test only.
+        # Even an orphan or cancelled parent must block reuse until correction policy.
+        child=frappe.get_doc(dict(doctype="Intercompany Material Billing Item",name="ci-source-claim",
+            parent="ci-orphan-claim",parenttype="Intercompany Material Billing Batch",parentfield="items",
+            stock_entry_detail=row.name,stock_entry=voucher.name,withdrawal_slip=slip.name,
+            withdrawal_slip_item=row.withdrawal_slip_item,item_code=row.item_code,
+            stock_uom=row.stock_uom,posting_date=day,quantity=2,frozen_basic_rate=125,frozen_basic_amount=250))
+        child.db_insert()
+    denied(lambda:read_billing_source(*args),"already claimed by a billing batch",mutate=claim)
+    assert rejected==12
+    try:
+        require_billing_disabled()
+    except Phase1ScopeError:
+        pass
+    else:
+        raise AssertionError("Billing release gate weakened")
+    print("CCPC_BILLING_SOURCE_EVIDENCE_PASS: PHP250 original ledger cost, 12 negative checks, no financial or claim writes",flush=True)
+
+
 if __name__ == "__main__":
     import subprocess
     assert os.environ.get("GITHUB_ACTIONS") == "true"
@@ -751,12 +860,12 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
-    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"cbeac037e5ae18b69d01c5f7f3e4c35c67c73b6e","cross-company-issue":"cbeac037e5ae18b69d01c5f7f3e4c35c67c73b6e"}[mode])
+    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source")
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"b6979007d73db44a046ef561cbc57462a92c2a08","cross-company-issue":"b6979007d73db44a046ef561cbc57462a92c2a08","billing-source":"b6979007d73db44a046ef561cbc57462a92c2a08"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
     try:
-        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue}[mode](state_path)
+        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source}[mode](state_path)
     finally:
         frappe.destroy()
