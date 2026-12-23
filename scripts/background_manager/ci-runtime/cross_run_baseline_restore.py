@@ -964,6 +964,73 @@ try:
     frappe.db.commit()
     verify_linked_cancellation()
     print('CCPC_LINKED_CANCEL_POST_REPOST_PASS: quantity=15 value=1875 net GL zero and review status restored',flush=True)
+    # A cancelled voucher is historical evidence, not a duplicate active issue.
+    # A fresh named stockroom transaction may reissue the reviewed quantity.
+    def cancelled_history():
+        return {
+            'voucher':frappe.get_doc('Stock Entry',cancelled_issue).as_dict(),
+            'sle':frappe.get_all('Stock Ledger Entry',filters={'voucher_no':cancelled_issue},fields=['name','actual_qty','stock_value_difference','is_cancelled'],order_by='name'),
+            'gl':frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':cancelled_issue},fields=['name','account','debit','credit','is_cancelled','department','cost_center'],order_by='name')
+        }
+    historical=cancelled_history()
+    frappe.db.rollback()
+    frappe.set_user(peer)
+    try:
+        replacement=issue_withdrawal_slip(cancelled_slip.name)
+        assert replacement['submitted']==1 and replacement['name']!=cancelled_issue
+        frappe.db.commit()
+    finally:
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert historical==cancelled_history(),'Reissue altered cancelled voucher history'
+    statuses=frappe.get_all('Stock Entry',filters={'withdrawal_slip':cancelled_slip.name},fields=['name','docstatus'],order_by='name')
+    assert len(statuses)==2 and {r.name:r.docstatus for r in statuses}=={cancelled_issue:2,replacement['name']:1}
+    reissued=frappe.get_doc('Stock Entry',replacement['name'])
+    assert reissued.withdrawal_slip_issued_by==peer and reissued.department==dep
+    assert len(reissued.items)==1
+    assert reissued.items[0].withdrawal_slip_item==cancelled_slip.items[0].name
+    assert reissued.items[0].ccpc_expense_mapping_revision==approved['Expense']
+    assert reissued.items[0].ccpc_center_mapping_revision==approved['Center']
+    assert reissued.items[0].ccpc_equipment_at_issue==valid.name
+    cs=frappe.get_doc('Withdrawal Slip',cancelled_slip.name)
+    assert cs.status=='Fully Issued' and cs.issued_by==peer
+    assert flt(cs.items[0].issued_qty)==1 and flt(cs.items[0].net_used_qty)==1
+    current=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(current.actual_qty,6)==14 and flt(current.valuation_rate,6)==125 and flt(current.stock_value,2)==1750,dict(current)
+    ledger=frappe.get_all('Stock Ledger Entry',filters={'voucher_no':replacement['name'],'is_cancelled':0},fields=['actual_qty','stock_value_difference'])
+    assert len(ledger)==1 and flt(ledger[0].actual_qty,6)==-1 and flt(ledger[0].stock_value_difference,2)==-125
+    gl=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':replacement['name'],'is_cancelled':0},fields=['account','debit','credit','department','cost_center','company'])
+    assert gl and all(g.company==company for g in gl)
+    assert flt(sum(g.debit for g in gl),2)==125 and flt(sum(g.credit for g in gl),2)==125
+    assert flt(sum(g.debit-g.credit for g in gl if g.account==account and g.department==dep and g.cost_center==center),2)==125
+    frappe.db.rollback()
+    frappe.set_user(peer)
+    try:
+        try:
+            issue_withdrawal_slip(cancelled_slip.name)
+        except frappe.ValidationError as exc:
+            assert 'must be in Stockroom Review' in str(exc) or 'already has a submitted' in str(exc),str(exc)
+            frappe.db.rollback()
+        else:
+            raise AssertionError('Duplicate reissue accepted')
+    finally:
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert frappe.db.count('Stock Entry',{'withdrawal_slip':cancelled_slip.name})==2
+    assert historical==cancelled_history()
+    assert frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)==current
+    print('CCPC_LINKED_REISSUE_PASS: cancelled history preserved, one active replacement, quantity=14 value=1750 expense=125',flush=True)
+    # Direct scope guards: no database access or write for obviously excluded
+    # voucher shapes. These are unit-style probes, not native cancellation tests.
+    from ccpcerp.ccpc_erp.moving_average_cancel_bin import reconcile_latest_issue_bin
+    plain=frappe._dict(item_code=item.name,s_warehouse=warehouse,t_warehouse=None)
+    cases=[frappe._dict(docstatus=1,purpose='Material Issue',items=[plain]),frappe._dict(docstatus=2,purpose='Material Receipt',items=[plain]),frappe._dict(docstatus=2,purpose='Material Issue',items=[plain,plain]),frappe._dict(docstatus=2,purpose='Material Issue',items=[frappe._dict(item_code=item.name,s_warehouse=None,t_warehouse=warehouse)])]
+    with patch.object(frappe.db,'sql',side_effect=AssertionError('Excluded shape queried ledger')),patch.object(frappe.db,'set_value',side_effect=AssertionError('Excluded shape modified database')):
+        for excluded in cases:
+            reconcile_latest_issue_bin(excluded)
+    print('CCPC_CANCEL_SHAPE_SCOPE_GUARDS_PASS: 4 direct negative cases',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -978,6 +1045,8 @@ finally:
                     need(result.returncode==0 and "CCPC_SITE_INSTALL_PASS" in result.stdout.splitlines(),"CCPC business integration failed; inspect individual markers")
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
+                    need(any(line.startswith("CCPC_LINKED_REISSUE_PASS:") for line in result.stdout.splitlines()),"Linked reissue after cancellation failed")
+                    need(any(line.startswith("CCPC_CANCEL_SHAPE_SCOPE_GUARDS_PASS:") for line in result.stdout.splitlines()),"Cancellation scope guard failed")
                     need("CCPC_LINKED_CANCEL_ROLLBACK_PASS" in result.stdout.splitlines(),"Linked cancellation rollback probe failed")
                     need(any(line.startswith("CCPC_LINKED_CANCEL_POST_REPOST_PASS:") for line in result.stdout.splitlines()),"Linked cancellation integration failed")
                     need(any(line.startswith("CCPC_INTERCOMPANY_SCOPE_REJECTION_PASS:") for line in result.stdout.splitlines()),"Intercompany release boundary probe failed")
