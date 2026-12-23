@@ -179,7 +179,7 @@ finally:
                 need(sql("SELECT COUNT(*) FROM "+quote("tabUser"),DATABASES[1])=="0","Second database mutated")
                 print("PASS: actual cross-run Frappe accounts, HTTP authentication, Redis and executed background job; second database unchanged",flush=True)
                 if os.environ.get("CCPC_SITE_INSTALL_PROBE") == "1":
-                    need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="e7882b2f80e55b8b94bc6edfb13ed0381a335a90","CCPC pin mismatch")
+                    need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="d695323cdf02e24b660a4dfed5e0a15f6be80b20","CCPC pin mismatch")
                     install_probe="""import frappe,sys
 from frappe.installer import install_app
 frappe.init('ci-cross.localhost',sites_path='.')
@@ -204,6 +204,7 @@ try:
     hooks=frappe.get_doc_hooks().get('Stock Entry',{})
     for event,handler in [('validate','validate_withdrawal_slip_stock_entry'),('before_submit','validate_withdrawal_slip_stock_entry'),('on_submit','sync_withdrawal_slip_issue_status')]:
         assert 'ccpcerp.ccpc_erp.withdrawal_slip_stock.'+handler in hooks.get(event,[]),event
+    assert 'ccpcerp.ccpc_erp.moving_average_cancel_bin.reconcile_latest_issue_bin' in hooks.get('on_cancel',[])
     print('CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS',flush=True)
     assert set(frappe.get_installed_apps())=={'frappe','erpnext','ccpcerp'}
     for name in ('Equipment Registry','Withdrawal Slip','CCPC Expense Mapping Scope'):
@@ -386,6 +387,8 @@ try:
     # Cancellation forces native reposting; the disposable site's scheduler is disabled.
     before_repost=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
     print('CCPC_CANCEL_BEFORE_REPOST: '+str(dict(before_repost)),flush=True)
+    assert flt(before_repost.actual_qty,6)==20 and flt(before_repost.valuation_rate,6)==125 and flt(before_repost.stock_value,2)==2500,dict(before_repost)
+    print('CCPC_CANCEL_IMMEDIATE_BIN_RECONCILIATION_PASS',flush=True)
     from erpnext.stock.doctype.repost_item_valuation.repost_item_valuation import execute_reposting_entry, get_repost_item_valuation_entries
     processed=[]
     for attempt in range(10):
