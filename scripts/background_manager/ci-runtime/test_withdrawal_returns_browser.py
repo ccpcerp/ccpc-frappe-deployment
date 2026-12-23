@@ -104,11 +104,42 @@ def open_slip(browser, user):
     identity = context.request.get(base + "/api/method/frappe.auth.get_logged_user")
     diagnostic("session_status=" + str(identity.status))
     assert identity.status == 200 and identity.json()["message"] == user
-    page.on("pageerror", lambda error: diagnostic("browser_script_error"))
+    # Native setup can stop in a rejected promise or a jQuery callback without
+    # reaching the browser pageerror listener. Capture only bounded categories
+    # and source locations; never log raw console text or document data.
+    import re
+    def browser_error(label, value):
+        value = str(value)
+        kinds = ("TypeError", "ReferenceError", "SyntaxError", "EvalError",
+                 "RangeError", "SecurityError", "Error")
+        kind = next((k for k in kinds if k in value), "unknown")
+        hints = {"layout": "layout", "permissions": "rights_without_if_owner",
+                 "read_only": "set_read_only", "setup": "setup_std_layout",
+                 "script_manager": "ScriptManager", "frappe_missing": "frappe is not defined",
+                 "csp": "Content Security Policy", "eval_blocked": "unsafe-eval",
+                 "undefined": "undefined", "null": "null"}
+        flags = ",".join(k for k, marker in hints.items() if marker in value)
+        frames = re.findall(r"([A-Za-z0-9_.-]+\\.js):(\\d{1,7}):(\\d{1,7})", value)[:8]
+        locations = ",".join(":".join(frame) for frame in frames)
+        diagnostic(label + ":" + kind + ":" + flags + ":" + locations)
+
+    page.on("pageerror", lambda error: browser_error("browser_script_error", error))
+    def observe_console(message):
+        if message.type in ("error", "warning"):
+            browser_error("console_" + message.type, message.text)
+    page.on("console", observe_console)
+    page.add_init_script("""() => {
+        // Observation only; no preventDefault, no replacement of handlers.
+        window.addEventListener("unhandledrejection", event => {
+            const reason = event.reason;
+            console.error("CCPC_NATIVE_REJECTION", reason?.name || "Error",
+                reason?.stack || "");
+        });
+    }""")
     def observe_response(response):
         if response.status >= 400 and response.url.startswith(base + "/"):
             path = urlsplit(response.url).path
-            category = "asset" if path.startswith("/assets/") else "api" if path.startswith("/api/") else "page"
+            category = "asset" if path.startswith("/assets/") else "api" if path.startswith("/api/") else "socket" if path.startswith("/socket.io") else "file" if path.startswith("/files/") else "page"
             diagnostic("browser_response:" + category + ":" + str(response.status))
     page.on("response", observe_response)
     stage = "native Desk HTTP response"
@@ -137,6 +168,17 @@ def open_slip(browser, user):
             return {
                 standard_script_present: String(f.meta.__js || "").includes("add_material_return_buttons"),
                 refresh_handlers: (handlers.refresh || []).length,
+                setup_done: Boolean(f.setup_done),
+                page_present: Boolean(f.page),
+                layout_present: Boolean(f.layout),
+                script_manager_present: Boolean(f.script_manager),
+                client_read_permission: Boolean(f.perm?.[0]?.read),
+                client_write_permission: Boolean(f.perm?.[0]?.write),
+                docinfo_read_permission: Boolean(frappe.model.get_docinfo(f.doctype,d.name)?.permissions?.read),
+                boot_doctype_read_permission: Boolean(frappe.boot.user.can_read?.includes(f.doctype)),
+                meta_stockroom_read_permission: Boolean((f.meta.permissions || []).some(p => p.role === "Stockroom Personnel" && p.read && !p.if_owner)),
+                workflow_read_only: Boolean(f.read_only),
+                layout_override: Boolean(f.doctype_layout),
                 issued_status: ["Fully Issued", "Issued with Shortage"].includes(d.status),
                 same_company: Boolean(d.company && d.company === d.requesting_company),
                 single_row: (d.items || []).length === 1,
