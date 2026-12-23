@@ -179,7 +179,7 @@ finally:
                 need(sql("SELECT COUNT(*) FROM "+quote("tabUser"),DATABASES[1])=="0","Second database mutated")
                 print("PASS: actual cross-run Frappe accounts, HTTP authentication, Redis and executed background job; second database unchanged",flush=True)
                 if os.environ.get("CCPC_SITE_INSTALL_PROBE") == "1":
-                    need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="c3ecaa2d75de4b469ff12869e5b4ef78dcad9504","CCPC pin mismatch")
+                    need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="db834f285f85273aef2ba61fe2e1d08205d8a3fc","CCPC pin mismatch")
                     install_probe="""import frappe,sys
 from frappe.installer import install_app
 frappe.init('ci-cross.localhost',sites_path='.')
@@ -1733,6 +1733,82 @@ try:
     final_bin=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
     assert flt(final_bin.actual_qty,6)==20 and flt(final_bin.valuation_rate,6)==125 and flt(final_bin.stock_value,2)==2500,dict(final_bin)
     print('CCPC_CUMULATIVE_RETURN_CONCURRENCY_PASS: one final receipt, two total returns, net used zero, quantity=20 value=2500',flush=True)
+    # A normal document save may not forge quantities maintained by posting.
+    # All deliberate database corruption below is uncommitted in this disposable
+    # test database and rolled back; it is never a repair procedure.
+    def protection_snapshot():
+        state=return_snapshot()
+        state['race_slip']=frappe.get_doc('Withdrawal Slip',race.name).as_dict()
+        state['all_slips']=frappe.get_all('Withdrawal Slip',fields=['name','status'],order_by='name')
+        state['all_items']=frappe.get_all('Withdrawal Slip Item',fields=['name','parent','issued_qty','returned_qty','net_used_qty'],order_by='name')
+        return state
+    protected=protection_snapshot()
+    frappe.db.rollback()
+    for actor,field in [('Administrator','returned_qty'),(return_actor,'returned_qty'),('Administrator','both')]:
+        frappe.set_user(actor)
+        try:
+            edited=frappe.get_doc('Withdrawal Slip',race.name)
+            if field=='both':
+                edited.items[0].issued_qty=1
+            edited.items[0].returned_qty=1
+            try:
+                # Deliberately bypass permission checks to exercise the controller
+                # even for a privileged server-side document save.
+                edited.save(ignore_permissions=True)
+            except frappe.ValidationError as exc:
+                assert 'controlled by stock posting' in str(exc),str(exc)
+            else:
+                raise AssertionError('Forged persisted tracking accepted')
+        finally:
+            frappe.db.rollback()
+            frappe.set_user('Administrator')
+            frappe.db.rollback()
+        assert protected==protection_snapshot()
+        frappe.db.rollback()
+    fabricated=withdrawal(1)
+    fabricated.items[0].issued_qty=1
+    fabricated.items[0].returned_qty=1
+    try:
+        fabricated.insert(ignore_permissions=True)
+    except frappe.ValidationError as exc:
+        assert 'controlled by stock posting' in str(exc),str(exc)
+    else:
+        raise AssertionError('Fabricated new tracking accepted')
+    finally:
+        frappe.db.rollback()
+    assert protected==protection_snapshot()
+    frappe.db.rollback()
+    print('CCPC_POSTED_TRACKING_GUARD_PASS: three forged edits and one fabricated insert rejected',flush=True)
+    record_name=winning_return
+    receipt_name=frappe.db.get_value('CCPC Material Return',record_name,'receipt')
+    sle_name=frappe.get_value('Stock Ledger Entry',{'voucher_no':receipt_name,'is_cancelled':0},'name')
+    gl_name=frappe.get_value('GL Entry',{'voucher_type':'Stock Entry','voucher_no':receipt_name,'account':account,'is_cancelled':0},'name')
+    assert sle_name and gl_name
+    frappe.db.rollback()
+    cases=[
+        ('CCPC Material Return',record_name,{'returned_cost_cents':12499},'Prior return cost mismatch'),
+        ('CCPC Material Return',record_name,{'department':other_dep},'Prior return source provenance mismatch'),
+        ('Stock Ledger Entry',sle_name,{'stock_value_difference':124},'Return Stock Ledger mismatch'),
+        ('GL Entry',gl_name,{'credit':124},'Return GL totals mismatch'),
+        ('Withdrawal Slip Item',race_child,{'returned_qty':1,'net_used_qty':1},'Recorded return history does not match Withdrawal Slip tracking'),
+    ]
+    for dt,name,changes,reason in cases:
+        try:
+            frappe.db.set_value(dt,name,changes,update_modified=False)
+            frappe.set_user(return_actor)
+            try:
+                post_return(race.name,race_issue,race_row,1,'ci-corrupt-history-probe')
+            except ReturnPolicyError as exc:
+                assert reason in str(exc),(reason,str(exc))
+            else:
+                raise AssertionError('Inconsistent return history accepted: '+dt)
+        finally:
+            frappe.db.rollback()
+            frappe.set_user('Administrator')
+            frappe.db.rollback()
+        assert protected==protection_snapshot()
+        frappe.db.rollback()
+    print('CCPC_RETURN_HISTORY_INTEGRITY_PASS: five inconsistent history cases rejected and rolled back',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -1748,6 +1824,8 @@ finally:
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
                     need(any(line.startswith("CCPC_LINKED_REISSUE_PASS:") for line in result.stdout.splitlines()),"Linked reissue after cancellation failed")
+                    need(any(line.startswith("CCPC_POSTED_TRACKING_GUARD_PASS:") for line in result.stdout.splitlines()),"Posted tracking edit protection failed")
+                    need(any(line.startswith("CCPC_RETURN_HISTORY_INTEGRITY_PASS:") for line in result.stdout.splitlines()),"Return history integrity checks failed")
                     need(any(line.startswith("CCPC_CUMULATIVE_RETURN_CONCURRENCY_PASS:") for line in result.stdout.splitlines()),"Cumulative return concurrency failed")
                     need(any(line.startswith("CCPC_CUMULATIVE_RETURN_PASS:") for line in result.stdout.splitlines()),"Cumulative return integration failed")
                     need(any(line.startswith("CCPC_CONCURRENT_RETURN_PASS:") for line in result.stdout.splitlines()),"Concurrent return integration failed")
