@@ -2184,6 +2184,113 @@ try:
     balance=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
     assert flt(balance.actual_qty,6)==19 and flt(balance.valuation_rate,6)==125 and flt(balance.stock_value,2)==2375
     print('CCPC_RETURN_HTTP_INTEGRATION_PASS: authenticated return/reversal committed, nine denied requests, exact stock and GL',flush=True)
+    # Session-cookie WSGI requests use real login and native CSRF validation.
+    # Only token bootstrap is instrumented, because Desk assets are not built.
+    frappe.db.rollback()
+    session_code=chr(10).join([
+        "import frappe,sys,secrets",
+        "import frappe.app as app",
+        "from frappe.sessions import get_csrf_token",
+        "from frappe.utils.password import update_password",
+        "from werkzeug.test import Client",
+        "from werkzeug.wrappers import Response",
+        "from unittest.mock import patch",
+        "db,slip,good,peer,wrong=sys.argv[1:]",
+        "base='http://ci-cross.localhost'",
+        "prefix='/api/method/ccpcerp.ccpc_erp.linked_return_api.'",
+        "frappe.init('ci-cross.localhost',sites_path='.')",
+        "frappe.connect()",
+        "try:",
+        "    assert frappe.db.sql('SELECT DATABASE()')[0][0]==db",
+        "    assert not frappe.conf.ignore_csrf and not frappe.conf.get('allowed_referrers')",
+        "    passwords={actor:secrets.token_hex(24) for actor in (good,peer,wrong)}",
+        "    for actor,pwd in passwords.items():",
+        "        update_password(actor,pwd)",
+        "    frappe.db.commit()",
+        "finally:",
+        "    frappe.destroy()",
+        "clients={}",
+        "tokens={}",
+        "for actor in (good,peer,wrong):",
+        "    c=Client(app.application,Response,use_cookies=True)",
+        "    r=c.post('/api/method/login',base_url=base,data={'usr':actor,'pwd':passwords[actor]},buffered=True)",
+        "    assert r.status_code==200 and r.json['message']=='Logged In',('login',r.status_code)",
+        "    sid=c.get_cookie('sid',domain='ci-cross.localhost')",
+        "    assert sid is not None and sid.value not in ('','Guest')",
+        "    # No Desk assets in this bench. Bootstrap native CSRF exactly as Desk",
+        "    # does, within a real authenticated GET, then remove the test-only hook.",
+        "    original_init=app.init_request",
+        "    captured=[]",
+        "    def bootstrap(request):",
+        "        original_init(request)",
+        "        assert request.method=='GET' and frappe.session.user==actor",
+        "        assert frappe.session.sid==sid.value",
+        "        captured.append(get_csrf_token())",
+        "    with patch.object(app,'init_request',bootstrap):",
+        "        r=c.get('/api/method/frappe.auth.get_logged_user',base_url=base,buffered=True)",
+        "    assert r.status_code==200 and r.json['message']==actor",
+        "    assert len(captured)==1 and captured[0]",
+        "    clients[actor]=c",
+        "    tokens[actor]=captured[0]",
+        "assert len(set(tokens.values()))==3",
+        "def call(actor,method,payload,token='valid'):",
+        "    headers={'X-Requested-With':'XMLHttpRequest'}",
+        "    if token=='valid':",
+        "        headers['X-Frappe-CSRF-Token']=tokens[actor]",
+        "    elif token is not None:",
+        "        headers['X-Frappe-CSRF-Token']=token",
+        "    return clients[actor].post(prefix+method,base_url=base,data=payload,headers=headers,buffered=True)",
+        "def csrf_denied(response,label):",
+        "    assert response.status_code==400, (label,response.status_code)",
+        "    assert response.json.get('exc_type')=='CSRFTokenError',label",
+        "def denied(response,label):",
+        "    assert response.status_code in (403,417),(label,response.status_code)",
+        "ctx={'withdrawal_slip':slip}",
+        "r=call(good,'get_return_context',ctx)",
+        "assert r.status_code==200 and r.json['message']['remaining_qty']==1",
+        "payload=dict(ctx,requested_qty='1',request_id='ci-session-return-001')",
+        "csrf_denied(call(good,'submit_return',payload,None),'missing CSRF')",
+        "csrf_denied(call(good,'submit_return',payload,'invalid-token'),'wrong CSRF')",
+        "csrf_denied(call(good,'submit_return',payload,tokens[peer]),'other session CSRF')",
+        "denied(call(wrong,'submit_return',payload),'wrong Company')",
+        "r=call(good,'get_return_context',ctx)",
+        "assert r.status_code==200 and r.json['message']['remaining_qty']==1",
+        "r=call(good,'submit_return',payload)",
+        "assert r.status_code==200 and r.json['message']=={'name':'ci-session-return-001','submitted':1},('session return',r.status_code)",
+        "rev=dict(ctx,material_return='ci-session-return-001',request_id='ci-session-reversal-001',reason='Synthetic session reversal')",
+        "csrf_denied(call(peer,'submit_reversal',rev,None),'missing reversal CSRF')",
+        "csrf_denied(call(peer,'submit_reversal',rev,tokens[good]),'cross-session reversal CSRF')",
+        "denied(call(good,'submit_reversal',rev),'self reversal')",
+        "r=call(peer,'get_return_context',ctx)",
+        "assert r.status_code==200 and r.json['message']['remaining_qty']==0",
+        "assert any(x['name']=='ci-session-return-001' and x['can_reverse'] for x in r.json['message']['records'])",
+        "r=call(peer,'submit_reversal',rev)",
+        "assert r.status_code==200 and r.json['message']=={'name':'ci-session-reversal-001','submitted':1},('session reversal',r.status_code)",
+        "r=call(good,'get_return_context',ctx)",
+        "assert r.status_code==200 and r.json['message']['remaining_qty']==1",
+        "assert any(x['name']=='ci-session-return-001' and x['reversed'] for x in r.json['message']['records'])",
+        "print('CCPC_SESSION_CSRF_REQUESTS_PASS',flush=True)"
+    ])
+    session_result=subprocess.run([sys.executable,'-B','-c',session_code,sys.argv[1],target_slip,return_actor,race_peer,wrong_actor],capture_output=True,text=True,timeout=120)
+    assert session_result.returncode==0 and 'CCPC_SESSION_CSRF_REQUESTS_PASS' in session_result.stdout.splitlines(),('Session probe failed',session_result.returncode,session_result.stderr[-1500:])
+    frappe.db.rollback()
+    session_record=frappe.get_doc('CCPC Material Return','ci-session-return-001')
+    session_reverse=frappe.get_doc('CCPC Material Return Reversal','ci-session-reversal-001')
+    assert session_record.original_issue==target_issue and session_record.returned_by==return_actor
+    assert session_reverse.material_return==session_record.name and session_reverse.reversed_by==race_peer
+    assert frappe.db.count('CCPC Material Return')==8 and frappe.db.count('CCPC Material Return Reversal')==4
+    for voucher,qty,debit in [(session_record.receipt,1,-125),(session_reverse.compensation,-1,125)]:
+        assert frappe.db.get_value('Stock Entry',voucher,'docstatus')==1
+        ls=frappe.get_all('Stock Ledger Entry',filters={'voucher_no':voucher,'is_cancelled':0},fields=['actual_qty','stock_value_difference'])
+        assert len(ls)==1 and flt(ls[0].actual_qty,6)==qty and flt(ls[0].stock_value_difference,2)==qty*125
+        lg=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':voucher,'is_cancelled':0},fields=['account','debit','credit','department','cost_center'])
+        assert flt(sum(g.debit for g in lg),2)==125 and flt(sum(g.credit for g in lg),2)==125
+        assert flt(sum(g.debit-g.credit for g in lg if g.account==account and g.department==dep and g.cost_center==center),2)==debit
+    totals=frappe.db.get_value('Withdrawal Slip Item',target_child,['issued_qty','returned_qty','net_used_qty'],as_dict=True)
+    assert flt(totals.issued_qty)==1 and flt(totals.returned_qty)==0 and flt(totals.net_used_qty)==1
+    balance=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(balance.actual_qty,6)==19 and flt(balance.valuation_rate,6)==125 and flt(balance.stock_value,2)==2375
+    print('CCPC_SESSION_CSRF_INTEGRATION_PASS: 3 real logins, 5 CSRF denials, 2 permission denials, exact committed stock and GL',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -2204,6 +2311,7 @@ finally:
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
                     need(any(line.startswith("CCPC_LINKED_REISSUE_PASS:") for line in result.stdout.splitlines()),"Linked reissue after cancellation failed")
+                    need(any(line.startswith("CCPC_SESSION_CSRF_INTEGRATION_PASS:") for line in result.stdout.splitlines()),"Session CSRF integration failed")
                     need(any(line.startswith("CCPC_RETURN_HTTP_INTEGRATION_PASS:") for line in result.stdout.splitlines()),"Return HTTP integration failed")
                     need("CCPC_REVERSAL_TRANSACTION_ROLLBACK_PASS" in result.stdout.splitlines(),"Reversal rollback failed")
                     need(any(line.startswith("CCPC_REVERSAL_CONCURRENCY_AND_RETRY_PASS:") for line in result.stdout.splitlines()),"Reversal concurrency or retry failed")
