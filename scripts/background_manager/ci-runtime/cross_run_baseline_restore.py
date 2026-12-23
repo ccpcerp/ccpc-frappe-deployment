@@ -798,6 +798,54 @@ try:
     assert flt(sum(e.debit for e in rgl),2)==125 and flt(sum(e.credit for e in rgl),2)==125
     assert flt(sum(e.debit-e.credit for e in rgl if e.account==account and e.department==dep and e.cost_center==center),2)==125
     print('CCPC_POSTING_FAILURE_RETRY_PASS: quantity=14 value=1750 expense=125',flush=True)
+    # Current release allows only original linked Material Issues; no return
+    # workflow is implied by the tracking fields. Verify fail-closed scope.
+    from ccpcerp.ccpc_erp.withdrawal_slip_stock import validate_withdrawal_slip_stock_entry
+    frappe.set_user('ci-preparer@example.invalid')
+    try:
+        return_probe=withdrawal(1).insert()
+        return_probe=apply_workflow(return_probe.as_dict(),'Approve & Send to Stockroom')
+        frappe.db.commit()
+        frappe.set_user(issuer)
+        return_probe=apply_workflow(return_probe.as_dict(),'Start Review')
+        return_probe.received_by='Synthetic return scope receiver'
+        return_probe.save()
+        frappe.db.commit()
+        bad=frappe.get_doc(dict(doctype='Stock Entry',stock_entry_type='Material Receipt',purpose='Material Receipt',company=company,withdrawal_slip=return_probe.name,items=[dict(item_code=item.name,t_warehouse=warehouse,qty=1,basic_rate=125,withdrawal_slip_item=return_probe.items[0].name)]))
+        try:
+            validate_withdrawal_slip_stock_entry(bad,'validate')
+        except frappe.ValidationError as exc:
+            assert 'must use Material Issue' in str(exc),str(exc)
+            frappe.db.rollback()
+        else:
+            raise AssertionError('Unsupported linked receipt accepted')
+    finally:
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert not frappe.db.count('Stock Entry',{'withdrawal_slip':return_probe.name})
+    assert frappe.db.get_value('Withdrawal Slip',return_probe.name,'status')=='Stockroom Review'
+    assert frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)==rb
+    print('CCPC_UNSUPPORTED_LINKED_RECEIPT_REJECTED_PASS',flush=True)
+    # Independent native receipt control at the original issue cost, with
+    # mapped expense reversal. This is NOT a CCPC-linked physical return.
+    original=frappe.get_doc('Stock Entry',recovered_issue['name'])
+    assert flt(original.items[0].transfer_qty,6)==1
+    assert flt(original.items[0].basic_rate,6)==125
+    native_return=frappe.get_doc(dict(doctype='Stock Entry',stock_entry_type='Material Receipt',purpose='Material Receipt',company=company,department=dep,items=[dict(item_code=item.name,t_warehouse=warehouse,qty=1,basic_rate=125,expense_account=account,cost_center=center,department=dep)]))
+    native_return.insert()
+    native_return.submit()
+    frappe.db.commit()
+    assert not native_return.get('withdrawal_slip')
+    nr=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(nr.actual_qty,6)==15 and flt(nr.valuation_rate,6)==125 and flt(nr.stock_value,2)==1875,dict(nr)
+    ns=frappe.get_all('Stock Ledger Entry',filters={'voucher_no':native_return.name,'is_cancelled':0},fields=['actual_qty','stock_value_difference'])
+    assert len(ns)==1 and flt(ns[0].actual_qty,6)==1 and flt(ns[0].stock_value_difference,2)==125
+    ng=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':native_return.name,'is_cancelled':0},fields=['debit','credit','account','department','cost_center'])
+    assert flt(sum(e.debit for e in ng),2)==125 and flt(sum(e.credit for e in ng),2)==125
+    assert flt(sum(e.credit-e.debit for e in ng if e.account==account and e.department==dep and e.cost_center==center),2)==125
+    rollback_slip.reload()
+    assert rollback_slip.status=='Fully Issued' and flt(rollback_slip.items[0].returned_qty)==0 and flt(rollback_slip.items[0].net_used_qty)==1
+    print('CCPC_NATIVE_RETURN_ACCOUNTING_CONTROL_PASS: quantity=15 value=1875 expense credit=125; linked return not implemented',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -810,6 +858,8 @@ finally:
                     need(result.returncode==0 and "CCPC_SITE_INSTALL_PASS" in result.stdout.splitlines(),"Native CCPC site installation failed")
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
+                    need("CCPC_UNSUPPORTED_LINKED_RECEIPT_REJECTED_PASS" in result.stdout.splitlines(),"Unsupported linked receipt scope probe failed")
+                    need(any(line.startswith("CCPC_NATIVE_RETURN_ACCOUNTING_CONTROL_PASS:") for line in result.stdout.splitlines()),"Native return accounting control failed")
                     need("CCPC_POSTING_FAILURE_ROLLBACK_PASS" in result.stdout.splitlines(),"Posting failure rollback probe failed")
                     need(any(line.startswith("CCPC_POSTING_FAILURE_RETRY_PASS:") for line in result.stdout.splitlines()),"Posting failure recovery probe failed")
                     need(any(line.startswith("CCPC_CONCURRENT_ISSUE_PASS:") for line in result.stdout.splitlines()),"Concurrent issue probe failed")
