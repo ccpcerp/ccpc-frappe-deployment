@@ -2520,18 +2520,19 @@ finally:
                         # Evaluate the new intercompany authority module on the
                         # isolated upgrade database; never enable billing or
                         # cross-company issuance in the accepted release.
-                        authority="29dc1ec7a1e7841802030217790744ee8a3f6b0b"
+                        authority="cbeac037e5ae18b69d01c5f7f3e4c35c67c73b6e"
                         need(not subprocess.check_output(git+["status","--porcelain"],text=True).strip(),"Disposable app checkout is not clean")
                         subprocess.run(git+["fetch","--no-tags","--depth=1","https://github.com/ccpcerp/ccpcerp.git",authority],check=True,timeout=90)
                         need(subprocess.check_output(git+["rev-parse","FETCH_HEAD"],text=True).strip()==authority,"Billing authority pin mismatch")
                         try:
                             subprocess.run(git+["switch","--detach",authority],check=True,timeout=30)
                             upgrade_stage("billing-authority",("CCPC_INTERCOMPANY_AUTHORITY_PASS:",))
+                            upgrade_stage("cross-company-issue",("CCPC_CROSS_COMPANY_ISSUE_PASS:",))
                         finally:
                             subprocess.run(git+["switch","--detach",new],check=True,timeout=30)
                         need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==new,"Accepted candidate not restored")
                         need(snapshot(DATABASES[1])==second,"Authority probe changed independent control database")
-                        print("PASS: intercompany authority probe; release guards and independent control preserved",flush=True)
+                        print("PASS: isolated intercompany authority and cross-company issue; accepted release and independent control preserved",flush=True)
                     finally:
                         sql("DROP USER "+upgrade_identity)
 
