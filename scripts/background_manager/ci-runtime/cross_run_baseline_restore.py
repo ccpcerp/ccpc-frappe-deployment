@@ -2188,7 +2188,12 @@ try:
 finally:
     frappe.destroy()
 """
-                    result=subprocess.run([str(bench/"env/bin/python"),"-B","-c",install_probe,db],cwd=sites,env=child,capture_output=True,text=True,timeout=600)
+                    # Keep the growing integration program out of execve argv:
+                    # Linux limits each individual argument even when ARG_MAX
+                    # has room. Python "-" preserves the site cwd and argv[1].
+                    compile(install_probe,"<ccpc-business-probe>","exec")
+                    print("Executing business probe via stdin; UTF-8 bytes: "+str(len(install_probe.encode("utf-8"))),flush=True)
+                    result=subprocess.run([str(bench/"env/bin/python"),"-B","-",db],input=install_probe,cwd=sites,env=child,capture_output=True,text=True,timeout=600)
                     print('\n'.join(line for line in result.stdout.splitlines() if line.startswith('CCPC_') or line.startswith('Department ')),flush=True)
                     if result.returncode:
                         print("CCPC install exception class: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",result.stderr)[-1:]),flush=True)
