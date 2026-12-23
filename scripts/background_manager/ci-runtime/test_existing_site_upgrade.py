@@ -455,6 +455,141 @@ def upgrade(state_path):
     print("CCPC_HISTORICAL_ISSUE_RETURN_REVERSAL_PASS: PHP125 each; original records unchanged", flush=True)
 
 
+def billing_authority(state_path):
+    from ccpcerp.ccpc_erp.intercompany_billing_authority import (
+        PREPARER_ROLE, CHECKER_ROLE, require_billing_actor,
+        require_distinct_billing_review,
+    )
+    from ccpcerp.ccpc_erp.phase1_release_scope import (
+        Phase1ScopeError, require_billing_disabled, require_same_company_issue,
+    )
+    state = json.loads(state_path.read_text())
+    issuing = state["company"]
+    requesting = "CI Synthetic Beta"
+    assert issuing != requesting
+    for company in (issuing, requesting):
+        assert frappe.db.get_value("Company", company, "default_currency") == "PHP"
+    assert frappe.db.count("CCPC Material Return") == 1
+    assert frappe.db.count("CCPC Material Return Reversal") == 1
+
+    # These Role and User Permission records exist solely in the disposable
+    # fixture. No release migration, site-wide grants or actual billing yet.
+    for role in (PREPARER_ROLE, CHECKER_ROLE):
+        if not frappe.db.exists("Role", role):
+            frappe.get_doc(dict(doctype="Role", role_name=role, desk_access=1)).insert()
+    names = {}
+    for key, roles, grants in (
+        ("maker", [PREPARER_ROLE], [issuing, requesting]),
+        ("checker", [CHECKER_ROLE], [issuing, requesting]),
+        ("both", [PREPARER_ROLE, CHECKER_ROLE], [issuing, requesting]),
+        ("only_issuer", [PREPARER_ROLE], [issuing]),
+        ("only_requester", [CHECKER_ROLE], [requesting]),
+        ("stockroom", [PREPARER_ROLE, "Stockroom Personnel"], [issuing, requesting]),
+        ("system_manager", ["System Manager"], [issuing, requesting]),
+        ("disabled", [PREPARER_ROLE], [issuing, requesting]),
+        ("scoped", [PREPARER_ROLE], [issuing]),
+    ):
+        actor = "ci-billing-" + key + "@example.invalid"
+        names[key] = actor
+        frappe.get_doc(dict(doctype="User", email=actor, first_name="Synthetic billing " + key,
+            enabled=1, user_type="System User", send_welcome_email=0,
+            roles=[dict(role=role) for role in roles])).insert()
+        for company in grants:
+            frappe.get_doc(dict(doctype="User Permission", user=actor, allow="Company",
+                for_value=company, apply_to_all_doctypes=1)).insert()
+    frappe.get_doc(dict(doctype="User Permission", user=names["scoped"], allow="Company",
+        for_value=requesting, apply_to_all_doctypes=0,
+        applicable_for="Intercompany Material Billing Batch")).insert()
+    frappe.db.set_value("User", names["disabled"], "enabled", 0)
+    frappe.db.commit()
+
+    def protected():
+        result = snapshot()
+        for dt in ("CCPC Material Return", "CCPC Material Return Reversal",
+                   "Intercompany Material Billing Batch", "Sales Invoice", "Purchase Invoice"):
+            result[dt] = frappe.get_all(dt, fields=["*"], order_by="name")
+        return normalize(result)
+    before = protected()
+    frappe.db.rollback()
+    passed = rejected = 0
+
+    def allowed(actor, role):
+        nonlocal passed
+        frappe.set_user(actor)
+        try:
+            assert require_billing_actor(role, issuing, requesting) == actor
+            passed += 1
+        finally:
+            frappe.db.rollback()
+            frappe.set_user("Administrator")
+            frappe.db.rollback()
+
+    def denied(actor, role, reason):
+        nonlocal rejected
+        frappe.set_user(actor)
+        try:
+            try:
+                require_billing_actor(role, issuing, requesting)
+            except frappe.PermissionError as exc:
+                assert reason in str(exc), (reason, str(exc))
+                rejected += 1
+            else:
+                raise AssertionError("Unauthorized billing actor accepted")
+        finally:
+            frappe.db.rollback()
+            frappe.set_user("Administrator")
+            frappe.db.rollback()
+
+    allowed(names["maker"], PREPARER_ROLE)
+    allowed(names["checker"], CHECKER_ROLE)
+    denied("Administrator", PREPARER_ROLE, "named billing actor")
+    denied("Guest", PREPARER_ROLE, "named billing actor")
+    denied(names["maker"], CHECKER_ROLE, "required explicit role")
+    denied(names["checker"], PREPARER_ROLE, "required explicit role")
+    denied(names["only_issuer"], PREPARER_ROLE, "required Company")
+    denied(names["only_requester"], CHECKER_ROLE, "required Company")
+    denied(names["stockroom"], PREPARER_ROLE, "Stockroom Personnel")
+    denied(names["system_manager"], CHECKER_ROLE, "required explicit role")
+    denied(names["disabled"], PREPARER_ROLE, "not an enabled User")
+    denied(names["scoped"], PREPARER_ROLE, "required Company")
+    denied(names["maker"], "System Manager", "Unknown billing authority role")
+
+    allowed(names["both"], PREPARER_ROLE)
+    allowed(names["both"], CHECKER_ROLE)
+    assert require_distinct_billing_review(names["maker"], names["checker"]) == (names["maker"], names["checker"])
+    passed += 1
+    for maker, checker in ((names["both"], names["both"]), (names["maker"], names["maker"].upper()),
+                           ("Administrator", names["checker"]), (names["maker"], "Guest")):
+        try:
+            require_distinct_billing_review(maker, checker)
+        except frappe.PermissionError as exc:
+            assert "two different named users" in str(exc)
+            rejected += 1
+        else:
+            raise AssertionError("Invalid independent billing review accepted")
+    frappe.db.rollback()
+
+    # Verify that revoked authorization is rejected on a fresh locked read,
+    # without changing the release gate or any stock/accounting documents.
+    grant = frappe.db.get_value("User Permission",
+        {"user":names["maker"],"allow":"Company","for_value":requesting}, "name")
+    assert grant
+    frappe.delete_doc("User Permission", grant)
+    frappe.db.commit()
+    denied(names["maker"], PREPARER_ROLE, "required Company")
+    assert protected() == before
+    frappe.db.rollback()
+    for operation in (require_billing_disabled, lambda: require_same_company_issue(issuing, requesting)):
+        try:
+            operation()
+        except Phase1ScopeError:
+            rejected += 1
+        else:
+            raise AssertionError("Existing release guard was weakened")
+    assert passed == 5 and rejected == 18, (passed, rejected)
+    print("CCPC_INTERCOMPANY_AUTHORITY_PASS: 5 positive and 18 negative checks; financial records unchanged; release gates disabled", flush=True)
+
+
 if __name__ == "__main__":
     import subprocess
     assert os.environ.get("GITHUB_ACTIONS") == "true"
@@ -462,12 +597,12 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
-    assert mode in ("seed", "upgrade")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == (OLD if mode=="seed" else NEW)
+    assert mode in ("seed", "upgrade", "billing-authority")
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"29dc1ec7a1e7841802030217790744ee8a3f6b0b"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
     try:
-        (seed if mode == "seed" else upgrade)(state_path)
+        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority}[mode](state_path)
     finally:
         frappe.destroy()
