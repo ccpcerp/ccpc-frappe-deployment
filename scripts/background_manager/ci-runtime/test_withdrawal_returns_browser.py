@@ -93,9 +93,23 @@ stage = "server ready"
 def open_slip(browser, user):
     global stage
     stage = "native login"
-    context = browser.new_context(viewport={"width": 1920, "height": 1080})
+    # Frappe AltShortcutGroup constructs Intl.Locale(navigator.language).
+    # An implicit runner/browser locale can be malformed (e.g. underscore).
+    # Configure a real BCP 47 locale through Playwright, not a JS override.
+    context = browser.new_context(viewport={"width": 1920, "height": 1080},
+                                  locale="en-PH", timezone_id="Asia/Manila")
     page = context.new_page()
     page.set_default_timeout(45000)
+    stage = "native browser locale preflight"
+    locale_ok = page.evaluate("""() => {
+        try {
+            return navigator.language === "en-PH" &&
+                new Intl.Locale(navigator.language).baseName === "en-PH";
+        } catch (_) { return false; }
+    }""")
+    diagnostic("native_browser_locale_valid=" + str(locale_ok))
+    assert locale_ok, "Browser must provide a valid configured locale"
+    stage = "native login"
     # Actual network login; no API token or injected Desk/CSRF state.
     login = context.request.post(base + "/api/method/login",
                                  form={"usr": user, "pwd": passwords[user]})
