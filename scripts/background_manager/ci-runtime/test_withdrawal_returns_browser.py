@@ -186,6 +186,68 @@ def open_slip(browser, user):
             category = "asset" if path.startswith("/assets/") else "api" if path.startswith("/api/") else "socket" if path.startswith("/socket.io") else "file" if path.startswith("/files/") else "page"
             diagnostic("browser_response:" + category + ":" + str(response.status))
     page.on("response", observe_response)
+    # Capture the actual throw location even when Frappe catches the error.
+    # Resume every pause, without inspecting scopes or changing native code.
+    debugger = context.new_cdp_session(page)
+    scripts = {}
+    reported = 0
+    safe_functions = {
+        "setup", "refresh", "constructor", "make", "make_menu", "make_menu_items",
+        "set_title", "set_indicator", "is_title_editable", "set_primary_action",
+        "refresh_follow", "get_follow_text", "make_navigation", "add_print",
+        "add_duplicate", "add_open_sidebar", "add_follow", "add_auto_repeat",
+        "make_customize_buttons", "setup_events", "setup_std_layout",
+        "add_form_keyboard_shortcuts", "get_indicator", "can_print_doc",
+        "can_create", "can_read", "get_docfield", "get_meta",
+        "get_shortcut_group", "make_app_page", "add_menu_item", "add_shortcut",
+        "get_docinfo", "get_doc", "get_role_permissions", "is_read_only",
+        "fetch_permissions", "trigger_onload", "render_form", "FormViewers",
+        "Toolbar", "Form", "Page", "AltShortcutGroup", "ScriptManager",
+        "Layout", "extend", "each", "dispatch", "resolve", "callback", "success",
+    }
+    safe_properties = {
+        "read", "write", "print", "email", "submit", "includes", "indexOf",
+        "length", "fieldtype", "read_only", "set_only_once", "title_field",
+        "form_navigation_buttons", "form_sidebar", "document_follow_notify",
+        "can_create", "can_read", "can_print", "can_email", "can_delete",
+        "permissions", "states", "style", "doctype", "name", "docstatus",
+        "followed", "user", "user_info", "defaults", "sysdefaults",
+        "desk_settings", "print_settings", "page", "wrapper", "sidebar",
+        "parent", "get", "on", "off", "refresh", "classList", "dataset",
+    }
+
+    def script_parsed(event):
+        name = urlsplit(event.get("url", "")).path.rsplit("/", 1)[-1]
+        if re.fullmatch(r"[A-Za-z0-9_.-]{1,150}\.js", name):
+            scripts[event["scriptId"]] = name
+
+    def exception_paused(event):
+        nonlocal reported
+        try:
+            description = str((event.get("data") or {}).get("description", ""))
+            if reported >= 12 or not any(kind in description for kind in ("TypeError", "RangeError", "ReferenceError", "SyntaxError")):
+                return
+            reported += 1
+            browser_error("debugger_throw", description)
+            for prop in re.findall(r"reading '([A-Za-z_][A-Za-z0-9_]{0,79})'", description):
+                if prop in safe_properties:
+                    diagnostic("debugger_property:" + prop)
+            for frame in event.get("callFrames", [])[:10]:
+                location = frame.get("location", {})
+                script = scripts.get(location.get("scriptId"), "unknown")
+                function = frame.get("functionName", "").rsplit(".", 1)[-1]
+                if function not in safe_functions:
+                    function = "other"
+                diagnostic("debugger_frame:" + function + ":" + script + ":" +
+                           str(int(location.get("lineNumber", 0)) + 1) + ":" +
+                           str(int(location.get("columnNumber", 0)) + 1))
+        finally:
+            debugger.send("Debugger.resume")
+
+    debugger.on("Debugger.scriptParsed", script_parsed)
+    debugger.on("Debugger.paused", exception_paused)
+    debugger.send("Debugger.enable")
+    debugger.send("Debugger.setPauseOnExceptions", {"state": "all"})
     stage = "native Desk HTTP response"
     response = page.goto(base + "/desk/withdrawal-slip/" + quote(slip, safe=""),
                          wait_until="domcontentloaded")
@@ -241,6 +303,10 @@ def open_slip(browser, user):
         for key, value in state.items():
             diagnostic("form_" + key + "=" + str(value))
         raise
+    finally:
+        debugger.send("Debugger.setPauseOnExceptions", {"state": "none"})
+        debugger.send("Debugger.disable")
+        debugger.detach()
     return context, page
 
 
