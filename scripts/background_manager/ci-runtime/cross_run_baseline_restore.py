@@ -2297,7 +2297,7 @@ try:
     frappe.db.rollback()
     browser_result=subprocess.run([sys.executable,'-B',os.environ['CCPC_BROWSER_PROBE'],sys.argv[1],target_slip,return_actor,race_peer],capture_output=True,text=True,timeout=300)
     for line in browser_result.stdout.splitlines():
-        if line.startswith('CCPC_BROWSER_FAILED_STAGE:'):
+        if line.startswith(('CCPC_BROWSER_FAILED_STAGE:','CCPC_BROWSER_DIAGNOSTIC:')):
             print(line,flush=True)
     assert browser_result.returncode==0 and 'CCPC_REAL_DESK_BROWSER_PASS' in browser_result.stdout.splitlines(),('Real browser probe failed',browser_result.returncode)
     def browser_id(prefix):
