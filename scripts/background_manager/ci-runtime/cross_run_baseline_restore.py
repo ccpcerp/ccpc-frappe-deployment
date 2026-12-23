@@ -613,6 +613,97 @@ try:
     assert frappe.db.count('GL Entry',{'voucher_type':'Stock Entry','voucher_no':issue_name,'is_cancelled':0})==len(entries)
     assert frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)==balance
     print('CCPC_LINKED_ISSUE_RETRY_REJECTED_PASS',flush=True)
+    # Competing independent MariaDB connections, with the winning issue held uncommitted.
+    import subprocess,select,time
+    peer='ci-issuer-peer@example.invalid'
+    frappe.get_doc(dict(doctype='User',email=peer,first_name='Synthetic peer',enabled=1,user_type='System User',send_welcome_email=0,roles=[dict(role='Stockroom Personnel')])).insert()
+    frappe.db.commit()
+    frappe.set_user('ci-preparer@example.invalid')
+    race=withdrawal(2).insert()
+    race=apply_workflow(race.as_dict(),'Approve & Send to Stockroom')
+    frappe.db.commit()
+    frappe.set_user(issuer)
+    race=apply_workflow(race.as_dict(),'Start Review')
+    race.received_by='Synthetic race receiver'
+    race.save()
+    frappe.db.commit()
+    child_code=chr(10).join([
+        "import frappe,sys",
+        "from ccpcerp.ccpc_erp.withdrawal_slip_stock import issue_withdrawal_slip",
+        "frappe.init('ci-cross.localhost',sites_path='.')",
+        "frappe.connect()",
+        "try:",
+        "    assert frappe.db.sql('SELECT DATABASE()')[0][0]==sys.argv[1]",
+        "    frappe.set_user(sys.argv[3])",
+        "    assert frappe.db.get_value('Withdrawal Slip',sys.argv[2],'status')=='Stockroom Review'",
+        "    print('CCPC_RACE_READY:'+str(frappe.db.sql('SELECT CONNECTION_ID()')[0][0]),flush=True)",
+        "    try:",
+        "        issue_withdrawal_slip(sys.argv[2])",
+        "    except frappe.ValidationError as exc:",
+        "        assert any(s in str(exc) for s in ('changed during issuance','must be in Stockroom Review','already has a submitted')),str(exc)",
+        "        frappe.db.rollback()",
+        "        print('CCPC_RACE_LOSER_REJECTED',flush=True)",
+        "    else:",
+        "        frappe.db.rollback()",
+        "        raise AssertionError('Competing issue unexpectedly accepted')",
+        "finally:",
+        "    frappe.destroy()"
+    ])
+    competitor=None
+    try:
+        winning=issue_withdrawal_slip(race.name)
+        assert winning['submitted']==1
+        # Do not commit yet: the endpoint holds the real slip row lock.
+        competitor=subprocess.Popen([sys.executable,'-B','-c',child_code,sys.argv[1],race.name,peer],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        deadline=time.monotonic()+30
+        connection_id=None
+        while time.monotonic()<deadline:
+            if not select.select([competitor.stdout],[],[],1)[0]:
+                continue
+            line=competitor.stdout.readline()
+            if line.startswith('CCPC_RACE_READY:'):
+                connection_id=int(line.split(':',1)[1])
+                break
+            if not line:
+                break
+        assert connection_id is not None,'Competing session failed to reach pre-issue read'
+        assert connection_id!=frappe.db.sql('SELECT CONNECTION_ID()')[0][0]
+        blocked=False
+        deadline=time.monotonic()+20
+        while time.monotonic()<deadline:
+            for process in frappe.db.sql('SHOW FULL PROCESSLIST',as_dict=True):
+                query=process.get('Info') or ''
+                if int(process.get('Id') or 0)==connection_id and 'tabWithdrawal Slip' in query and 'FOR UPDATE' in query.upper():
+                    blocked=True
+                    break
+            if blocked:
+                break
+            assert competitor.poll() is None,'Competing request exited before observing row lock'
+            time.sleep(0.1)
+        assert blocked,'Competing session did not reach actual locking query'
+        print('CCPC_RACE_LOCK_CONTENTION_OBSERVED',flush=True)
+        frappe.db.commit()
+        output,errors=competitor.communicate(timeout=45)
+        assert competitor.returncode==0 and 'CCPC_RACE_LOSER_REJECTED' in output.splitlines(),('Competing session failed',competitor.returncode,errors[-1200:])
+    finally:
+        if competitor is not None and competitor.poll() is None:
+            competitor.kill()
+            competitor.communicate()
+        frappe.db.rollback()
+        frappe.set_user('Administrator')
+        frappe.db.rollback()
+    assert frappe.db.count('Stock Entry',{'withdrawal_slip':race.name})==1
+    winner=frappe.get_doc('Stock Entry',winning['name'])
+    assert winner.docstatus==1 and winner.withdrawal_slip_issued_by==issuer
+    assert frappe.db.get_value('Withdrawal Slip',race.name,'status')=='Fully Issued'
+    rs=frappe.get_all('Stock Ledger Entry',filters={'voucher_no':winner.name,'is_cancelled':0},fields=['actual_qty','stock_value_difference'])
+    assert len(rs)==1 and flt(rs[0].actual_qty,6)==-2 and flt(rs[0].stock_value_difference,2)==-250
+    rg=frappe.get_all('GL Entry',filters={'voucher_type':'Stock Entry','voucher_no':winner.name,'is_cancelled':0},fields=['debit','credit','account','department','cost_center'])
+    assert flt(sum(e.debit for e in rg),2)==250 and flt(sum(e.credit for e in rg),2)==250
+    assert flt(sum(e.debit-e.credit for e in rg if e.account==account and e.department==dep and e.cost_center==center),2)==250
+    final_balance=frappe.db.get_value('Bin',{'item_code':item.name,'warehouse':warehouse},['actual_qty','valuation_rate','stock_value'],as_dict=True)
+    assert flt(final_balance.actual_qty,6)==15 and flt(final_balance.valuation_rate,6)==125 and flt(final_balance.stock_value,2)==1875,dict(final_balance)
+    print('CCPC_CONCURRENT_ISSUE_PASS: one committed issue, one rejected, quantity=15 value=1875 expense=250',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -625,6 +716,7 @@ finally:
                     need(result.returncode==0 and "CCPC_SITE_INSTALL_PASS" in result.stdout.splitlines(),"Native CCPC site installation failed")
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
+                    need(any(line.startswith("CCPC_CONCURRENT_ISSUE_PASS:") for line in result.stdout.splitlines()),"Concurrent issue probe failed")
                     need("CCPC_LINKED_ISSUE_RETRY_REJECTED_PASS" in result.stdout.splitlines(),"Linked issue retry guard failed")
                     need("CCPC_SIGNED_FINANCE_MAPPINGS_PASS" in result.stdout.splitlines(),"Signed Finance mappings probe failed")
                     need("CCPC_UNSIGNED_MAPPING_ISSUE_REJECTED_PASS" in result.stdout.splitlines(),"Unsigned mapping issue rejection probe failed")
