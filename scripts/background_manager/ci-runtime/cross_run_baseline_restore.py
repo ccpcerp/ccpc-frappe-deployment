@@ -179,7 +179,7 @@ finally:
                 need(sql("SELECT COUNT(*) FROM "+quote("tabUser"),DATABASES[1])=="0","Second database mutated")
                 print("PASS: actual cross-run Frappe accounts, HTTP authentication, Redis and executed background job; second database unchanged",flush=True)
                 if os.environ.get("CCPC_SITE_INSTALL_PROBE") == "1":
-                    need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="d695323cdf02e24b660a4dfed5e0a15f6be80b20","CCPC pin mismatch")
+                    need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="6b0479ba4aa534f90678c9af4812c30cce247905","CCPC pin mismatch")
                     install_probe="""import frappe,sys
 from frappe.installer import install_app
 frappe.init('ci-cross.localhost',sites_path='.')
@@ -1149,6 +1149,30 @@ try:
     assert flt(sum(g.debit for g in lg),2)==125 and flt(sum(g.credit for g in lg),2)==125
     assert flt(sum(g.debit-g.credit for g in lg if g.account==account and g.department==dep and g.cost_center==center),2)==125
     print('CCPC_CANCEL_ISSUE_CONTENTION_PASS: stale request rejected, one fresh replacement, quantity=14 value=1750 expense=125',flush=True)
+    # Pure policy check against actual original posted three-unit issue evidence.
+    # This does not create return vouchers or change the release gate.
+    from ccpcerp.ccpc_erp.linked_return_policy import allocate_return,ReturnPolicyError
+    original_sle=frappe.get_all('Stock Ledger Entry',filters={'voucher_no':issue_name,'is_cancelled':0},fields=['actual_qty','stock_value_difference'])
+    assert len(original_sle)==1
+    from decimal import Decimal
+    actual_units=-Decimal(str(original_sle[0].actual_qty))
+    actual_cents=-Decimal(str(original_sle[0].stock_value_difference))*100
+    assert actual_units==int(actual_units) and actual_cents==int(actual_cents)
+    assert int(actual_units)==3 and int(actual_cents)==37500
+    def allocate(qty,prior=0,cost=0,issued=int(actual_units),value=int(actual_cents)):
+        return allocate_return(issued_qty=issued,issue_cost_cents=value,returned_qty=prior,returned_cost_cents=cost,requested_qty=qty)
+    first=allocate(1)
+    assert (first.value_cents,first.cumulative_quantity,first.remaining_quantity)==(12500,1,2)
+    second=allocate(2,first.cumulative_quantity,first.cumulative_value_cents)
+    assert (second.value_cents,second.cumulative_quantity,second.cumulative_value_cents,second.remaining_quantity)==(25000,3,37500,0)
+    for args in [(4,), (0,), (-1,), (1,3,37500), (1,1,12499), (1,-1,-12500), (1,0,0,3,37501), (1,0,0,0,0), (1.5,), (True,)]:
+        try:
+            allocate(*args)
+        except ReturnPolicyError:
+            pass
+        else:
+            raise AssertionError('Invalid return allocation accepted: '+str(args))
+    print('CCPC_LINKED_RETURN_POLICY_PASS: 2 valid allocations and 10 rejected cases; original posted cost',flush=True)
     assert automatic_cancel_ok, 'Automatic cancellation leaves stale Bin value; native recovery is not acceptance'
 finally:
     frappe.destroy()
@@ -1164,6 +1188,7 @@ finally:
                     need(any(line.startswith("CCPC_WITHDRAWAL_SCHEMA_REPAIR_PASS:") for line in result.stdout.splitlines()),"Withdrawal schema repair probe failed")
                     need("CCPC_POST_INSTALL_DOCUMENT_HOOKS_PASS" in result.stdout.splitlines(),"Post-install hook activation probe failed")
                     need(any(line.startswith("CCPC_LINKED_REISSUE_PASS:") for line in result.stdout.splitlines()),"Linked reissue after cancellation failed")
+                    need(any(line.startswith("CCPC_LINKED_RETURN_POLICY_PASS:") for line in result.stdout.splitlines()),"Linked return policy failed")
                     need(any(line.startswith("CCPC_CANCEL_ISSUE_CONTENTION_PASS:") for line in result.stdout.splitlines()),"Cancellation/issuance contention probe failed")
                     need(any(line.startswith("CCPC_CANCEL_SHAPE_SCOPE_GUARDS_PASS:") for line in result.stdout.splitlines()),"Cancellation scope guard failed")
                     need("CCPC_LINKED_CANCEL_ROLLBACK_PASS" in result.stdout.splitlines(),"Linked cancellation rollback probe failed")
