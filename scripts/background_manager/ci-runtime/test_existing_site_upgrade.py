@@ -853,6 +853,134 @@ def billing_source(state_path):
     print("CCPC_BILLING_SOURCE_EVIDENCE_PASS: PHP250 original ledger cost, 12 negative checks, no financial or claim writes",flush=True)
 
 
+def billing_batch(state_path):
+    from frappe.utils import getdate, get_first_day, get_last_day, add_months
+    from ccpcerp.ccpc_erp.intercompany_batch_prepare import prepare_monthly_batch
+    from ccpcerp.ccpc_erp.linked_return_policy import ReturnPolicyError
+    from ccpcerp.ccpc_erp.phase1_release_scope import require_billing_disabled, Phase1ScopeError
+    state=json.loads(state_path.read_text())
+    issuing,requesting=state["company"],"CI Synthetic Beta"
+    maker="ci-billing-maker@example.invalid"
+    checker="ci-billing-checker@example.invalid"
+    key="ccpc_intercompany_batch_review_pairs"
+    assert not frappe.conf.get(key)
+    batch_dt="Intercompany Material Billing Batch"
+    item_dt="Intercompany Material Billing Item"
+    assert frappe.db.count(batch_dt)==frappe.db.count(item_dt)==0
+    # Native targeted schema synchronization, not a claim of full upgrade
+    # acceptance with pre-existing legacy billing data.
+    for dt in ("intercompany_material_billing_item","intercompany_material_billing_batch"):
+        frappe.reload_doc("ccpc_erp","doctype",dt,force=True)
+    frappe.db.commit()
+    frappe.clear_cache()
+    slips=frappe.get_all("Withdrawal Slip",filters={"company":issuing,"requesting_company":requesting,"status":"Fully Issued"},pluck="name")
+    assert len(slips)==1
+    voucher_name=frappe.db.get_value("Stock Entry",{"withdrawal_slip":slips[0],"docstatus":1},"name")
+    voucher=frappe.get_doc("Stock Entry",voucher_name)
+    assert len(voucher.items)==1
+    day=getdate(voucher.posting_date)
+    def protected():
+        data=snapshot()
+        for dt in ("CCPC Material Return","CCPC Material Return Reversal","Sales Invoice","Purchase Invoice"):
+            data[dt]=frappe.get_all(dt,fields=["*"],order_by="name")
+        return normalize(data)
+    def full():
+        return normalize(dict(financial=protected(),batches=frappe.get_all(batch_dt,fields=["*"],order_by="name"),
+                              items=frappe.get_all(item_dt,fields=["*"],order_by="name")))
+    before=full()
+    frappe.db.rollback()
+    def denied(operation,actor,kind,reason,baseline):
+        frappe.set_user(actor)
+        try:
+            try:
+                operation()
+            except kind as exc:
+                assert reason in str(exc),(reason,str(exc))
+            else:
+                raise AssertionError("Invalid billing operation accepted: "+reason)
+        finally:
+            frappe.db.rollback()
+            frappe.set_user("Administrator")
+            frappe.db.rollback()
+        assert full()==baseline
+        frappe.db.rollback()
+    denied(lambda:prepare_monthly_batch(issuing,requesting,day),maker,frappe.PermissionError,"disabled for this Company pair",before)
+    frappe.conf[key]=[[issuing,requesting]]
+    try:
+        denied(lambda:prepare_monthly_batch(issuing,requesting,day),checker,frappe.PermissionError,"required explicit role",before)
+        denied(lambda:prepare_monthly_batch(requesting,issuing,day),maker,frappe.PermissionError,"disabled for this Company pair",before)
+        denied(lambda:prepare_monthly_batch(issuing,requesting,add_months(day,-1)),maker,ReturnPolicyError,"No posted cross-company materials",before)
+        def direct_insert():
+            frappe.get_doc(dict(doctype=batch_dt,issuing_company=issuing,requesting_company=requesting,
+                billing_month=day,status="Draft")).insert(ignore_permissions=True)
+        denied(direct_insert,"Administrator",frappe.PermissionError,"billing",before)
+        frappe.set_user(maker)
+        try:
+            name=prepare_monthly_batch(issuing,requesting,day)
+            # Roll back first attempt to prove the draft and claim are atomic.
+            assert frappe.db.count(batch_dt)==frappe.db.count(item_dt)==1
+            frappe.db.rollback()
+        finally:
+            frappe.set_user("Administrator")
+            frappe.db.rollback()
+        assert full()==before
+        frappe.db.rollback()
+        frappe.set_user(maker)
+        try:
+            name=prepare_monthly_batch(issuing,requesting,day)
+            frappe.db.commit()
+        finally:
+            frappe.db.rollback()
+            frappe.set_user("Administrator")
+            frappe.db.rollback()
+        doc=frappe.get_doc(batch_dt,name)
+        assert doc.owner==maker and doc.status=="Draft" and doc.docstatus==0
+        assert doc.issuing_company==issuing and doc.requesting_company==requesting
+        assert getdate(doc.period_start)==get_first_day(day) and getdate(doc.period_end)==get_last_day(day)
+        assert len(doc.review_scope_key)==64 and doc.line_count==1 and doc.total_amount==250
+        assert not doc.sales_invoice and not doc.purchase_invoice and not doc.approved_by and not doc.finalized_by
+        assert len(doc.items)==1 and frappe.db.count(item_dt)==1
+        row=doc.items[0]
+        assert row.stock_entry==voucher.name and row.stock_entry_detail==voucher.items[0].name
+        assert row.quantity==2 and row.frozen_basic_rate==125 and row.frozen_basic_amount==250
+        assert protected()==before["financial"]
+        after=full()
+        frappe.db.rollback()
+        denied(lambda:prepare_monthly_batch(issuing,requesting,day),maker,ReturnPolicyError,"Monthly billing batch already exists",after)
+        def edit():
+            changed=frappe.get_doc(batch_dt,name)
+            changed.items[0].frozen_basic_amount=1
+            changed.save(ignore_permissions=True)
+        denied(edit,"Administrator",frappe.PermissionError,"billing",after)
+        denied(lambda:frappe.delete_doc(batch_dt,name,ignore_permissions=True),"Administrator",frappe.PermissionError,"billing",after)
+        denied(lambda:frappe.get_doc("Stock Entry",voucher.name).cancel(),"Administrator",frappe.ValidationError,"Billing source claim exists",after)
+        # Verify physical uniqueness through an uncommitted direct duplicate
+        # insert. The database constraint, not just application checks, must reject it.
+        for dt,existing in ((batch_dt,doc),(item_dt,row)):
+            clone=frappe.get_doc(existing.as_dict())
+            clone.name="ci-duplicate-"+("batch" if dt==batch_dt else "item")
+            try:
+                clone.db_insert()
+            except (frappe.DuplicateEntryError,frappe.UniqueValidationError):
+                pass
+            else:
+                raise AssertionError("Physical duplicate constraint failed: "+dt)
+            finally:
+                frappe.db.rollback()
+            assert full()==after
+            frappe.db.rollback()
+        try:
+            require_billing_disabled()
+        except Phase1ScopeError:
+            pass
+        else:
+            raise AssertionError("Billing approval/invoice release gate weakened")
+        print("CCPC_MONTHLY_BILLING_DRAFT_PASS: PHP250 one source, durable unique batch and row claims, rollback and edit/cancel protection, no ledger writes",flush=True)
+    finally:
+        frappe.conf.pop(key,None)
+        frappe.db.rollback()
+
+
 if __name__ == "__main__":
     import subprocess
     assert os.environ.get("GITHUB_ACTIONS") == "true"
@@ -860,12 +988,12 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
-    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"b6979007d73db44a046ef561cbc57462a92c2a08","cross-company-issue":"b6979007d73db44a046ef561cbc57462a92c2a08","billing-source":"b6979007d73db44a046ef561cbc57462a92c2a08"}[mode])
+    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch")
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"7ddc8f48851104b4d52d916289e3bfd09fa48733","cross-company-issue":"7ddc8f48851104b4d52d916289e3bfd09fa48733","billing-source":"7ddc8f48851104b4d52d916289e3bfd09fa48733","billing-batch":"7ddc8f48851104b4d52d916289e3bfd09fa48733"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
     try:
-        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source}[mode](state_path)
+        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch}[mode](state_path)
     finally:
         frappe.destroy()
