@@ -2520,7 +2520,7 @@ finally:
                         # Evaluate the new intercompany authority module on the
                         # isolated upgrade database; never enable billing or
                         # cross-company issuance in the accepted release.
-                        authority="7ab261f1c16a56c0fa02f1d307fdef5013e299ee"
+                        authority="2bac4b5307789e01012826fe464b27a8c5400d7a"
                         need(not subprocess.check_output(git+["status","--porcelain"],text=True).strip(),"Disposable app checkout is not clean")
                         subprocess.run(git+["fetch","--no-tags","--depth=1","https://github.com/ccpcerp/ccpcerp.git",authority],check=True,timeout=90)
                         need(subprocess.check_output(git+["rev-parse","FETCH_HEAD"],text=True).strip()==authority,"Billing authority pin mismatch")
@@ -2530,11 +2530,12 @@ finally:
                             upgrade_stage("cross-company-issue",("CCPC_CROSS_COMPANY_ISSUE_PASS:",))
                             upgrade_stage("billing-source",("CCPC_BILLING_SOURCE_EVIDENCE_PASS:",))
                             upgrade_stage("billing-batch",("CCPC_MONTHLY_BILLING_DRAFT_PASS:","CCPC_MONTHLY_BILLING_CONCURRENCY_PASS:","CCPC_BATCH_RACE_LOCK_OBSERVED","CCPC_BATCH_RACE_LOSER_AND_RETRY_REJECTED"))
+                            upgrade_stage("billing-approval",("CCPC_MONTHLY_FINANCE_APPROVAL_PASS:",))
                         finally:
                             subprocess.run(git+["switch","--detach",new],check=True,timeout=30)
                         need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==new,"Accepted candidate not restored")
                         need(snapshot(DATABASES[1])==second,"Authority probe changed independent control database")
-                        print("PASS: isolated intercompany authority, issue, source evidence and monthly draft; accepted release and independent control preserved",flush=True)
+                        print("PASS: isolated intercompany authority, issue, source evidence, draft and Finance approval; accepted release and independent control preserved",flush=True)
                     finally:
                         sql("DROP USER "+upgrade_identity)
 
