@@ -19,7 +19,7 @@ jobs:
       CI_DB_ROOT_PASSWORD: ci-cross-run-${{ github.run_id }}-${{ github.run_attempt }}
       CCPC_EXPECTED_PRODUCER_SHA: a3333c56af587243cf60740536739e88faf4c401
       CCPC_RUNTIME_PROBE: '1'
-      CCPC_CORRECTION_FINAL_REVIEW: correction-first
+      CCPC_CORRECTION_FINAL_REVIEW: browser-submit
       CCPC_SITE_INSTALL_PROBE: '1'
       BENCH_DIR: ${{ github.workspace }}/../ccpc-cross-run-bench
       CCPC_EXPECTED_COLLATION: utf8mb4_unicode_ci
@@ -325,7 +325,7 @@ jobs:
           "$BENCH_DIR/env/bin/python" -m pip install --timeout 20 --retries 1 playwright==1.56.0
           "$BENCH_DIR/env/bin/python" -m playwright install chromium
 
-      - name: Verify actual intercompany billing Desk browser sessions and native CSRF
+      - name: Verify successful mobile browser paired correction and exact ledger posting
         env:
           CCPC_CI_DB_ID: ${{ job.services.mariadb.id }}
           CCPC_BROWSER_PROBE: ${{ github.workspace }}/scripts/background_manager/ci-runtime/test_withdrawal_returns_browser.py
