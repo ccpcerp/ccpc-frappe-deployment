@@ -2529,7 +2529,7 @@ finally:
                             upgrade_stage("billing-authority",("CCPC_INTERCOMPANY_AUTHORITY_PASS:",))
                             upgrade_stage("cross-company-issue",("CCPC_CROSS_COMPANY_ISSUE_PASS:",))
                             upgrade_stage("billing-source",("CCPC_BILLING_SOURCE_EVIDENCE_PASS:",))
-                            upgrade_stage("billing-batch",("CCPC_MONTHLY_BILLING_DRAFT_PASS:",))
+                            upgrade_stage("billing-batch",("CCPC_MONTHLY_BILLING_DRAFT_PASS:","CCPC_MONTHLY_BILLING_CONCURRENCY_PASS:","CCPC_BATCH_RACE_LOCK_OBSERVED","CCPC_BATCH_RACE_LOSER_AND_RETRY_REJECTED"))
                         finally:
                             subprocess.run(git+["switch","--detach",new],check=True,timeout=30)
                         need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==new,"Accepted candidate not restored")
