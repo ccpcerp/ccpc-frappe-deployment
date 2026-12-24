@@ -604,6 +604,12 @@ def cross_company_issue(state_path):
     buyer_department = sorted(departments)[0]
     key = "ccpc_intercompany_issue_review_pairs"
     assert not frappe.conf.get(key), "Unexpected existing review scope"
+    # Native targeted schema synchronization, not a claim of full upgrade
+    # acceptance with pre-existing legacy billing data.
+    for dt in ("intercompany_material_billing_item","intercompany_material_billing_batch"):
+        frappe.reload_doc("ccpc_erp","doctype",dt,force=True)
+    frappe.db.commit()
+    frappe.clear_cache()
     for actor in (issuer, preparer):
         for company in (issuing, requesting):
             filters = {"user":actor,"allow":"Company","for_value":company,"apply_to_all_doctypes":1}
@@ -867,12 +873,6 @@ def billing_batch(state_path):
     batch_dt="Intercompany Material Billing Batch"
     item_dt="Intercompany Material Billing Item"
     assert frappe.db.count(batch_dt)==frappe.db.count(item_dt)==0
-    # Native targeted schema synchronization, not a claim of full upgrade
-    # acceptance with pre-existing legacy billing data.
-    for dt in ("intercompany_material_billing_item","intercompany_material_billing_batch"):
-        frappe.reload_doc("ccpc_erp","doctype",dt,force=True)
-    frappe.db.commit()
-    frappe.clear_cache()
     slips=frappe.get_all("Withdrawal Slip",filters={"company":issuing,"requesting_company":requesting,"status":"Fully Issued"},pluck="name")
     assert len(slips)==1
     voucher_name=frappe.db.get_value("Stock Entry",{"withdrawal_slip":slips[0],"docstatus":1},"name")
@@ -1165,6 +1165,132 @@ def billing_approval(state_path):
         frappe.db.rollback()
 
 
+def prepare_late_issue_fixture(state_path):
+    """Create two valid pending issues while the billing batch is still Draft."""
+    from frappe.model.workflow import apply_workflow
+    from ccpcerp.ccpc_erp.withdrawal_slip_stock import _build_material_issue
+    state=json.loads(state_path.read_text())
+    issuing,requesting=state["company"],"CI Synthetic Beta"
+    issuer,preparer="ci-issuer@example.invalid","ci-preparer@example.invalid"
+    batch=frappe.get_doc("Intercompany Material Billing Batch",
+        frappe.db.get_value("Intercompany Material Billing Batch",{"issuing_company":issuing,"requesting_company":requesting},"name"))
+    assert batch.status=="Draft" and batch.total_amount==250
+    buyer_department=batch.items[0].requesting_department
+    key="ccpc_intercompany_issue_review_pairs"
+    assert not frappe.conf.get(key)
+    frappe.conf[key]=[[issuing,requesting]]
+    before=snapshot()
+    frappe.db.rollback()
+    try:
+        for label in ("Pending after approval","Draft before approval"):
+            frappe.set_user(preparer)
+            slip=frappe.get_doc(dict(doctype="Withdrawal Slip",requestor="Synthetic late issue",
+                company=issuing,requesting_company=requesting,department=buyer_department,
+                work_for_department=state["department"],source_warehouse=state["warehouse"],
+                physical_location="Synthetic plant",purpose=label,
+                items=[dict(item_code=state["item"],requested_qty=1)])).insert()
+            slip=apply_workflow(slip.as_dict(),"Approve & Send to Stockroom")
+            frappe.db.commit()
+            frappe.set_user(issuer)
+            slip=apply_workflow(slip.as_dict(),"Start Review")
+            slip.received_by="Synthetic receiver"
+            slip.save()
+            frappe.db.commit()
+            if label=="Draft before approval":
+                draft=_build_material_issue(slip)
+                draft.insert(ignore_permissions=True)
+                assert draft.docstatus==0
+                frappe.db.commit()
+            frappe.set_user("Administrator")
+            frappe.db.rollback()
+        for dt in ("GL Entry","Stock Ledger Entry","Bin"):
+            assert snapshot()[dt]==before[dt],dt
+        assert frappe.db.count("Intercompany Material Billing Batch")==1
+        assert frappe.db.count("Intercompany Material Billing Item")==1
+        print("CCPC_LATE_ISSUE_FIXTURE_PASS: two pending slips, one native unsubmitted voucher, no ledger writes",flush=True)
+    finally:
+        frappe.db.rollback()
+        frappe.set_user("Administrator")
+        frappe.conf.pop(key,None)
+        frappe.db.rollback()
+
+
+def late_issue_guard(state_path):
+    from frappe.utils import getdate, add_months
+    from ccpcerp.ccpc_erp.withdrawal_slip_stock import issue_withdrawal_slip
+    from ccpcerp.ccpc_erp.intercompany_issue_scope import require_open_issue_month
+    from ccpcerp.ccpc_erp.phase1_release_scope import require_billing_disabled, Phase1ScopeError
+    state=json.loads(state_path.read_text())
+    issuing,requesting=state["company"],"CI Synthetic Beta"
+    issuer="ci-issuer@example.invalid"
+    key="ccpc_intercompany_issue_review_pairs"
+    assert not frappe.conf.get(key)
+    batch=frappe.get_doc("Intercompany Material Billing Batch",
+        frappe.db.get_value("Intercompany Material Billing Batch",{"issuing_company":issuing,"requesting_company":requesting},"name"))
+    assert batch.status=="Approved" and batch.review_approval_digest
+    assert getdate(batch.period_start)<=getdate()<=getdate(batch.period_end)
+    pending=frappe.get_doc("Withdrawal Slip",frappe.db.get_value("Withdrawal Slip",{"purpose":"Pending after approval"},"name"))
+    draft_slip=frappe.get_doc("Withdrawal Slip",frappe.db.get_value("Withdrawal Slip",{"purpose":"Draft before approval"},"name"))
+    assert pending.status==draft_slip.status=="Stockroom Review"
+    assert not frappe.db.exists("Stock Entry",{"withdrawal_slip":pending.name})
+    draft_name=frappe.db.get_value("Stock Entry",{"withdrawal_slip":draft_slip.name,"docstatus":0},"name")
+    assert draft_name
+    def full():
+        data=snapshot()
+        for dt in ("CCPC Material Return","CCPC Material Return Reversal","Sales Invoice","Purchase Invoice",
+                   "Intercompany Material Billing Batch","Intercompany Material Billing Item"):
+            data[dt]=frappe.get_all(dt,fields=["*"],order_by="name")
+        return normalize(data)
+    before=full()
+    frappe.db.rollback()
+    frappe.conf[key]=[[issuing,requesting]]
+    try:
+        def denied(operation):
+            frappe.set_user(issuer)
+            try:
+                operation()
+            except frappe.ValidationError as exc:
+                assert "blocked for a finalized or approved billing month" in str(exc),str(exc)
+            else:
+                raise AssertionError("Late issue was not blocked")
+            finally:
+                frappe.db.rollback()
+                frappe.set_user("Administrator")
+                frappe.db.rollback()
+            assert full()==before
+            frappe.db.rollback()
+        denied(lambda:issue_withdrawal_slip(pending.name))
+        def submit_existing():
+            doc=frappe.get_doc("Stock Entry",draft_name)
+            doc.flags.ignore_permissions=True
+            doc.submit()
+        denied(submit_existing)
+        # Date scoping only: this does not post future-dated transactions.
+        frappe.set_user(issuer)
+        require_open_issue_month(pending,add_months(getdate(batch.period_start),1))
+        require_open_issue_month(frappe._dict(company=issuing,requesting_company=issuing),getdate())
+        frappe.db.rollback()
+        frappe.set_user("Administrator")
+        frappe.db.rollback()
+        assert full()==before
+        frappe.db.rollback()
+        assert frappe.db.count("Intercompany Material Billing Batch")==1
+        assert frappe.db.count("Intercompany Material Billing Item")==1
+        assert frappe.db.get_value("Stock Entry",draft_name,"docstatus")==0
+        try:
+            require_billing_disabled()
+        except Phase1ScopeError:
+            pass
+        else:
+            raise AssertionError("Invoice release gate weakened")
+        print("CCPC_APPROVED_MONTH_LATE_ISSUE_PASS: new endpoint and native draft submission blocked, next-month and same-company scope unaffected, exact financial records preserved",flush=True)
+    finally:
+        frappe.db.rollback()
+        frappe.set_user("Administrator")
+        frappe.conf.pop(key,None)
+        frappe.db.rollback()
+
+
 if __name__ == "__main__":
     import subprocess
     assert os.environ.get("GITHUB_ACTIONS") == "true"
@@ -1172,12 +1298,12 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
-    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"2bac4b5307789e01012826fe464b27a8c5400d7a","cross-company-issue":"2bac4b5307789e01012826fe464b27a8c5400d7a","billing-source":"2bac4b5307789e01012826fe464b27a8c5400d7a","billing-batch":"2bac4b5307789e01012826fe464b27a8c5400d7a","billing-approval":"2bac4b5307789e01012826fe464b27a8c5400d7a"}[mode])
+    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard")
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"19e89212e3e8201c53510dfb7746aa9cd066b453","cross-company-issue":"19e89212e3e8201c53510dfb7746aa9cd066b453","billing-source":"19e89212e3e8201c53510dfb7746aa9cd066b453","billing-batch":"19e89212e3e8201c53510dfb7746aa9cd066b453","billing-approval":"19e89212e3e8201c53510dfb7746aa9cd066b453","late-issue-fixture":"19e89212e3e8201c53510dfb7746aa9cd066b453","late-issue-guard":"19e89212e3e8201c53510dfb7746aa9cd066b453"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
     try:
-        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval}[mode](state_path)
+        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard}[mode](state_path)
     finally:
         frappe.destroy()
