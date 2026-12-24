@@ -1313,6 +1313,18 @@ def paired_invoice_drafts(state_path):
     assert batch.status=="Approved" and batch.total_amount==250 and batch.approved_by==checker
     assert not batch.sales_invoice and not batch.purchase_invoice
     # Fresh synthetic master data only, using native validated documents.
+    item_key="ccpc_intercompany_recharge_review_item"
+    assert not frappe.conf.get(item_key)
+    original=frappe.get_doc("Item",state["item"])
+    assert original.is_stock_item and original.valuation_method=="Moving Average"
+    perpetual={company:frappe.db.get_value("Company",company,"enable_perpetual_inventory")
+               for company in (issuing,requesting)}
+    assert all(perpetual.values()),"Perpetual inventory must remain enabled in both Companies"
+    recharge=frappe.get_doc(dict(doctype="Item",item_code="CI-MATERIAL-RECHARGE",
+        item_name="Synthetic consumed material recharge",item_group=original.item_group,
+        stock_uom=original.stock_uom,is_stock_item=0,is_fixed_asset=0,
+        is_purchase_item=1,is_sales_item=1)).insert()
+    assert not recharge.is_stock_item
     for preset in get_preset_records("Philippines"):
         dt=preset.get("doctype")
         if dt not in ("Customer Group","Supplier Group","Territory"):
@@ -1389,7 +1401,17 @@ def paired_invoice_drafts(state_path):
     before=full()
     frappe.db.rollback()
     after_close=datetime.combine(getdate(batch.period_end)+timedelta(days=1),datetime.min.time()).replace(hour=10)
-    create=lambda:service.create_paired_invoice_drafts(name)
+    def create():
+        try:
+            return service.create_paired_invoice_drafts(name)
+        except ReturnPolicyError as exc:
+            # Only bounded field labels, not actual master names or row values.
+            message=str(exc)
+            for field in ("recharge_item","source_description","uom","quantity","conversion_factor",
+                          "rate","net_amount","account","cost_center","department"):
+                if message=="Generated invoice row mismatch: "+field:
+                    print("CCPC_INVOICE_DRAFT_ROW_MISMATCH:"+field,flush=True)
+            raise
     def denied(op,actor,kind,reason,baseline,mutate=None):
         try:
             if mutate:
@@ -1414,6 +1436,10 @@ def paired_invoice_drafts(state_path):
         denied(create,maker,frappe.PermissionError,"required explicit role",before)
         denied(create,checker,ReturnPolicyError,"month must end",before)
         with patch.object(service,"now_datetime",return_value=after_close):
+            denied(create,checker,ReturnPolicyError,"Explicit non-stock recharge Item is required",before)
+            frappe.conf[item_key]=original.name
+            denied(create,checker,ReturnPolicyError,"enabled non-stock sales and purchase Item",before)
+            frappe.conf[item_key]=recharge.name
             denied(create,checker,ReturnPolicyError,"fingerprint mismatch",before,
                 mutate=lambda:frappe.db.set_value(batch_dt,name,"review_approval_digest","0"*64,update_modified=False))
             def fail_purchase(*args,**kwargs):
@@ -1463,6 +1489,12 @@ def paired_invoice_drafts(state_path):
                 assert invoice.grand_total==250 and len(invoice.items)==1 and not invoice.taxes
                 assert getdate(invoice.posting_date)==getdate(batch.period_end)
                 assert invoice.items[0].qty==2 and invoice.items[0].rate==125
+                assert invoice.items[0].item_code==recharge.name
+                assert invoice.items[0].description==service._description(batch.items[0])
+                assert batch.items[0].item_code==original.name
+            assert frappe.db.get_value("Item",original.name,"is_stock_item")==1
+            assert all(frappe.db.get_value("Company",company,"enable_perpetual_inventory")==value
+                       for company,value in perpetual.items())
             after=full()
             for dt in before:
                 if dt not in (batch_dt,"Sales Invoice","Sales Invoice Item","Purchase Invoice","Purchase Invoice Item"):
@@ -1482,12 +1514,13 @@ def paired_invoice_drafts(state_path):
                     doc.submit()
                 denied(edit,"Administrator",frappe.PermissionError,"review invoice is protected",after)
                 denied(submit,"Administrator",frappe.PermissionError,"review invoice is protected",after)
-        print("CCPC_PAIRED_INVOICE_DRAFTS_PASS: native reciprocal PHP250 drafts, exact account and department mapping, second insert rollback, duplicate and direct posting blocked, no ledger writes",flush=True)
+        print("CCPC_PAIRED_INVOICE_DRAFTS_PASS: native reciprocal PHP250 non-stock recharge drafts, original material trace and exact account and department mapping, second insert rollback, duplicate and direct posting blocked, no ledger writes",flush=True)
     finally:
         frappe.db.rollback()
         frappe.set_user("Administrator")
         frappe.conf.pop(prep_key,None)
         frappe.conf.pop(key,None)
+        frappe.conf.pop(item_key,None)
         frappe.db.rollback()
 
 
@@ -1499,7 +1532,7 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
     assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"9af81be57cb88703a3367c171e13bbb064badbec","cross-company-issue":"9af81be57cb88703a3367c171e13bbb064badbec","billing-source":"9af81be57cb88703a3367c171e13bbb064badbec","billing-batch":"9af81be57cb88703a3367c171e13bbb064badbec","billing-approval":"9af81be57cb88703a3367c171e13bbb064badbec","late-issue-fixture":"9af81be57cb88703a3367c171e13bbb064badbec","late-issue-guard":"9af81be57cb88703a3367c171e13bbb064badbec","invoice-drafts":"9af81be57cb88703a3367c171e13bbb064badbec"}[mode])
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"0966c38bd829e2db0a69d885dc2779fc28ea556f","cross-company-issue":"0966c38bd829e2db0a69d885dc2779fc28ea556f","billing-source":"0966c38bd829e2db0a69d885dc2779fc28ea556f","billing-batch":"0966c38bd829e2db0a69d885dc2779fc28ea556f","billing-approval":"0966c38bd829e2db0a69d885dc2779fc28ea556f","late-issue-fixture":"0966c38bd829e2db0a69d885dc2779fc28ea556f","late-issue-guard":"0966c38bd829e2db0a69d885dc2779fc28ea556f","invoice-drafts":"0966c38bd829e2db0a69d885dc2779fc28ea556f"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
