@@ -1863,7 +1863,9 @@ def commit_correction_race(mode,actor,issuing,requesting,batch,request,clock,day
     """Winner has already written uncommitted state; require real lock contention."""
     import subprocess,select,time,re
     assert mode in ("REQUEST","APPROVAL","POSTING")
-    race_code="import sys,frappe\nfrom datetime import datetime\nfrom unittest.mock import patch\nfrom ccpcerp.ccpc_erp import intercompany_invoice_drafts as invoices\nfrom ccpcerp.ccpc_erp import intercompany_correction_request as requests\nfrom ccpcerp.ccpc_erp import intercompany_correction_posting as posting\nfrom ccpcerp.ccpc_erp.linked_return_policy import ReturnPolicyError\nsite,db,mode,actor,issuing,requesting,batch,request,clock,day=sys.argv[1:]\nassert site==\"ci-upgrade.localhost\" and db==\"ci_ccpc_cross_run_upgrade\"\nassert mode in (\"REQUEST\",\"APPROVAL\",\"POSTING\")\nfrappe.init(site,sites_path=\".\")\nfrappe.connect()\ntry:\n    assert frappe.db.sql(\"SELECT DATABASE()\")[0][0]==db\n    assert frappe.conf.pause_scheduler and frappe.conf.disable_scheduler\n    for key in (\"ccpc_intercompany_batch_review_pairs\",\"ccpc_intercompany_invoice_draft_review_pairs\",\n                \"ccpc_intercompany_correction_review_pairs\",\"ccpc_intercompany_correction_draft_review_pairs\",\n                \"ccpc_intercompany_correction_post_review_pairs\"):\n        frappe.conf[key]=[[issuing,requesting]]\n    frappe.conf[\"ccpc_intercompany_recharge_review_item\"]=\"CI-MATERIAL-RECHARGE\"\n    frappe.set_user(actor)\n    dt=requests.REQUEST\n    if mode==\"REQUEST\":\n        assert frappe.db.count(dt,{\"billing_batch\":batch})==0\n        op=lambda:requests.request_billing_correction(batch,\"ci-concurrent-correction-002\",\"Synthetic competing correction request\")\n        reason=\"already exists\"\n        expected=\"Requested\"\n    elif mode==\"APPROVAL\":\n        assert frappe.db.get_value(dt,request,\"status\")==\"Requested\"\n        op=lambda:requests.approve_billing_correction(request)\n        reason=\"unapproved correction request\"\n        expected=\"Approved\"\n    else:\n        assert frappe.db.get_value(dt,request,\"status\")==\"Drafted\"\n        op=lambda:posting.submit_correction_pair(request)\n        reason=\"completely unpaid\"\n        expected=\"Posted\"\n    print(\"CCPC_CORRECTION_RACE_READY:\"+str(frappe.db.sql(\"SELECT CONNECTION_ID()\")[0][0]),flush=True)\n    with patch.object(invoices,\"now_datetime\",return_value=datetime.fromisoformat(clock)), patch.object(posting,\"nowdate\",return_value=day):\n        try:\n            op()\n        except frappe.QueryDeadlockError as exc:\n            cause=exc.__cause__\n            code=cause.args[0] if cause and cause.args and isinstance(cause.args[0],int) else 0\n            table=next((label for raw,label in ((\"tabUser\",\"user\"),(\"tabCompany\",\"company\"),\n                (\"tabIntercompany Material Billing Batch\",\"batch\"),(\"tabCCPC Billing Correction Request\",\"request\"),\n                (\"tabSales Invoice\",\"sales\"),(\"tabPurchase Invoice\",\"purchase\")) if cause and raw in str(cause)),\"other\")\n            print(\"CCPC_CORRECTION_RACE_CONFLICT:\"+str(code)+\":\"+table,flush=True)\n            assert code==1213 or (code==1020 and table in (\"user\",\"company\",\"batch\",\"request\",\"sales\",\"purchase\"))\n            frappe.db.rollback()\n        except ReturnPolicyError as exc:\n            assert reason in str(exc)\n            frappe.db.rollback()\n            print(\"CCPC_CORRECTION_RACE_POLICY_DENIED\",flush=True)\n        else:\n            frappe.db.rollback()\n            raise AssertionError(\"Concurrent correction unexpectedly succeeded\")\n        assert frappe.db.count(dt,{\"billing_batch\":batch})==1\n        assert frappe.db.get_value(dt,request,\"status\")==expected\n        frappe.db.rollback()\n        try:\n            op()\n        except ReturnPolicyError as exc:\n            assert reason in str(exc)\n            frappe.db.rollback()\n        else:\n            frappe.db.rollback()\n            raise AssertionError(\"Fresh duplicate correction unexpectedly succeeded\")\n    print(\"CCPC_CORRECTION_RACE_LOSER_AND_RETRY_REJECTED\",flush=True)\nfinally:\n    frappe.destroy()\n"
+    assert actor!=frappe.session.user
+    lock_table="tabCompany"
+    race_code="import sys,frappe\nfrom datetime import datetime\nfrom unittest.mock import patch\nfrom ccpcerp.ccpc_erp import intercompany_invoice_drafts as invoices\nfrom ccpcerp.ccpc_erp import intercompany_correction_request as requests\nfrom ccpcerp.ccpc_erp import intercompany_correction_posting as posting\nfrom ccpcerp.ccpc_erp.linked_return_policy import ReturnPolicyError\nsite,db,mode,actor,issuing,requesting,batch,request,clock,day=sys.argv[1:]\nassert site==\"ci-upgrade.localhost\" and db==\"ci_ccpc_cross_run_upgrade\"\nassert mode in (\"REQUEST\",\"APPROVAL\",\"POSTING\")\nfrappe.init(site,sites_path=\".\")\nfrappe.connect()\ntry:\n    assert frappe.db.sql(\"SELECT DATABASE()\")[0][0]==db\n    assert frappe.conf.pause_scheduler and frappe.conf.disable_scheduler\n    for key in (\"ccpc_intercompany_batch_review_pairs\",\"ccpc_intercompany_invoice_draft_review_pairs\",\n                \"ccpc_intercompany_correction_review_pairs\",\"ccpc_intercompany_correction_draft_review_pairs\",\n                \"ccpc_intercompany_correction_post_review_pairs\"):\n        frappe.conf[key]=[[issuing,requesting]]\n    frappe.conf[\"ccpc_intercompany_recharge_review_item\"]=\"CI-MATERIAL-RECHARGE\"\n    frappe.set_user(actor)\n    dt=requests.REQUEST\n    if mode==\"REQUEST\":\n        assert frappe.db.count(dt,{\"billing_batch\":batch})==0\n        op=lambda:requests.request_billing_correction(batch,\"ci-concurrent-correction-002\",\"Synthetic competing correction request\")\n        reason=\"already exists\"\n        expected=\"Requested\"\n    elif mode==\"APPROVAL\":\n        assert frappe.db.get_value(dt,request,\"status\")==\"Requested\"\n        op=lambda:requests.approve_billing_correction(request)\n        reason=\"unapproved correction request\"\n        expected=\"Approved\"\n    else:\n        assert frappe.db.get_value(dt,request,\"status\")==\"Drafted\"\n        op=lambda:posting.submit_correction_pair(request)\n        reason=\"completely unpaid\"\n        expected=\"Posted\"\n    if mode in (\"APPROVAL\",\"POSTING\") and actor==\"ci-billing-both@example.invalid\":\n        reason=\"original Finance checker required\"\n    print(\"CCPC_CORRECTION_RACE_READY:\"+str(frappe.db.sql(\"SELECT CONNECTION_ID()\")[0][0]),flush=True)\n    with patch.object(invoices,\"now_datetime\",return_value=datetime.fromisoformat(clock)), patch.object(posting,\"nowdate\",return_value=day):\n        try:\n            op()\n        except frappe.QueryDeadlockError as exc:\n            cause=exc.__cause__\n            code=cause.args[0] if cause and cause.args and isinstance(cause.args[0],int) else 0\n            table=next((label for raw,label in ((\"tabUser\",\"user\"),(\"tabCompany\",\"company\"),\n                (\"tabIntercompany Material Billing Batch\",\"batch\"),(\"tabCCPC Billing Correction Request\",\"request\"),\n                (\"tabSales Invoice\",\"sales\"),(\"tabPurchase Invoice\",\"purchase\")) if cause and raw in str(cause)),\"other\")\n            print(\"CCPC_CORRECTION_RACE_CONFLICT:\"+str(code)+\":\"+table,flush=True)\n            assert code==1213 or (code==1020 and table in (\"user\",\"company\",\"batch\",\"request\",\"sales\",\"purchase\"))\n            frappe.db.rollback()\n        except ReturnPolicyError as exc:\n            assert reason in str(exc)\n            frappe.db.rollback()\n            print(\"CCPC_CORRECTION_RACE_POLICY_DENIED\",flush=True)\n        else:\n            frappe.db.rollback()\n            raise AssertionError(\"Concurrent correction unexpectedly succeeded\")\n        assert frappe.db.count(dt,{\"billing_batch\":batch})==1\n        assert frappe.db.get_value(dt,request,\"status\")==expected\n        frappe.db.rollback()\n        try:\n            op()\n        except ReturnPolicyError as exc:\n            assert reason in str(exc)\n            frappe.db.rollback()\n        else:\n            frappe.db.rollback()\n            raise AssertionError(\"Fresh duplicate correction unexpectedly succeeded\")\n    print(\"CCPC_CORRECTION_RACE_LOSER_AND_RETRY_REJECTED\",flush=True)\nfinally:\n    frappe.destroy()\n"
     competitor=subprocess.Popen([sys.executable,"-B","-c",race_code,SITE,DB,mode,actor,issuing,requesting,
         batch,request,clock.isoformat(),str(day)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
     try:
@@ -1885,14 +1887,14 @@ def commit_correction_race(mode,actor,issuing,requesting,batch,request,clock,day
         while time.monotonic()<deadline:
             for process in frappe.db.sql("SHOW FULL PROCESSLIST",as_dict=True):
                 query=process.get("Info") or ""
-                if int(process.get("Id") or 0)==connection and "tabUser" in query and "FOR UPDATE" in query.upper():
+                if int(process.get("Id") or 0)==connection and lock_table in query and "FOR UPDATE" in query.upper():
                     blocked=True
                     break
             if blocked:
                 break
             assert competitor.poll() is None,"Correction peer exited before lock contention"
             time.sleep(0.1)
-        assert blocked,"Actual correction User lock contention not observed"
+        assert blocked,"Actual distinct-user correction Company lock contention not observed"
         print("CCPC_CORRECTION_"+mode+"_RACE_LOCK_OBSERVED",flush=True)
         frappe.db.commit()
         output,errors=competitor.communicate(timeout=45)
@@ -1905,6 +1907,7 @@ def commit_correction_race(mode,actor,issuing,requesting,batch,request,clock,day
             print("CCPC_CORRECTION_RACE_CHILD_FRAMES:"+str(re.findall(r'File "[^"]*?([A-Za-z0-9_.-]+\\.py|<string>)", line (\\d+), in ([A-Za-z0-9_<>]+)',errors)[-10:]),flush=True)
         assert competitor.returncode==0 and "CCPC_CORRECTION_RACE_LOSER_AND_RETRY_REJECTED" in output.splitlines()
         print("CCPC_CORRECTION_"+mode+"_CONCURRENCY_PASS",flush=True)
+        print("CCPC_CORRECTION_"+mode+"_DISTINCT_USER_PASS",flush=True)
     finally:
         if competitor.poll() is None:
             competitor.kill()
@@ -2011,7 +2014,7 @@ def correction_request(state_path):
         frappe.set_user(maker)
         try:
             assert request()==req_id
-            commit_correction_race("REQUEST",maker,issuing,requesting,name,req_id,clock,day)
+            commit_correction_race("REQUEST","ci-billing-both@example.invalid",issuing,requesting,name,req_id,clock,day)
         finally:
             frappe.db.rollback()
             frappe.set_user("Administrator")
@@ -2077,7 +2080,7 @@ def correction_request(state_path):
             frappe.set_user(checker)
             try:
                 digest=approve()
-                commit_correction_race("APPROVAL",checker,issuing,requesting,name,req_id,after_close,day)
+                commit_correction_race("APPROVAL","ci-billing-both@example.invalid",issuing,requesting,name,req_id,after_close,day)
             finally:
                 frappe.db.rollback()
                 frappe.set_user("Administrator")
@@ -2336,7 +2339,7 @@ def correction_posting(state_path):
             try:
                 result=submit()
                 assert result==dict(credit_note=doc.credit_note,debit_note=doc.debit_note)
-                commit_correction_race("POSTING",checker,issuing,requesting,batch.name,request,clock,day)
+                commit_correction_race("POSTING","ci-billing-both@example.invalid",issuing,requesting,batch.name,request,clock,day)
             finally:
                 frappe.db.rollback()
                 frappe.set_user("Administrator")
@@ -2370,6 +2373,22 @@ def correction_posting(state_path):
                     d.flags.ignore_permissions=True
                     d.cancel()
                 denied(cancel,"Administrator",frappe.PermissionError,"correction note is protected",after)
+        # Repeat the actual DocType synchronization with a populated correction
+        # record and submitted native notes; preserve the full protected datasets.
+        frappe.reload_doc("ccpc_erp","doctype","ccpc_billing_correction_request",force=True)
+        frappe.db.commit()
+        frappe.clear_cache()
+        assert full()==after
+        from ccpcerp.ccpc_erp.intercompany_correction_request import _check_indexes
+        _check_indexes()
+        indexes=frappe.db.sql("SHOW INDEX FROM `tabCCPC Billing Correction Request`",as_dict=True)
+        for field in ("credit_note","debit_note"):
+            names={row.Key_name for row in indexes if row.Column_name==field and int(row.Non_unique)==0
+                   and int(row.Seq_in_index)==1 and row.Sub_part is None}
+            assert any(sum(row.Key_name==key for row in indexes)==1 for key in names)
+        assert not frappe.get_meta(dt).permissions
+        frappe.db.rollback()
+        print("CCPC_POPULATED_CORRECTION_SCHEMA_SYNC_PASS: submitted native notes and correction evidence preserved, six unique indexes",flush=True)
         print("CCPC_PAIRED_CORRECTION_POSTING_PASS: both native notes submitted, four reversing GL and two negative PLE rows, original outstanding zero, second submit rollback and no stock movement",flush=True)
     finally:
         frappe.db.rollback()
