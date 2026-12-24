@@ -2374,7 +2374,7 @@ def finish_native_payment_race(peer,invoice_type):
     print("CCPC_NATIVE_PAYMENT_"+("SALES" if invoice_type=="Sales Invoice" else "PURCHASE")+"_CONCURRENCY_PASS",flush=True)
 
 
-def native_correction_journal(invoice,amount,cash,*,draft=False):
+def native_correction_journal(invoice,amount,cash,*,draft=False,unallocated=False):
     """Native balanced Journal Entry with exact invoice reference."""
     assert frappe.session.user=="Administrator"
     sales=invoice.doctype=="Sales Invoice"
@@ -2387,6 +2387,9 @@ def native_correction_journal(invoice,amount,cash,*,draft=False):
         debit_in_account_currency=0 if sales else amount,credit_in_account_currency=amount if sales else 0)
     cash_row=dict(account=cash,cost_center=center,exchange_rate=1,
         debit_in_account_currency=amount if sales else 0,credit_in_account_currency=0 if sales else amount)
+    if unallocated:
+        party_row.pop("reference_type")
+        party_row.pop("reference_name")
     journal=frappe.get_doc(dict(doctype="Journal Entry",voucher_type="Journal Entry",
         company=invoice.company,posting_date=invoice.posting_date,accounts=[party_row,cash_row]))
     journal.insert()
@@ -2394,6 +2397,9 @@ def native_correction_journal(invoice,amount,cash,*,draft=False):
         return journal.name
     journal.submit()
     assert journal.docstatus==1
+    if unallocated:
+        assert frappe.db.get_value(invoice.doctype,invoice.name,"outstanding_amount")==250
+        return journal.name
     assert frappe.db.get_value(invoice.doctype,invoice.name,"outstanding_amount")==250-amount
     gl=frappe.get_all("GL Entry",filters={"voucher_type":"Journal Entry","voucher_no":journal.name},
         fields=["account","debit","credit","company","is_cancelled"])
@@ -2461,6 +2467,74 @@ def finish_native_journal_race(peer,invoice_type):
     print("CCPC_NATIVE_JOURNAL_"+("SALES" if invoice_type=="Sales Invoice" else "PURCHASE")+"_CONCURRENCY_PASS",flush=True)
 
 
+def native_reconciliation_rehearsal(invoice,cash,kind):
+    """Real submitted advance, native reconciliation fetch/allocation/execute."""
+    from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+    from frappe.utils import getdate
+    assert frappe.session.user=="Administrator"
+    sales=invoice.doctype=="Sales Invoice"
+    day=getdate(invoice.posting_date)
+    if kind=="Payment Entry":
+        pe=get_payment_entry(invoice.doctype,invoice.name,party_amount=125,bank_account=cash,
+                             reference_date=day)
+        pe.posting_date=day
+        pe.reference_no="CI-UNALLOCATED-RECONCILE"
+        pe.reference_date=day
+        pe.set("references",[])
+        pe.insert()
+        pe.submit()
+        assert pe.docstatus==1 and pe.unallocated_amount==125
+        payment=pe.name
+    else:
+        assert kind=="Journal Entry"
+        payment=native_correction_journal(invoice,125,cash,unallocated=True)
+    assert frappe.db.get_value(invoice.doctype,invoice.name,"outstanding_amount")==250
+    account=invoice.debit_to if sales else invoice.credit_to
+    recon=frappe.get_doc(dict(doctype="Payment Reconciliation",company=invoice.company,
+        party_type="Customer" if sales else "Supplier",party=invoice.customer if sales else invoice.supplier,
+        receivable_payable_account=account,payment_name=payment,invoice_name=invoice.name,
+        payment_limit=50,invoice_limit=50))
+    recon.get_unreconciled_entries()
+    pay=next(row for row in recon.payments if row.reference_type==kind and row.reference_name==payment)
+    inv=next(row for row in recon.invoices if row.invoice_type==invoice.doctype and row.invoice_number==invoice.name)
+    assert pay.amount==125 and inv.outstanding_amount==250
+    recon.allocate_entries(dict(payments=[pay.as_dict()],invoices=[inv.as_dict()]))
+    assert len(recon.allocation)==1 and recon.allocation[0].allocated_amount==125
+    try:
+        recon.reconcile()
+    except frappe.ValidationError as exc:
+        assert "Reconciliation or allocation rewrite of a protected billing invoice" in str(exc)
+    else:
+        raise AssertionError("Native reconciliation bypassed protected allocation guard")
+    finally:
+        frappe.flags.ignore_party_validation=False
+    assert frappe.db.get_value(invoice.doctype,invoice.name,"outstanding_amount")==250
+    assert not frappe.db.count("Payment Ledger Entry",{"voucher_type":kind,"voucher_no":payment,
+        "against_voucher_type":invoice.doctype,"against_voucher_no":invoice.name})
+
+
+def native_unreconciliation_rehearsal(invoice,cash,kind):
+    """Real native allocation and native Unreconcile Payment document."""
+    payment=(native_correction_payment(invoice,125,cash) if kind=="Payment Entry"
+             else native_correction_journal(invoice,125,cash))
+    doc=frappe.get_doc(dict(doctype="Unreconcile Payment",company=invoice.company,
+        voucher_type=kind,voucher_no=payment))
+    doc.add_references()
+    assert any(row.reference_doctype==invoice.doctype and row.reference_name==invoice.name
+               and row.allocated_amount==125 for row in doc.allocations)
+    doc.insert()
+    try:
+        doc.submit()
+    except frappe.ValidationError as exc:
+        assert "Reconciliation or allocation rewrite of a protected billing invoice" in str(exc)
+    else:
+        raise AssertionError("Native unreconciliation bypassed protected allocation guard")
+    assert frappe.db.get_value(invoice.doctype,invoice.name,"outstanding_amount")==125
+    assert frappe.db.get_value("Unreconcile Payment",doc.name,"docstatus")==0
+    assert frappe.db.count("Payment Ledger Entry",{"voucher_type":kind,"voucher_no":payment,
+        "against_voucher_type":invoice.doctype,"against_voucher_no":invoice.name,"delinked":0})==1
+
+
 def correction_posting(state_path):
     from datetime import datetime,timedelta
     from unittest.mock import patch
@@ -2517,7 +2591,7 @@ def correction_posting(state_path):
         data=snapshot()
         for table in (dt,"Intercompany Material Billing Batch","Intercompany Material Billing Item",
                       "Sales Invoice","Sales Invoice Item","Purchase Invoice","Purchase Invoice Item",
-                      "Payment Ledger Entry","Sales Taxes and Charges","Purchase Taxes and Charges","Payment Entry","Payment Entry Reference","Journal Entry","Journal Entry Account"):
+                      "Payment Ledger Entry","Sales Taxes and Charges","Purchase Taxes and Charges","Payment Entry","Payment Entry Reference","Journal Entry","Journal Entry Account","Unreconcile Payment","Unreconcile Payment Entries","Advance Payment Ledger Entry"):
             data[table]=frappe.get_all(table,fields=["*"],order_by="name")
         return normalize(data)
     before=full()
@@ -2598,6 +2672,19 @@ def correction_posting(state_path):
                     assert full()==before
                     frappe.db.rollback()
             print("CCPC_NATIVE_JOURNAL_AFTER_DRAFT_PASS: four actual partial/full journal allocations, exact GL/PLE, correction denied and rollback",flush=True)
+            for invoice_type,original_name,note_name in links:
+                for kind in ("Payment Entry","Journal Entry"):
+                    for rehearsal in (native_reconciliation_rehearsal,native_unreconciliation_rehearsal):
+                        try:
+                            original=frappe.get_doc(invoice_type,original_name)
+                            rehearsal(original,cash[original.company],kind)
+                        finally:
+                            frappe.db.rollback()
+                            frappe.set_user("Administrator")
+                            frappe.db.rollback()
+                        assert full()==before
+                        frappe.db.rollback()
+            print("CCPC_NATIVE_RECONCILIATION_GUARD_PASS: four native reconciliation and four unreconciliation attempts rejected; all protected records preserved",flush=True)
             original_submit=posting._submit
             def injected(note,req):
                 if note.doctype=="Purchase Invoice":
@@ -2855,7 +2942,7 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
     assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"56803c472318b376abcc6be70393b090313bd12e","cross-company-issue":"56803c472318b376abcc6be70393b090313bd12e","billing-source":"56803c472318b376abcc6be70393b090313bd12e","billing-batch":"56803c472318b376abcc6be70393b090313bd12e","billing-approval":"56803c472318b376abcc6be70393b090313bd12e","late-issue-fixture":"56803c472318b376abcc6be70393b090313bd12e","late-issue-guard":"56803c472318b376abcc6be70393b090313bd12e","invoice-drafts":"56803c472318b376abcc6be70393b090313bd12e","invoice-posting":"56803c472318b376abcc6be70393b090313bd12e","correction-preflight":"56803c472318b376abcc6be70393b090313bd12e","correction-request":"56803c472318b376abcc6be70393b090313bd12e","correction-drafts":"56803c472318b376abcc6be70393b090313bd12e","correction-posting":"56803c472318b376abcc6be70393b090313bd12e","payment-first":"56803c472318b376abcc6be70393b090313bd12e"}[mode])
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"7180212c457d0c361c5a5502937dd4a73cec1486","cross-company-issue":"7180212c457d0c361c5a5502937dd4a73cec1486","billing-source":"7180212c457d0c361c5a5502937dd4a73cec1486","billing-batch":"7180212c457d0c361c5a5502937dd4a73cec1486","billing-approval":"7180212c457d0c361c5a5502937dd4a73cec1486","late-issue-fixture":"7180212c457d0c361c5a5502937dd4a73cec1486","late-issue-guard":"7180212c457d0c361c5a5502937dd4a73cec1486","invoice-drafts":"7180212c457d0c361c5a5502937dd4a73cec1486","invoice-posting":"7180212c457d0c361c5a5502937dd4a73cec1486","correction-preflight":"7180212c457d0c361c5a5502937dd4a73cec1486","correction-request":"7180212c457d0c361c5a5502937dd4a73cec1486","correction-drafts":"7180212c457d0c361c5a5502937dd4a73cec1486","correction-posting":"7180212c457d0c361c5a5502937dd4a73cec1486","payment-first":"7180212c457d0c361c5a5502937dd4a73cec1486"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
