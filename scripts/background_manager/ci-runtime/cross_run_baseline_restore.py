@@ -2520,7 +2520,7 @@ finally:
                         # Evaluate the new intercompany authority module on the
                         # isolated upgrade database; never enable billing or
                         # cross-company issuance in the accepted release.
-                        authority="435fe5ebc115dace324165161eafe9a9031e6289"
+                        authority="44951289706a7a2b64743591e638378555dfc883"
                         need(not subprocess.check_output(git+["status","--porcelain"],text=True).strip(),"Disposable app checkout is not clean")
                         subprocess.run(git+["fetch","--no-tags","--depth=1","https://github.com/ccpcerp/ccpcerp.git",authority],check=True,timeout=90)
                         need(subprocess.check_output(git+["rev-parse","FETCH_HEAD"],text=True).strip()==authority,"Billing authority pin mismatch")
@@ -2529,7 +2529,7 @@ finally:
                             desk_dir=app_dir/"ccpcerp/ccpc_erp/page/ccpc_intercompany_billing"
                             subprocess.run(["node","--check",str(desk_dir/"ccpc_intercompany_billing.js")],check=True,timeout=30)
                             desk_test=subprocess.run(["node",str(desk_dir/"test_ccpc_intercompany_billing.js")],check=True,capture_output=True,text=True,timeout=30)
-                            need("CCPC_BILLING_DESK_ACTION_MATRIX_PASS:" in desk_test.stdout,"Desk action matrix missing")
+                            need("CCPC_BILLING_DESK_ACTION_MATRIX_PASS:" in desk_test.stdout and "CCPC_BILLING_DESK_FROZEN_COLUMNS_PASS:" in desk_test.stdout,"Desk action or source column matrix missing")
                             print(desk_test.stdout.strip(),flush=True)
                             upgrade_stage("billing-authority",("CCPC_INTERCOMPANY_AUTHORITY_PASS:",))
                             upgrade_stage("cross-company-issue",("CCPC_CROSS_COMPANY_ISSUE_PASS:",))
@@ -2548,7 +2548,7 @@ finally:
                             if final_review=="payment-first":
                                 upgrade_stage("payment-first",("CCPC_PAYMENT_FIRST_RACE_LOCK_OBSERVED","CCPC_PAYMENT_FIRST_LOSER_AND_RETRY_REJECTED","CCPC_PAYMENT_FIRST_CONCURRENCY_PASS:","CCPC_CANCELLED_NATIVE_PAYMENT_HISTORY_PASS:"))
                             else:
-                                upgrade_stage("correction-posting",("CCPC_BILLING_API_ACTION_PASS:post_correction","CCPC_BILLING_API_CONTEXT_PASS:","CCPC_PAIRED_CORRECTION_POSTING_PASS:","CCPC_CORRECTION_POSTING_RACE_LOCK_OBSERVED","CCPC_CORRECTION_POSTING_CONCURRENCY_PASS","CCPC_CORRECTION_POSTING_DISTINCT_USER_PASS","CCPC_POPULATED_CORRECTION_SCHEMA_SYNC_PASS:","CCPC_NATIVE_PAYMENT_AFTER_DRAFT_PASS:","CCPC_NATIVE_PAYMENT_SALES_RACE_LOCK_OBSERVED","CCPC_NATIVE_PAYMENT_PURCHASE_RACE_LOCK_OBSERVED","CCPC_NATIVE_PAYMENT_SALES_CONCURRENCY_PASS","CCPC_NATIVE_PAYMENT_PURCHASE_CONCURRENCY_PASS","CCPC_JOURNAL_NATIVE_PARTY_TYPES_PASS","CCPC_NATIVE_JOURNAL_AFTER_DRAFT_PASS:","CCPC_NATIVE_RECONCILIATION_GUARD_PASS:","CCPC_NATIVE_REPOST_ORIGINALS_PASS:","CCPC_NATIVE_REPOST_NOTES_PASS:","CCPC_LEGACY_PAYMENT_REPOST_ORIGINALS_PASS:","CCPC_LEGACY_PAYMENT_REPOST_NOTES_PASS:","CCPC_NATIVE_JOURNAL_SALES_RACE_LOCK_OBSERVED","CCPC_NATIVE_JOURNAL_PURCHASE_RACE_LOCK_OBSERVED","CCPC_NATIVE_JOURNAL_SALES_CONCURRENCY_PASS","CCPC_NATIVE_JOURNAL_PURCHASE_CONCURRENCY_PASS"))
+                                upgrade_stage("correction-posting",("CCPC_BILLING_API_ACTION_PASS:post_correction","CCPC_BILLING_API_CONTEXT_PASS:","CCPC_BILLING_FROZEN_LINES_PASS:","CCPC_BILLING_PAIR_DISCOVERY_PASS:","CCPC_PAIRED_CORRECTION_POSTING_PASS:","CCPC_CORRECTION_POSTING_RACE_LOCK_OBSERVED","CCPC_CORRECTION_POSTING_CONCURRENCY_PASS","CCPC_CORRECTION_POSTING_DISTINCT_USER_PASS","CCPC_POPULATED_CORRECTION_SCHEMA_SYNC_PASS:","CCPC_NATIVE_PAYMENT_AFTER_DRAFT_PASS:","CCPC_NATIVE_PAYMENT_SALES_RACE_LOCK_OBSERVED","CCPC_NATIVE_PAYMENT_PURCHASE_RACE_LOCK_OBSERVED","CCPC_NATIVE_PAYMENT_SALES_CONCURRENCY_PASS","CCPC_NATIVE_PAYMENT_PURCHASE_CONCURRENCY_PASS","CCPC_JOURNAL_NATIVE_PARTY_TYPES_PASS","CCPC_NATIVE_JOURNAL_AFTER_DRAFT_PASS:","CCPC_NATIVE_RECONCILIATION_GUARD_PASS:","CCPC_NATIVE_REPOST_ORIGINALS_PASS:","CCPC_NATIVE_REPOST_NOTES_PASS:","CCPC_LEGACY_PAYMENT_REPOST_ORIGINALS_PASS:","CCPC_LEGACY_PAYMENT_REPOST_NOTES_PASS:","CCPC_NATIVE_JOURNAL_SALES_RACE_LOCK_OBSERVED","CCPC_NATIVE_JOURNAL_PURCHASE_RACE_LOCK_OBSERVED","CCPC_NATIVE_JOURNAL_SALES_CONCURRENCY_PASS","CCPC_NATIVE_JOURNAL_PURCHASE_CONCURRENCY_PASS"))
                             upgrade_stage("billing-desk",("CCPC_BILLING_DESK_PAGE_PASS:",))
                         finally:
                             subprocess.run(git+["switch","--detach",new],check=True,timeout=30)
