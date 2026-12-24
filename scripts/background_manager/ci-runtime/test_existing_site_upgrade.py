@@ -3255,7 +3255,7 @@ def billing_desk(state_path):
     print("CCPC_BILLING_DESK_PAGE_PASS: native Page synchronization, loaded assets, maker/checker role access, unrelated role denied, financial evidence unchanged",flush=True)
 
 
-def multi_source_billing(state_path,*,mixed=False):
+def multi_source_billing(state_path,*,mixed=False,mixed_uom=False):
     """Terminal three-withdrawal native lifecycle; previous single-source modes retained."""
     from datetime import datetime,timedelta
     from contextlib import ExitStack
@@ -3283,7 +3283,9 @@ def multi_source_billing(state_path,*,mixed=False):
           "ccpc_intercompany_invoice_post_review_pairs","ccpc_intercompany_correction_review_pairs",
           "ccpc_intercompany_correction_draft_review_pairs","ccpc_intercompany_correction_post_review_pairs")
     item_key="ccpc_intercompany_recharge_review_item"
-    assert not any(frappe.conf.get(key) for key in (*keys,item_key,api.UI_KEY))
+    map_key="ccpc_intercompany_recharge_review_items_by_uom"
+    assert not any(frappe.conf.get(key) for key in (*keys,item_key,map_key,api.UI_KEY))
+    assert not mixed_uom or mixed
     existing=frappe.get_all("Withdrawal Slip",filters={"company":issuing,"requesting_company":requesting,
         "status":"Fully Issued"},pluck="name")
     assert len(existing)==1 and not frappe.db.count(batch_dt)
@@ -3297,7 +3299,7 @@ def multi_source_billing(state_path,*,mixed=False):
     expected_dimensions={first_voucher.items[0].name:(state["item"],first.department,12500)}
     total_cents=61500 if mixed else 75000
     total=total_cents/100
-    marker="CCPC_MIXED_SOURCE" if mixed else "CCPC_MULTI_SOURCE"
+    marker="CCPC_MIXED_UOM" if mixed_uom else ("CCPC_MIXED_SOURCE" if mixed else "CCPC_MULTI_SOURCE")
     def full():
         data=snapshot()
         for dt in (batch_dt,item_dt,"Sales Invoice","Sales Invoice Item","Purchase Invoice",
@@ -3310,9 +3312,15 @@ def multi_source_billing(state_path,*,mixed=False):
         second_department=first.department
         if mixed:
             original_item=frappe.get_doc("Item",state["item"])
+            second_uom=original_item.stock_uom
+            if mixed_uom:
+                second_uom="Kg"
+                assert second_uom!=original_item.stock_uom
+                if not frappe.db.exists("UOM",second_uom):
+                    frappe.get_doc(dict(doctype="UOM",uom_name=second_uom)).insert()
             second=frappe.get_doc(dict(doctype="Item",item_code="CI-MIXED-MATERIAL-002",
                 item_name="Synthetic second material",item_group=original_item.item_group,
-                stock_uom=original_item.stock_uom,is_stock_item=1,valuation_method="Moving Average")).insert()
+                stock_uom=second_uom,is_stock_item=1,valuation_method="Moving Average")).insert()
             material=second.name
             second_department=frappe.get_doc(dict(doctype="Department",department_name="CI Mixed Consumption",
                 company=requesting,is_group=0)).insert().name
@@ -3382,6 +3390,13 @@ def multi_source_billing(state_path,*,mixed=False):
         frappe.db.commit()
         frappe.clear_cache()
         original,recharge,perpetual,accounts,customer,supplier=setup_billing_invoice_masters(state,issuing,requesting,checker)
+        recharge_by_uom={original.stock_uom:recharge.name}
+        if mixed_uom:
+            second_recharge=frappe.get_doc(dict(doctype="Item",item_code="CI-MATERIAL-RECHARGE-KG",
+                item_name="Synthetic consumed material recharge Kg",item_group=original.item_group,
+                stock_uom=second_uom,is_stock_item=0,is_fixed_asset=0,is_purchase_item=1,is_sales_item=1)).insert()
+            recharge_by_uom[second_uom]=second_recharge.name
+            frappe.db.commit()
         # Native mapper rights for correction drafts, matching accepted fixture.
         role="CCPC CI Billing Master Read Only"
         for dt in ("Sales Invoice","Purchase Invoice"):
@@ -3396,7 +3411,10 @@ def multi_source_billing(state_path,*,mixed=False):
         frappe.clear_cache(user=checker)
         for key in keys[1:]:
             frappe.conf[key]=[[issuing,requesting]]
-        frappe.conf[item_key]=recharge.name
+        if mixed_uom:
+            frappe.conf[map_key]=recharge_by_uom
+        else:
+            frappe.conf[item_key]=recharge.name
         before=full()
         frappe.db.rollback()
         def act(actor,action,**kwargs):
@@ -3415,6 +3433,10 @@ def multi_source_billing(state_path,*,mixed=False):
         assert {row.stock_entry_detail:(row.withdrawal_slip,row.stock_entry,_integer(row.quantity),
                 _integer(row.frozen_basic_amount,100)) for row in batch.items}==expected
         assert {row.stock_entry_detail:(row.item_code,row.requesting_department,_integer(row.frozen_basic_rate,100)) for row in batch.items}==expected_dimensions
+        expected_uoms={row_id:frappe.db.get_value("Item",dims[0],"stock_uom") for row_id,dims in expected_dimensions.items()}
+        assert {row.stock_entry_detail:row.stock_uom for row in batch.items}==expected_uoms
+        if mixed_uom:
+            assert set(expected_uoms.values())=={original.stock_uom,second_uom}
         frappe.set_user(checker)
         try:
             context=billing_interface_call(issuing,requesting,"get_billing_context",issuing=issuing,
@@ -3423,6 +3445,7 @@ def multi_source_billing(state_path,*,mixed=False):
             assert {row["stock_entry_detail"]:(row["withdrawal_slip"],row["stock_entry"],row["quantity"],
                 row["amount_cents"]) for row in context["lines"]}==expected
             assert {row["stock_entry_detail"]:(row["item_code"],row["requesting_department"],row["unit_cost_cents"]) for row in context["lines"]}==expected_dimensions
+            assert {row["stock_entry_detail"]:row["stock_uom"] for row in context["lines"]}==expected_uoms
         finally:
             frappe.db.rollback()
             frappe.set_user("Administrator")
@@ -3441,6 +3464,36 @@ def multi_source_billing(state_path,*,mixed=False):
             act(checker,"approve_batch",name=name)
             batch.reload()
             assert batch.status=="Approved" and batch.approved_by==checker and batch.review_approval_digest
+            if mixed_uom:
+                approved=full()
+                frappe.db.rollback()
+                invalid=(
+                    (None,recharge.name,"Recharge Item UOM must match"),
+                    ({original.stock_uom:recharge.name},None,"every source UOM"),
+                    ({original.stock_uom:recharge.name,second_uom:recharge.name},None,"Distinct recharge Items"),
+                    ({original.stock_uom:recharge.name,second_uom:material},None,"enabled non-stock"),
+                    ({original.stock_uom:second_recharge.name,second_uom:recharge.name},None,"Recharge Item UOM must match"),
+                    (recharge_by_uom,recharge.name,"not both"),
+                    ([],None,"Invalid explicit recharge Item UOM mapping"),
+                )
+                for mapping,single,reason in invalid:
+                    frappe.conf.pop(map_key,None)
+                    frappe.conf.pop(item_key,None)
+                    if mapping is not None:
+                        frappe.conf[map_key]=mapping
+                    if single is not None:
+                        frappe.conf[item_key]=single
+                    try:
+                        act(checker,"create_invoice_drafts",name=name)
+                    except frappe.ValidationError as exc:
+                        assert reason in str(exc)
+                    else:
+                        raise AssertionError("Invalid recharge UOM configuration accepted")
+                    assert full()==approved
+                    frappe.db.rollback()
+                frappe.conf.pop(item_key,None)
+                frappe.conf[map_key]=recharge_by_uom
+                print("CCPC_MIXED_UOM_CONFIG_DENIALS_PASS: seven invalid mappings rejected, no invoice or ledger mutation",flush=True)
             pair=act(checker,"create_invoice_drafts",name=name)
             links=(("Sales Invoice",pair["sales_invoice"]),("Purchase Invoice",pair["purchase_invoice"]))
             for dt,invoice_name in links:
@@ -3452,7 +3505,8 @@ def multi_source_billing(state_path,*,mixed=False):
                     if dt=="Purchase Invoice":
                         assert row.department==source.requesting_department
                     assert row.net_amount==source.frozen_basic_amount
-                    assert row.description==drafts._description(source) and row.item_code==recharge.name
+                    assert row.description==drafts._description(source) and row.item_code==recharge_by_uom[source.stock_uom]
+                    assert row.uom==source.stock_uom and row.conversion_factor==1
             frappe.db.rollback()
             assert act(checker,"post_invoices",name=name)==pair
             for dt,invoice_name in links:
@@ -3491,6 +3545,9 @@ def multi_source_billing(state_path,*,mixed=False):
                 assert len(note.items)==3 and not note.update_stock
                 assert [row.qty for row in note.items]==[-row.quantity for row in batch.items]
                 assert [row.rate for row in note.items]==[row.frozen_basic_rate for row in batch.items]
+                assert [row.uom for row in note.items]==[row.stock_uom for row in batch.items]
+                assert [row.item_code for row in note.items]==[recharge_by_uom[row.stock_uom] for row in batch.items]
+                assert all(row.conversion_factor==1 for row in note.items)
                 if dt=="Purchase Invoice":
                     assert [row.department for row in note.items]==[row.requesting_department for row in batch.items]
             frappe.db.rollback()
@@ -3519,13 +3576,17 @@ def multi_source_billing(state_path,*,mixed=False):
     finally:
         frappe.db.rollback()
         frappe.set_user("Administrator")
-        for key in (*keys,item_key):
+        for key in (*keys,item_key,map_key):
             frappe.conf.pop(key,None)
         frappe.db.rollback()
 
 
 def mixed_source_billing(state_path):
     return multi_source_billing(state_path,mixed=True)
+
+
+def mixed_uom_billing(state_path):
+    return multi_source_billing(state_path,mixed=True,mixed_uom=True)
 
 
 if __name__ == "__main__":
@@ -3535,12 +3596,12 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
-    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first", "billing-desk", "multi-source", "mixed-source")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"44951289706a7a2b64743591e638378555dfc883","cross-company-issue":"44951289706a7a2b64743591e638378555dfc883","billing-source":"44951289706a7a2b64743591e638378555dfc883","billing-batch":"44951289706a7a2b64743591e638378555dfc883","billing-approval":"44951289706a7a2b64743591e638378555dfc883","late-issue-fixture":"44951289706a7a2b64743591e638378555dfc883","late-issue-guard":"44951289706a7a2b64743591e638378555dfc883","invoice-drafts":"44951289706a7a2b64743591e638378555dfc883","invoice-posting":"44951289706a7a2b64743591e638378555dfc883","correction-preflight":"44951289706a7a2b64743591e638378555dfc883","correction-request":"44951289706a7a2b64743591e638378555dfc883","correction-drafts":"44951289706a7a2b64743591e638378555dfc883","correction-posting":"44951289706a7a2b64743591e638378555dfc883","payment-first":"44951289706a7a2b64743591e638378555dfc883","billing-desk":"44951289706a7a2b64743591e638378555dfc883","multi-source":"44951289706a7a2b64743591e638378555dfc883","mixed-source":"44951289706a7a2b64743591e638378555dfc883"}[mode])
+    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first", "billing-desk", "multi-source", "mixed-source", "mixed-uom")
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"86462555b5e723b2ba0603c4888c429c14f1e4e4","cross-company-issue":"86462555b5e723b2ba0603c4888c429c14f1e4e4","billing-source":"86462555b5e723b2ba0603c4888c429c14f1e4e4","billing-batch":"86462555b5e723b2ba0603c4888c429c14f1e4e4","billing-approval":"86462555b5e723b2ba0603c4888c429c14f1e4e4","late-issue-fixture":"86462555b5e723b2ba0603c4888c429c14f1e4e4","late-issue-guard":"86462555b5e723b2ba0603c4888c429c14f1e4e4","invoice-drafts":"86462555b5e723b2ba0603c4888c429c14f1e4e4","invoice-posting":"86462555b5e723b2ba0603c4888c429c14f1e4e4","correction-preflight":"86462555b5e723b2ba0603c4888c429c14f1e4e4","correction-request":"86462555b5e723b2ba0603c4888c429c14f1e4e4","correction-drafts":"86462555b5e723b2ba0603c4888c429c14f1e4e4","correction-posting":"86462555b5e723b2ba0603c4888c429c14f1e4e4","payment-first":"86462555b5e723b2ba0603c4888c429c14f1e4e4","billing-desk":"86462555b5e723b2ba0603c4888c429c14f1e4e4","multi-source":"86462555b5e723b2ba0603c4888c429c14f1e4e4","mixed-source":"86462555b5e723b2ba0603c4888c429c14f1e4e4","mixed-uom":"86462555b5e723b2ba0603c4888c429c14f1e4e4"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
     try:
-        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting,"correction-preflight":billing_correction_preflight,"correction-request":correction_request,"correction-drafts":correction_drafts,"correction-posting":correction_posting,"payment-first":payment_first_correction,"billing-desk":billing_desk,"multi-source":multi_source_billing,"mixed-source":mixed_source_billing}[mode](state_path)
+        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting,"correction-preflight":billing_correction_preflight,"correction-request":correction_request,"correction-drafts":correction_drafts,"correction-posting":correction_posting,"payment-first":payment_first_correction,"billing-desk":billing_desk,"multi-source":multi_source_billing,"mixed-source":mixed_source_billing,"mixed-uom":mixed_uom_billing}[mode](state_path)
     finally:
         frappe.destroy()
