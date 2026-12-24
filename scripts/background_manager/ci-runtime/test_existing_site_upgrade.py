@@ -2535,6 +2535,47 @@ def native_unreconciliation_rehearsal(invoice,cash,kind):
         "against_voucher_type":invoice.doctype,"against_voucher_no":invoice.name,"delinked":0})==1
 
 
+def native_repost_rehearsal(company,day,dt,name,*,worker=False):
+    """Exercise native request validation; legacy accounting worker rechecks."""
+    from unittest.mock import patch
+    from erpnext.accounts.doctype.repost_accounting_ledger import repost_accounting_ledger as native
+    from ccpcerp.ccpc_erp import intercompany_repost_guard as guard
+    reason="Ledger repost of protected intercompany billing evidence requires separate review"
+    voucher=dict(voucher_type=dt,voucher_no=name)
+    for kind in ("Repost Accounting Ledger","Repost Payment Ledger"):
+        if kind=="Repost Accounting Ledger":
+            doc=frappe.get_doc(dict(doctype=kind,company=company,vouchers=[voucher.copy()]))
+        else:
+            doc=frappe.get_doc(dict(doctype=kind,company=company,posting_date=day,
+                                    add_manually=1,repost_vouchers=[voucher.copy()]))
+        try:
+            doc.insert()
+        except frappe.ValidationError as exc:
+            assert reason in str(exc)
+        else:
+            raise AssertionError("Native protected repost request accepted")
+    if worker:
+        # Model a document queued BEFORE the new guard was installed. No actual
+        # ledger operation is bypassed: only construct the historical request.
+        with patch.object(guard,"_guard_vouchers",return_value=None):
+            legacy=frappe.get_doc(dict(doctype="Repost Accounting Ledger",company=company,
+                vouchers=[voucher.copy()])).insert()
+        frappe.db.set_value(legacy.doctype,legacy.name,{"docstatus":1,"status":"Queued"})
+        frappe.db.set_value("Repost Accounting Ledger Items",legacy.vouchers[0].name,"docstatus",1)
+        before={table:frappe.get_all(table,fields=["*"],order_by="name") for table in
+                ("GL Entry","Payment Ledger Entry","Advance Payment Ledger Entry")}
+        try:
+            native.repost(legacy.name,commit=False)
+        except frappe.ValidationError as exc:
+            assert reason in str(exc)
+        else:
+            raise AssertionError("Legacy accounting repost worker bypassed protected precondition")
+        finally:
+            frappe.flags.through_repost_accounting_ledger=False
+        assert frappe.db.get_value(legacy.doctype,legacy.name,"status")=="Failed"
+        assert all(frappe.get_all(table,fields=["*"],order_by="name")==rows for table,rows in before.items())
+
+
 def correction_posting(state_path):
     from datetime import datetime,timedelta
     from unittest.mock import patch
@@ -2572,6 +2613,12 @@ def correction_posting(state_path):
     frappe.db.commit()
     frappe.clear_cache()
     print("CCPC_JOURNAL_NATIVE_PARTY_TYPES_PASS",flush=True)
+    settings=frappe.get_single("Accounts Settings")
+    for kind in ("Sales Invoice","Purchase Invoice","Payment Entry","Journal Entry"):
+        if not any(row.document_type==kind for row in settings.repost_allowed_types):
+            settings.append("repost_allowed_types",dict(document_type=kind))
+    settings.save()
+    frappe.db.commit()
     from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
     payment_drafts=[]
     journal_drafts=[]
@@ -2591,7 +2638,7 @@ def correction_posting(state_path):
         data=snapshot()
         for table in (dt,"Intercompany Material Billing Batch","Intercompany Material Billing Item",
                       "Sales Invoice","Sales Invoice Item","Purchase Invoice","Purchase Invoice Item",
-                      "Payment Ledger Entry","Sales Taxes and Charges","Purchase Taxes and Charges","Payment Entry","Payment Entry Reference","Journal Entry","Journal Entry Account","Unreconcile Payment","Unreconcile Payment Entries","Advance Payment Ledger Entry"):
+                      "Payment Ledger Entry","Sales Taxes and Charges","Purchase Taxes and Charges","Payment Entry","Payment Entry Reference","Journal Entry","Journal Entry Account","Unreconcile Payment","Unreconcile Payment Entries","Advance Payment Ledger Entry","Repost Accounting Ledger","Repost Accounting Ledger Items","Repost Payment Ledger","Repost Payment Ledger Items"):
             data[table]=frappe.get_all(table,fields=["*"],order_by="name")
         return normalize(data)
     before=full()
@@ -2685,6 +2732,24 @@ def correction_posting(state_path):
                         assert full()==before
                         frappe.db.rollback()
             print("CCPC_NATIVE_RECONCILIATION_GUARD_PASS: four native reconciliation and four unreconciliation attempts rejected; all protected records preserved",flush=True)
+            for invoice_type,original_name,note_name in links:
+                original=frappe.get_doc(invoice_type,original_name)
+                try:
+                    native_repost_rehearsal(original.company,day,invoice_type,original_name,worker=True)
+                finally:
+                    frappe.db.rollback()
+                assert full()==before
+                frappe.db.rollback()
+                for kind in ("Payment Entry","Journal Entry"):
+                    try:
+                        payment=(native_correction_payment(original,125,cash[original.company]) if kind=="Payment Entry"
+                                 else native_correction_journal(original,125,cash[original.company]))
+                        native_repost_rehearsal(original.company,day,kind,payment,worker=True)
+                    finally:
+                        frappe.db.rollback()
+                    assert full()==before
+                    frappe.db.rollback()
+            print("CCPC_NATIVE_REPOST_ORIGINALS_PASS: original invoices and linked payment/journal native requests and accounting worker rejected",flush=True)
             original_submit=posting._submit
             def injected(note,req):
                 if note.doctype=="Purchase Invoice":
@@ -2758,6 +2823,15 @@ def correction_posting(state_path):
                 assert not frappe.db.count("Stock Ledger Entry",{"voucher_type":invoice,"voucher_no":note})
             frappe.db.rollback()
             denied(submit,checker,ReturnPolicyError,"completely unpaid",after)
+            for invoice,original,note in links:
+                company=frappe.db.get_value(invoice,note,"company")
+                try:
+                    native_repost_rehearsal(company,day,invoice,note,worker=True)
+                finally:
+                    frappe.db.rollback()
+                assert full()==after
+                frappe.db.rollback()
+            print("CCPC_NATIVE_REPOST_NOTES_PASS: submitted correction note native repost requests and accounting worker rejected",flush=True)
             for invoice,original,note in links:
                 def cancel():
                     d=frappe.get_doc(invoice,note)
@@ -2942,7 +3016,7 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
     assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"7180212c457d0c361c5a5502937dd4a73cec1486","cross-company-issue":"7180212c457d0c361c5a5502937dd4a73cec1486","billing-source":"7180212c457d0c361c5a5502937dd4a73cec1486","billing-batch":"7180212c457d0c361c5a5502937dd4a73cec1486","billing-approval":"7180212c457d0c361c5a5502937dd4a73cec1486","late-issue-fixture":"7180212c457d0c361c5a5502937dd4a73cec1486","late-issue-guard":"7180212c457d0c361c5a5502937dd4a73cec1486","invoice-drafts":"7180212c457d0c361c5a5502937dd4a73cec1486","invoice-posting":"7180212c457d0c361c5a5502937dd4a73cec1486","correction-preflight":"7180212c457d0c361c5a5502937dd4a73cec1486","correction-request":"7180212c457d0c361c5a5502937dd4a73cec1486","correction-drafts":"7180212c457d0c361c5a5502937dd4a73cec1486","correction-posting":"7180212c457d0c361c5a5502937dd4a73cec1486","payment-first":"7180212c457d0c361c5a5502937dd4a73cec1486"}[mode])
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"58d98edfe136cdb46d93818a3e622a13c9e7b151","cross-company-issue":"58d98edfe136cdb46d93818a3e622a13c9e7b151","billing-source":"58d98edfe136cdb46d93818a3e622a13c9e7b151","billing-batch":"58d98edfe136cdb46d93818a3e622a13c9e7b151","billing-approval":"58d98edfe136cdb46d93818a3e622a13c9e7b151","late-issue-fixture":"58d98edfe136cdb46d93818a3e622a13c9e7b151","late-issue-guard":"58d98edfe136cdb46d93818a3e622a13c9e7b151","invoice-drafts":"58d98edfe136cdb46d93818a3e622a13c9e7b151","invoice-posting":"58d98edfe136cdb46d93818a3e622a13c9e7b151","correction-preflight":"58d98edfe136cdb46d93818a3e622a13c9e7b151","correction-request":"58d98edfe136cdb46d93818a3e622a13c9e7b151","correction-drafts":"58d98edfe136cdb46d93818a3e622a13c9e7b151","correction-posting":"58d98edfe136cdb46d93818a3e622a13c9e7b151","payment-first":"58d98edfe136cdb46d93818a3e622a13c9e7b151"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
