@@ -2549,7 +2549,12 @@ finally:
                                 browser=subprocess.run([str(bench/"env/bin/python"),"-B",os.environ["CCPC_BILLING_BROWSER_PROBE"],str(state_path),phase],
                                     cwd=sites,env=upgrade_child,capture_output=True,text=True,timeout=420)
                                 print("\n".join(line for line in browser.stdout.splitlines() if line.startswith("CCPC_BILLING_BROWSER_")),flush=True)
-                                need(browser.returncode==0 and all(any(line.startswith(m) for line in browser.stdout.splitlines()) for m in markers),
+                                if browser.returncode:
+                                    print("CCPC_BILLING_BROWSER_EXIT_CODE:"+phase+":"+str(browser.returncode),flush=True)
+                                    print("Browser failure classes: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",browser.stderr)[-3:]),flush=True)
+                                    print("Browser failure frames: "+str(re.findall(r'File "[^"]*/([A-Za-z0-9_.-]+)", line (\d+), in ([A-Za-z0-9_<>]+)',browser.stderr)[-8:]),flush=True)
+                                need(browser.returncode==0 and "CCPC_BILLING_BROWSER_CONFIG_RESTORED:"+phase in browser.stdout.splitlines()
+                                     and all(any(line.startswith(m) for line in browser.stdout.splitlines()) for m in markers),
                                      "Intercompany browser rehearsal failed: "+phase)
                             if final_review=="payment-first":
                                 upgrade_stage("payment-first",("CCPC_PAYMENT_FIRST_RACE_LOCK_OBSERVED","CCPC_PAYMENT_FIRST_LOSER_AND_RETRY_REJECTED","CCPC_PAYMENT_FIRST_CONCURRENCY_PASS:","CCPC_CANCELLED_NATIVE_PAYMENT_HISTORY_PASS:"))
