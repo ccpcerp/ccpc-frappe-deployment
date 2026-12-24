@@ -2168,6 +2168,141 @@ def correction_drafts(state_path):
         frappe.db.rollback()
 
 
+
+def correction_posting(state_path):
+    from datetime import datetime,timedelta
+    from unittest.mock import patch
+    from frappe.utils import getdate
+    from ccpcerp.ccpc_erp import intercompany_invoice_drafts as invoices
+    from ccpcerp.ccpc_erp import intercompany_correction_posting as posting
+    from ccpcerp.ccpc_erp.linked_return_policy import ReturnPolicyError
+    state=json.loads(state_path.read_text())
+    issuing,requesting=state["company"],"CI Synthetic Beta"
+    checker="ci-billing-checker@example.invalid"
+    request="ci-full-correction-001"
+    dt="CCPC Billing Correction Request"
+    doc=frappe.get_doc(dt,request)
+    assert doc.status=="Drafted" and doc.credit_note and doc.debit_note
+    batch=frappe.get_doc("Intercompany Material Billing Batch",doc.billing_batch)
+    day=getdate(batch.period_end)
+    links=(("Sales Invoice",doc.sales_invoice,doc.credit_note),("Purchase Invoice",doc.purchase_invoice,doc.debit_note))
+    def full():
+        data=snapshot()
+        for table in (dt,"Intercompany Material Billing Batch","Intercompany Material Billing Item",
+                      "Sales Invoice","Sales Invoice Item","Purchase Invoice","Purchase Invoice Item",
+                      "Payment Ledger Entry","Sales Taxes and Charges","Purchase Taxes and Charges"):
+            data[table]=frappe.get_all(table,fields=["*"],order_by="name")
+        return normalize(data)
+    before=full()
+    frappe.db.rollback()
+    keys=("ccpc_intercompany_batch_review_pairs","ccpc_intercompany_invoice_draft_review_pairs",
+          "ccpc_intercompany_correction_review_pairs","ccpc_intercompany_correction_draft_review_pairs",
+          "ccpc_intercompany_correction_post_review_pairs","ccpc_intercompany_recharge_review_item")
+    assert not any(frappe.conf.get(key) for key in keys)
+    for key in keys[:4]:
+        frappe.conf[key]=[[issuing,requesting]]
+    frappe.conf[keys[5]]="CI-MATERIAL-RECHARGE"
+    submit=lambda:posting.submit_correction_pair(request)
+    def denied(op,actor,kind,reason,baseline,mutate=None):
+        try:
+            if mutate:
+                mutate()
+            frappe.set_user(actor)
+            try:
+                op()
+            except kind as exc:
+                assert reason.lower() in str(exc).lower(),(reason,str(exc))
+            else:
+                raise AssertionError("Invalid correction submission accepted")
+        finally:
+            frappe.db.rollback()
+            frappe.set_user("Administrator")
+            frappe.db.rollback()
+        assert full()==baseline
+        frappe.db.rollback()
+    clock=datetime.combine(day+timedelta(days=1),datetime.min.time()).replace(hour=13)
+    try:
+        with patch.object(invoices,"now_datetime",return_value=clock), patch.object(posting,"nowdate",return_value=str(day)):
+            denied(submit,checker,frappe.PermissionError,"posting review is disabled",before)
+            frappe.conf[keys[4]]=[[issuing,requesting]]
+            denied(submit,"ci-billing-maker@example.invalid",frappe.PermissionError,"required explicit role",before)
+            denied(submit,checker,ReturnPolicyError,"fingerprint mismatch",before,
+                lambda:frappe.db.set_value(dt,request,"approval_digest","0"*64,update_modified=False))
+            denied(submit,checker,ReturnPolicyError,"completely unpaid",before,
+                lambda:frappe.db.set_value("Sales Invoice",doc.sales_invoice,"outstanding_amount",125,update_modified=False))
+            denied(submit,checker,ReturnPolicyError,"header mismatch",before,
+                lambda:frappe.db.set_value("Sales Invoice",doc.credit_note,"update_stock",1,update_modified=False))
+            original_submit=posting._submit
+            def injected(note,req):
+                if note.doctype=="Purchase Invoice":
+                    assert frappe.db.get_value("Sales Invoice",doc.credit_note,"docstatus")==1
+                    assert frappe.db.count("GL Entry",{"voucher_type":"Sales Invoice","voucher_no":doc.credit_note})>0
+                    assert frappe.db.get_value("Sales Invoice",doc.sales_invoice,"outstanding_amount")==0
+                    raise RuntimeError("injected second correction submission failure")
+                return original_submit(note,req)
+            frappe.set_user(checker)
+            try:
+                with patch.object(posting,"_submit",side_effect=injected):
+                    try:
+                        submit()
+                    except RuntimeError as exc:
+                        assert str(exc)=="injected second correction submission failure"
+                    else:
+                        raise AssertionError("Expected second submission failure")
+                frappe.db.commit()
+            finally:
+                frappe.db.rollback()
+                frappe.set_user("Administrator")
+                frappe.db.rollback()
+            assert full()==before
+            frappe.db.rollback()
+            frappe.set_user(checker)
+            try:
+                result=submit()
+                assert result==dict(credit_note=doc.credit_note,debit_note=doc.debit_note)
+                frappe.db.commit()
+            finally:
+                frappe.db.rollback()
+                frappe.set_user("Administrator")
+                frappe.db.rollback()
+            after=full()
+            doc.reload()
+            assert doc.status=="Posted" and doc.posted_by==checker and doc.posted_at
+            for table in before:
+                if table not in (dt,"Sales Invoice","Sales Invoice Item","Purchase Invoice","Purchase Invoice Item","GL Entry","Payment Ledger Entry"):
+                    assert after[table]==before[table],table
+            note_names={doc.credit_note,doc.debit_note}
+            for table in ("GL Entry","Payment Ledger Entry"):
+                prior={row["name"]:row for row in before[table]}
+                current={row["name"]:row for row in after[table]}
+                assert all(current.get(name)==row for name,row in prior.items()),table
+                new=[row for name,row in current.items() if name not in prior]
+                assert len(new)==(4 if table=="GL Entry" else 2) and all(row["voucher_no"] in note_names for row in new),table
+            for invoice,original,note in links:
+                assert frappe.db.get_value(invoice,original,"docstatus")==1
+                assert frappe.db.get_value(invoice,original,"outstanding_amount")==0
+                assert frappe.db.get_value(invoice,note,"docstatus")==1
+                ple=frappe.get_all("Payment Ledger Entry",filters={"voucher_type":invoice,"voucher_no":note},fields=["*"])
+                assert len(ple)==1 and ple[0].amount==ple[0].amount_in_account_currency==-250
+                assert ple[0].against_voucher_no==original and not ple[0].delinked
+                assert not frappe.db.count("Stock Ledger Entry",{"voucher_type":invoice,"voucher_no":note})
+            frappe.db.rollback()
+            denied(submit,checker,ReturnPolicyError,"completely unpaid",after)
+            for invoice,original,note in links:
+                def cancel():
+                    d=frappe.get_doc(invoice,note)
+                    d.flags.ignore_permissions=True
+                    d.cancel()
+                denied(cancel,"Administrator",frappe.PermissionError,"correction note is protected",after)
+        print("CCPC_PAIRED_CORRECTION_POSTING_PASS: both native notes submitted, four reversing GL and two negative PLE rows, original outstanding zero, second submit rollback and no stock movement",flush=True)
+    finally:
+        frappe.db.rollback()
+        frappe.set_user("Administrator")
+        for key in keys:
+            frappe.conf.pop(key,None)
+        frappe.db.rollback()
+
+
 if __name__ == "__main__":
     import subprocess
     assert os.environ.get("GITHUB_ACTIONS") == "true"
@@ -2175,12 +2310,12 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
-    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"144a1f4b8d115adf545289991e3ad35094c95586","cross-company-issue":"144a1f4b8d115adf545289991e3ad35094c95586","billing-source":"144a1f4b8d115adf545289991e3ad35094c95586","billing-batch":"144a1f4b8d115adf545289991e3ad35094c95586","billing-approval":"144a1f4b8d115adf545289991e3ad35094c95586","late-issue-fixture":"144a1f4b8d115adf545289991e3ad35094c95586","late-issue-guard":"144a1f4b8d115adf545289991e3ad35094c95586","invoice-drafts":"144a1f4b8d115adf545289991e3ad35094c95586","invoice-posting":"144a1f4b8d115adf545289991e3ad35094c95586","correction-preflight":"144a1f4b8d115adf545289991e3ad35094c95586","correction-request":"144a1f4b8d115adf545289991e3ad35094c95586","correction-drafts":"144a1f4b8d115adf545289991e3ad35094c95586"}[mode])
+    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting")
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"f20fd5d6885eda1169557481f76f04f6210d9203","cross-company-issue":"f20fd5d6885eda1169557481f76f04f6210d9203","billing-source":"f20fd5d6885eda1169557481f76f04f6210d9203","billing-batch":"f20fd5d6885eda1169557481f76f04f6210d9203","billing-approval":"f20fd5d6885eda1169557481f76f04f6210d9203","late-issue-fixture":"f20fd5d6885eda1169557481f76f04f6210d9203","late-issue-guard":"f20fd5d6885eda1169557481f76f04f6210d9203","invoice-drafts":"f20fd5d6885eda1169557481f76f04f6210d9203","invoice-posting":"f20fd5d6885eda1169557481f76f04f6210d9203","correction-preflight":"f20fd5d6885eda1169557481f76f04f6210d9203","correction-request":"f20fd5d6885eda1169557481f76f04f6210d9203","correction-drafts":"f20fd5d6885eda1169557481f76f04f6210d9203","correction-posting":"f20fd5d6885eda1169557481f76f04f6210d9203"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
     try:
-        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting,"correction-preflight":billing_correction_preflight,"correction-request":correction_request,"correction-drafts":correction_drafts}[mode](state_path)
+        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting,"correction-preflight":billing_correction_preflight,"correction-request":correction_request,"correction-drafts":correction_drafts,"correction-posting":correction_posting}[mode](state_path)
     finally:
         frappe.destroy()
