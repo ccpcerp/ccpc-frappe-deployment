@@ -2534,7 +2534,9 @@ finally:
                             upgrade_stage("billing-authority",("CCPC_INTERCOMPANY_AUTHORITY_PASS:",))
                             upgrade_stage("cross-company-issue",("CCPC_CROSS_COMPANY_ISSUE_PASS:",))
                             upgrade_stage("billing-source",("CCPC_BILLING_SOURCE_EVIDENCE_PASS:",))
-                            if os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="multi-source":
+                            if os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="mixed-source":
+                                upgrade_stage("mixed-source",("CCPC_MIXED_SOURCE_ISSUES_PASS:","CCPC_MIXED_SOURCE_BATCH_PASS:","CCPC_MIXED_SOURCE_INVOICE_PASS:","CCPC_MIXED_SOURCE_CORRECTION_PASS:"))
+                            elif os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="multi-source":
                                 upgrade_stage("multi-source",("CCPC_MULTI_SOURCE_ISSUES_PASS:","CCPC_MULTI_SOURCE_BATCH_PASS:","CCPC_MULTI_SOURCE_INVOICE_PASS:","CCPC_MULTI_SOURCE_CORRECTION_PASS:"))
                             else:
                                 upgrade_stage("billing-batch",("CCPC_BILLING_API_ACTION_PASS:prepare_batch","CCPC_MONTHLY_BILLING_DRAFT_PASS:","CCPC_MONTHLY_BILLING_CONCURRENCY_PASS:","CCPC_BATCH_RACE_LOCK_OBSERVED","CCPC_BATCH_RACE_LOSER_AND_RETRY_REJECTED"))
