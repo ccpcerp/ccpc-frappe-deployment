@@ -2520,7 +2520,7 @@ finally:
                         # Evaluate the new intercompany authority module on the
                         # isolated upgrade database; never enable billing or
                         # cross-company issuance in the accepted release.
-                        authority="0966c38bd829e2db0a69d885dc2779fc28ea556f"
+                        authority="92cda8cbd2c2917079032890cbdb471009068efb"
                         need(not subprocess.check_output(git+["status","--porcelain"],text=True).strip(),"Disposable app checkout is not clean")
                         subprocess.run(git+["fetch","--no-tags","--depth=1","https://github.com/ccpcerp/ccpcerp.git",authority],check=True,timeout=90)
                         need(subprocess.check_output(git+["rev-parse","FETCH_HEAD"],text=True).strip()==authority,"Billing authority pin mismatch")
@@ -2534,11 +2534,12 @@ finally:
                             upgrade_stage("billing-approval",("CCPC_MONTHLY_FINANCE_APPROVAL_PASS:",))
                             upgrade_stage("late-issue-guard",("CCPC_APPROVED_MONTH_LATE_ISSUE_PASS:",))
                             upgrade_stage("invoice-drafts",("CCPC_PAIRED_INVOICE_DRAFTS_PASS:",))
+                            upgrade_stage("invoice-posting",("CCPC_PAIRED_INVOICE_POSTING_PASS:",))
                         finally:
                             subprocess.run(git+["switch","--detach",new],check=True,timeout=30)
                         need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==new,"Accepted candidate not restored")
                         need(snapshot(DATABASES[1])==second,"Authority probe changed independent control database")
-                        print("PASS: isolated intercompany authority, issue, source evidence, draft, Finance approval, late issue guard and paired invoice drafts; accepted release and independent control preserved",flush=True)
+                        print("PASS: isolated intercompany authority, issue, source evidence, draft, Finance approval, late issue guard, paired invoice drafts and actual posting; accepted release and independent control preserved",flush=True)
                     finally:
                         sql("DROP USER "+upgrade_identity)
 
