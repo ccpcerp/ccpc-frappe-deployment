@@ -1291,6 +1291,206 @@ def late_issue_guard(state_path):
         frappe.db.rollback()
 
 
+def paired_invoice_drafts(state_path):
+    from datetime import datetime,timedelta
+    from unittest.mock import patch
+    from frappe.utils import getdate
+    from frappe.permissions import add_permission
+    from erpnext.setup.setup_wizard.operations.install_fixtures import get_preset_records
+    from ccpcerp.ccpc_erp import intercompany_invoice_drafts as service
+    from ccpcerp.ccpc_erp.linked_return_policy import ReturnPolicyError
+    from ccpcerp.ccpc_erp.doctype.intercompany_material_billing_batch.intercompany_material_billing_batch import IntercompanyMaterialBillingBatch
+    state=json.loads(state_path.read_text())
+    issuing,requesting=state["company"],"CI Synthetic Beta"
+    checker="ci-billing-checker@example.invalid"
+    maker="ci-billing-maker@example.invalid"
+    prep_key="ccpc_intercompany_batch_review_pairs"
+    key="ccpc_intercompany_invoice_draft_review_pairs"
+    assert not frappe.conf.get(prep_key) and not frappe.conf.get(key)
+    batch_dt="Intercompany Material Billing Batch"
+    name=frappe.db.get_value(batch_dt,{"issuing_company":issuing,"requesting_company":requesting},"name")
+    batch=frappe.get_doc(batch_dt,name)
+    assert batch.status=="Approved" and batch.total_amount==250 and batch.approved_by==checker
+    assert not batch.sales_invoice and not batch.purchase_invoice
+    # Fresh synthetic master data only, using native validated documents.
+    for preset in get_preset_records("Philippines"):
+        dt=preset.get("doctype")
+        if dt not in ("Customer Group","Supplier Group","Territory"):
+            continue
+        field={"Customer Group":"customer_group_name","Supplier Group":"supplier_group_name","Territory":"territory_name"}[dt]
+        if not frappe.db.exists(dt,preset[field]):
+            frappe.get_doc(preset).insert()
+    for label,buy,sell in (("Standard Buying",1,0),("Standard Selling",0,1)):
+        if not frappe.db.exists("Price List",label):
+            frappe.get_doc(dict(doctype="Price List",price_list_name=label,enabled=1,buying=buy,selling=sell,currency="PHP")).insert()
+        assert frappe.db.get_value("Price List",label,"currency")=="PHP"
+    accounts={}
+    for company in (issuing,requesting):
+        abbr=frappe.db.get_value("Company",company,"abbr")
+        center=frappe.db.get_value("Cost Center",{"company":company,"is_group":0,"disabled":0},"name")
+        assert center
+        frappe.db.set_value("Company",company,"cost_center",center,update_modified=False)
+        accounts[company]={}
+        for number,label,root,kind in (("1312","Intercompany Receivable","Asset","Receivable"),
+            ("2121","Intercompany Payable","Liability","Payable"),("5150","Intercompany Materials Expense","Expense",""),
+            ("6050","Intercompany Material Charges","Income","")):
+            expected=f"{number} - {label} - {abbr}"
+            existing=frappe.db.get_value("Account",{"company":company,"account_number":number},"name")
+            assert not existing or existing==expected
+            if not existing:
+                parent=frappe.db.get_value("Account",{"company":company,"root_type":root,"is_group":1,"disabled":0},"name")
+                assert parent
+                created=frappe.get_doc(dict(doctype="Account",company=company,account_number=number,
+                    account_name=label,parent_account=parent,account_type=kind,is_group=0)).insert()
+                assert created.name==expected
+            accounts[company][number]=expected
+    def party(dt,represented,transacting,account):
+        group=dt+" Group"
+        group_name=frappe.db.get_value(group,{"is_group":0},"name")
+        assert group_name
+        field="is_internal_customer" if dt=="Customer" else "is_internal_supplier"
+        assert not frappe.db.exists(dt,{field:1,"represents_company":represented})
+        values=dict(doctype=dt,represents_company=represented,
+                    companies=[dict(company=transacting)],accounts=[dict(company=transacting,account=account)])
+        values[field]=1
+        values[dt.lower()+"_name"]="CI Internal "+represented
+        values[dt.lower()+"_group"]=group_name
+        if dt=="Customer":
+            values.update(customer_type="Company",territory="Philippines")
+        else:
+            values["supplier_type"]="Company"
+        return frappe.get_doc(values).insert().name
+    customer=party("Customer",requesting,issuing,accounts[issuing]["1312"])
+    supplier=party("Supplier",issuing,requesting,accounts[requesting]["2121"])
+    read_role="CCPC CI Billing Master Read Only"
+    if not frappe.db.exists("Role",read_role):
+        frappe.get_doc(dict(doctype="Role",role_name=read_role)).insert()
+    for dt in ("Account","Item","Customer","Supplier"):
+        if not frappe.db.exists("Custom DocPerm",{"parent":dt,"role":read_role,"permlevel":0}):
+            add_permission(dt,read_role,0)
+        rights=frappe.db.get_value("Custom DocPerm",{"parent":dt,"role":read_role,"permlevel":0},
+            ["read","write","create","delete","submit","cancel"],as_dict=True)
+        assert rights.read and not any(rights[x] for x in ("write","create","delete","submit","cancel"))
+        frappe.clear_cache(doctype=dt)
+    user=frappe.get_doc("User",checker)
+    assert not any(r.role in ("Accounts User","Accounts Manager","System Manager") for r in user.roles)
+    user.add_roles(read_role)
+    frappe.db.commit()
+    frappe.clear_cache(user=checker)
+    frappe.db.rollback()
+
+    def full():
+        data=snapshot()
+        for dt in ("CCPC Material Return","CCPC Material Return Reversal",batch_dt,
+                   "Intercompany Material Billing Item","Sales Invoice","Sales Invoice Item",
+                   "Purchase Invoice","Purchase Invoice Item","Sales Taxes and Charges","Purchase Taxes and Charges"):
+            data[dt]=frappe.get_all(dt,fields=["*"],order_by="name")
+        return normalize(data)
+    before=full()
+    frappe.db.rollback()
+    after_close=datetime.combine(getdate(batch.period_end)+timedelta(days=1),datetime.min.time()).replace(hour=10)
+    create=lambda:service.create_paired_invoice_drafts(name)
+    def denied(op,actor,kind,reason,baseline,mutate=None):
+        try:
+            if mutate:
+                mutate()
+            frappe.set_user(actor)
+            try:
+                op()
+            except kind as exc:
+                assert reason.lower() in str(exc).lower(),(reason,str(exc))
+            else:
+                raise AssertionError("Invalid invoice operation accepted: "+reason)
+        finally:
+            frappe.db.rollback()
+            frappe.set_user("Administrator")
+            frappe.db.rollback()
+        assert full()==baseline
+        frappe.db.rollback()
+    frappe.conf[prep_key]=[[issuing,requesting]]
+    try:
+        denied(create,checker,frappe.PermissionError,"draft review is disabled",before)
+        frappe.conf[key]=[[issuing,requesting]]
+        denied(create,maker,frappe.PermissionError,"required explicit role",before)
+        denied(create,checker,ReturnPolicyError,"month must end",before)
+        with patch.object(service,"now_datetime",return_value=after_close):
+            denied(create,checker,ReturnPolicyError,"fingerprint mismatch",before,
+                mutate=lambda:frappe.db.set_value(batch_dt,name,"review_approval_digest","0"*64,update_modified=False))
+            def fail_purchase(*args,**kwargs):
+                assert frappe.db.count("Sales Invoice")==len(before["Sales Invoice"])+1
+                raise RuntimeError("CI injected second invoice failure")
+            with patch.object(IntercompanyMaterialBillingBatch,"_build_purchase_invoice",fail_purchase):
+                frappe.set_user(checker)
+                try:
+                    try:
+                        create()
+                    except RuntimeError as exc:
+                        assert str(exc)=="CI injected second invoice failure"
+                    else:
+                        raise AssertionError("Injected failure not raised")
+                    # The service savepoint must already have removed the first invoice.
+                    assert frappe.db.count("Sales Invoice")==len(before["Sales Invoice"])
+                    assert frappe.db.count("Purchase Invoice")==len(before["Purchase Invoice"])
+                    frappe.db.commit()
+                finally:
+                    frappe.db.rollback()
+                    frappe.set_user("Administrator")
+                    frappe.db.rollback()
+                assert full()==before
+                frappe.db.rollback()
+            frappe.set_user(checker)
+            try:
+                result=create()
+                frappe.db.commit()
+            finally:
+                frappe.db.rollback()
+                frappe.set_user("Administrator")
+                frappe.db.rollback()
+            batch.reload()
+            sales=frappe.get_doc("Sales Invoice",result["sales_invoice"])
+            purchase=frappe.get_doc("Purchase Invoice",result["purchase_invoice"])
+            assert sales.company==issuing and purchase.company==requesting
+            assert sales.customer==customer and purchase.supplier==supplier
+            assert sales.debit_to==accounts[issuing]["1312"] and purchase.credit_to==accounts[requesting]["2121"]
+            assert sales.items[0].income_account==accounts[issuing]["6050"]
+            assert purchase.items[0].expense_account==accounts[requesting]["5150"]
+            assert purchase.items[0].department==batch.items[0].requesting_department
+            assert sales.inter_company_invoice_reference==purchase.name and purchase.inter_company_invoice_reference==sales.name
+            assert batch.sales_invoice==sales.name and batch.purchase_invoice==purchase.name
+            assert batch.status=="Approved" and batch.review_approval_digest==before[batch_dt][0]["review_approval_digest"]
+            for invoice in (sales,purchase):
+                assert invoice.docstatus==0 and not invoice.update_stock and invoice.currency=="PHP"
+                assert invoice.grand_total==250 and len(invoice.items)==1 and not invoice.taxes
+                assert getdate(invoice.posting_date)==getdate(batch.period_end)
+                assert invoice.items[0].qty==2 and invoice.items[0].rate==125
+            after=full()
+            for dt in before:
+                if dt not in (batch_dt,"Sales Invoice","Sales Invoice Item","Purchase Invoice","Purchase Invoice Item"):
+                    assert after[dt]==before[dt],dt
+            assert len(after["Sales Invoice"])==len(before["Sales Invoice"])+1
+            assert len(after["Purchase Invoice"])==len(before["Purchase Invoice"])+1
+            frappe.db.rollback()
+            denied(create,checker,ReturnPolicyError,"already exist",after)
+            for dt,invoice in (("Sales Invoice",sales),("Purchase Invoice",purchase)):
+                def edit():
+                    doc=frappe.get_doc(dt,invoice.name)
+                    doc.remarks="Unauthorized change"
+                    doc.save(ignore_permissions=True)
+                def submit():
+                    doc=frappe.get_doc(dt,invoice.name)
+                    doc.flags.ignore_permissions=True
+                    doc.submit()
+                denied(edit,"Administrator",frappe.PermissionError,"review invoice is protected",after)
+                denied(submit,"Administrator",frappe.PermissionError,"review invoice is protected",after)
+        print("CCPC_PAIRED_INVOICE_DRAFTS_PASS: native reciprocal PHP250 drafts, exact account and department mapping, second insert rollback, duplicate and direct posting blocked, no ledger writes",flush=True)
+    finally:
+        frappe.db.rollback()
+        frappe.set_user("Administrator")
+        frappe.conf.pop(prep_key,None)
+        frappe.conf.pop(key,None)
+        frappe.db.rollback()
+
+
 if __name__ == "__main__":
     import subprocess
     assert os.environ.get("GITHUB_ACTIONS") == "true"
@@ -1298,12 +1498,12 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
-    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"19e89212e3e8201c53510dfb7746aa9cd066b453","cross-company-issue":"19e89212e3e8201c53510dfb7746aa9cd066b453","billing-source":"19e89212e3e8201c53510dfb7746aa9cd066b453","billing-batch":"19e89212e3e8201c53510dfb7746aa9cd066b453","billing-approval":"19e89212e3e8201c53510dfb7746aa9cd066b453","late-issue-fixture":"19e89212e3e8201c53510dfb7746aa9cd066b453","late-issue-guard":"19e89212e3e8201c53510dfb7746aa9cd066b453"}[mode])
+    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts")
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"9af81be57cb88703a3367c171e13bbb064badbec","cross-company-issue":"9af81be57cb88703a3367c171e13bbb064badbec","billing-source":"9af81be57cb88703a3367c171e13bbb064badbec","billing-batch":"9af81be57cb88703a3367c171e13bbb064badbec","billing-approval":"9af81be57cb88703a3367c171e13bbb064badbec","late-issue-fixture":"9af81be57cb88703a3367c171e13bbb064badbec","late-issue-guard":"9af81be57cb88703a3367c171e13bbb064badbec","invoice-drafts":"9af81be57cb88703a3367c171e13bbb064badbec"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
     try:
-        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard}[mode](state_path)
+        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts}[mode](state_path)
     finally:
         frappe.destroy()
