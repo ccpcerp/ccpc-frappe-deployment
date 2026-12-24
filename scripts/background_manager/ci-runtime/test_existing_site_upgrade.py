@@ -3146,6 +3146,51 @@ def payment_first_correction(state_path):
         frappe.db.rollback()
 
 
+def billing_desk(state_path):
+    """Native Page synchronization and actual server asset/role checks."""
+    state=json.loads(state_path.read_text())
+    issuing,requesting=state["company"],"CI Synthetic Beta"
+    page_name="ccpc-intercompany-billing"
+    protected_tables=("Intercompany Material Billing Batch","Intercompany Material Billing Item",
+                      "CCPC Billing Correction Request","Sales Invoice","Purchase Invoice",
+                      "GL Entry","Payment Ledger Entry","Stock Ledger Entry")
+    def full():
+        return normalize({dt:frappe.get_all(dt,fields=["*"],order_by="name") for dt in protected_tables})
+    before=full()
+    frappe.db.rollback()
+    frappe.reload_doc("ccpc_erp","page","ccpc_intercompany_billing",force=True)
+    frappe.db.commit()
+    frappe.clear_cache()
+    page=frappe.get_doc("Page",page_name)
+    assert page.module=="CCPC ERP" and page.standard=="Yes"
+    assert {row.role for row in page.roles}=={"CCPC Billing Preparer","Finance Controller"}
+    page.load_assets()
+    assert 'frappe.pages["ccpc-intercompany-billing"].on_page_load' in page.script
+    assert "ccpcerp.ccpc_erp.intercompany_billing_api." in page.script
+    assert "ccpcBillingActions" in page.script
+    assert "ccpcBillingRequestId" in page.script
+    assert "approve_and_create_invoices" not in page.script
+    try:
+        for actor,expected in (("ci-billing-maker@example.invalid",True),
+                               ("ci-billing-checker@example.invalid",True),
+                               ("ci-billing-system_manager@example.invalid",False)):
+            frappe.set_user(actor)
+            assert bool(frappe.get_doc("Page",page_name).is_permitted())==expected
+            frappe.db.rollback()
+    finally:
+        frappe.set_user("Administrator")
+        frappe.db.rollback()
+    assert full()==before
+    frappe.db.rollback()
+    # Repeat synchronization after real billing and correction are populated.
+    frappe.reload_doc("ccpc_erp","page","ccpc_intercompany_billing",force=True)
+    frappe.db.commit()
+    assert full()==before
+    assert frappe.db.count("Page",{"name":page_name})==1
+    frappe.db.rollback()
+    print("CCPC_BILLING_DESK_PAGE_PASS: native Page synchronization, loaded assets, maker/checker role access, unrelated role denied, financial evidence unchanged",flush=True)
+
+
 if __name__ == "__main__":
     import subprocess
     assert os.environ.get("GITHUB_ACTIONS") == "true"
@@ -3153,12 +3198,12 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
-    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"ac8d01e2b5112827104ab555ce7344683b46e370","cross-company-issue":"ac8d01e2b5112827104ab555ce7344683b46e370","billing-source":"ac8d01e2b5112827104ab555ce7344683b46e370","billing-batch":"ac8d01e2b5112827104ab555ce7344683b46e370","billing-approval":"ac8d01e2b5112827104ab555ce7344683b46e370","late-issue-fixture":"ac8d01e2b5112827104ab555ce7344683b46e370","late-issue-guard":"ac8d01e2b5112827104ab555ce7344683b46e370","invoice-drafts":"ac8d01e2b5112827104ab555ce7344683b46e370","invoice-posting":"ac8d01e2b5112827104ab555ce7344683b46e370","correction-preflight":"ac8d01e2b5112827104ab555ce7344683b46e370","correction-request":"ac8d01e2b5112827104ab555ce7344683b46e370","correction-drafts":"ac8d01e2b5112827104ab555ce7344683b46e370","correction-posting":"ac8d01e2b5112827104ab555ce7344683b46e370","payment-first":"ac8d01e2b5112827104ab555ce7344683b46e370"}[mode])
+    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first", "billing-desk")
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"435fe5ebc115dace324165161eafe9a9031e6289","cross-company-issue":"435fe5ebc115dace324165161eafe9a9031e6289","billing-source":"435fe5ebc115dace324165161eafe9a9031e6289","billing-batch":"435fe5ebc115dace324165161eafe9a9031e6289","billing-approval":"435fe5ebc115dace324165161eafe9a9031e6289","late-issue-fixture":"435fe5ebc115dace324165161eafe9a9031e6289","late-issue-guard":"435fe5ebc115dace324165161eafe9a9031e6289","invoice-drafts":"435fe5ebc115dace324165161eafe9a9031e6289","invoice-posting":"435fe5ebc115dace324165161eafe9a9031e6289","correction-preflight":"435fe5ebc115dace324165161eafe9a9031e6289","correction-request":"435fe5ebc115dace324165161eafe9a9031e6289","correction-drafts":"435fe5ebc115dace324165161eafe9a9031e6289","correction-posting":"435fe5ebc115dace324165161eafe9a9031e6289","payment-first":"435fe5ebc115dace324165161eafe9a9031e6289","billing-desk":"435fe5ebc115dace324165161eafe9a9031e6289"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
     try:
-        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting,"correction-preflight":billing_correction_preflight,"correction-request":correction_request,"correction-drafts":correction_drafts,"correction-posting":correction_posting,"payment-first":payment_first_correction}[mode](state_path)
+        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting,"correction-preflight":billing_correction_preflight,"correction-request":correction_request,"correction-drafts":correction_drafts,"correction-posting":correction_posting,"payment-first":payment_first_correction,"billing-desk":billing_desk}[mode](state_path)
     finally:
         frappe.destroy()
