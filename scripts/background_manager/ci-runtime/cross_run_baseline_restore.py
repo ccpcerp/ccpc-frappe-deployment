@@ -2520,7 +2520,7 @@ finally:
                         # Evaluate the new intercompany authority module on the
                         # isolated upgrade database; never enable billing or
                         # cross-company issuance in the accepted release.
-                        authority="9deccafa1405a93fffd7405dba1535146aaad2cf"
+                        authority="56803c472318b376abcc6be70393b090313bd12e"
                         need(not subprocess.check_output(git+["status","--porcelain"],text=True).strip(),"Disposable app checkout is not clean")
                         subprocess.run(git+["fetch","--no-tags","--depth=1","https://github.com/ccpcerp/ccpcerp.git",authority],check=True,timeout=90)
                         need(subprocess.check_output(git+["rev-parse","FETCH_HEAD"],text=True).strip()==authority,"Billing authority pin mismatch")
@@ -2543,7 +2543,7 @@ finally:
                             if final_review=="payment-first":
                                 upgrade_stage("payment-first",("CCPC_PAYMENT_FIRST_RACE_LOCK_OBSERVED","CCPC_PAYMENT_FIRST_LOSER_AND_RETRY_REJECTED","CCPC_PAYMENT_FIRST_CONCURRENCY_PASS:","CCPC_CANCELLED_NATIVE_PAYMENT_HISTORY_PASS:"))
                             else:
-                                upgrade_stage("correction-posting",("CCPC_PAIRED_CORRECTION_POSTING_PASS:","CCPC_CORRECTION_POSTING_RACE_LOCK_OBSERVED","CCPC_CORRECTION_POSTING_CONCURRENCY_PASS","CCPC_CORRECTION_POSTING_DISTINCT_USER_PASS","CCPC_POPULATED_CORRECTION_SCHEMA_SYNC_PASS:","CCPC_NATIVE_PAYMENT_AFTER_DRAFT_PASS:","CCPC_NATIVE_PAYMENT_SALES_RACE_LOCK_OBSERVED","CCPC_NATIVE_PAYMENT_PURCHASE_RACE_LOCK_OBSERVED","CCPC_NATIVE_PAYMENT_SALES_CONCURRENCY_PASS","CCPC_NATIVE_PAYMENT_PURCHASE_CONCURRENCY_PASS"))
+                                upgrade_stage("correction-posting",("CCPC_PAIRED_CORRECTION_POSTING_PASS:","CCPC_CORRECTION_POSTING_RACE_LOCK_OBSERVED","CCPC_CORRECTION_POSTING_CONCURRENCY_PASS","CCPC_CORRECTION_POSTING_DISTINCT_USER_PASS","CCPC_POPULATED_CORRECTION_SCHEMA_SYNC_PASS:","CCPC_NATIVE_PAYMENT_AFTER_DRAFT_PASS:","CCPC_NATIVE_PAYMENT_SALES_RACE_LOCK_OBSERVED","CCPC_NATIVE_PAYMENT_PURCHASE_RACE_LOCK_OBSERVED","CCPC_NATIVE_PAYMENT_SALES_CONCURRENCY_PASS","CCPC_NATIVE_PAYMENT_PURCHASE_CONCURRENCY_PASS","CCPC_NATIVE_JOURNAL_AFTER_DRAFT_PASS:","CCPC_NATIVE_JOURNAL_SALES_RACE_LOCK_OBSERVED","CCPC_NATIVE_JOURNAL_PURCHASE_RACE_LOCK_OBSERVED","CCPC_NATIVE_JOURNAL_SALES_CONCURRENCY_PASS","CCPC_NATIVE_JOURNAL_PURCHASE_CONCURRENCY_PASS"))
                         finally:
                             subprocess.run(git+["switch","--detach",new],check=True,timeout=30)
                         need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==new,"Accepted candidate not restored")
