@@ -925,11 +925,54 @@ def billing_batch(state_path):
             frappe.db.rollback()
         assert full()==before
         frappe.db.rollback()
+        # Two distinct named preparers, independent MariaDB connections.
+        # The previous rollback rehearsal must leave no persisted draft.
+        import subprocess, select, time
+        peer="ci-billing-both@example.invalid"
+        assert frappe.db.exists("User Permission",{"user":peer,"allow":"Company","for_value":issuing})
+        assert frappe.db.exists("User Permission",{"user":peer,"allow":"Company","for_value":requesting})
+        race_code="import sys,frappe\nfrom ccpcerp.ccpc_erp.intercompany_batch_prepare import prepare_monthly_batch\nfrom ccpcerp.ccpc_erp.linked_return_policy import ReturnPolicyError\nsite,db,actor,issuing,requesting,day=sys.argv[1:]\nassert site=='ci-upgrade.localhost' and db=='ci_ccpc_cross_run_upgrade'\nfrappe.init(site,sites_path='.')\nfrappe.connect()\ntry:\n    assert frappe.db.sql('SELECT DATABASE()')[0][0]==db\n    assert frappe.conf.pause_scheduler and frappe.conf.disable_scheduler\n    frappe.conf['ccpc_intercompany_batch_review_pairs']=[[issuing,requesting]]\n    frappe.set_user(actor)\n    assert frappe.db.count('Intercompany Material Billing Batch')==0\n    print('CCPC_BATCH_RACE_READY:'+str(frappe.db.sql('SELECT CONNECTION_ID()')[0][0]),flush=True)\n    try:\n        prepare_monthly_batch(issuing,requesting,day)\n    except frappe.QueryDeadlockError as exc:\n        cause=exc.__cause__\n        assert cause and cause.args[0]==1020 and 'tabCompany' in str(cause), 'Unexpected database conflict'\n        frappe.db.rollback()\n    except ReturnPolicyError as exc:\n        assert 'Monthly billing batch already exists' in str(exc)\n        frappe.db.rollback()\n    else:\n        frappe.db.rollback()\n        raise AssertionError('Concurrent duplicate monthly batch accepted')\n    assert frappe.db.count('Intercompany Material Billing Batch')==1\n    assert frappe.db.count('Intercompany Material Billing Item')==1\n    frappe.db.rollback()\n    try:\n        prepare_monthly_batch(issuing,requesting,day)\n    except ReturnPolicyError as exc:\n        assert 'Monthly billing batch already exists' in str(exc)\n        frappe.db.rollback()\n    else:\n        frappe.db.rollback()\n        raise AssertionError('Fresh retry accepted duplicate monthly batch')\n    print('CCPC_BATCH_RACE_LOSER_AND_RETRY_REJECTED',flush=True)\nfinally:\n    frappe.destroy()"
+        competitor=None
         frappe.set_user(maker)
         try:
             name=prepare_monthly_batch(issuing,requesting,day)
+            competitor=subprocess.Popen([sys.executable,"-B","-c",race_code,SITE,DB,peer,issuing,requesting,str(day)],
+                stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+            connection=None
+            deadline=time.monotonic()+30
+            while time.monotonic()<deadline:
+                if not select.select([competitor.stdout],[],[],1)[0]:
+                    continue
+                line=competitor.stdout.readline()
+                if line.startswith("CCPC_BATCH_RACE_READY:"):
+                    connection=int(line.split(":",1)[1])
+                    break
+                if not line:
+                    break
+            assert connection is not None,"Competing preparer did not reach pre-commit read"
+            assert connection!=frappe.db.sql("SELECT CONNECTION_ID()")[0][0]
+            blocked=False
+            deadline=time.monotonic()+20
+            while time.monotonic()<deadline:
+                for process in frappe.db.sql("SHOW FULL PROCESSLIST",as_dict=True):
+                    query=process.get("Info") or ""
+                    if int(process.get("Id") or 0)==connection and "tabCompany" in query and "FOR UPDATE" in query.upper():
+                        blocked=True
+                        break
+                if blocked:
+                    break
+                assert competitor.poll() is None,"Competing preparer exited before lock contention"
+                time.sleep(0.1)
+            assert blocked,"Actual Company row lock contention not observed"
+            print("CCPC_BATCH_RACE_LOCK_OBSERVED",flush=True)
             frappe.db.commit()
+            output,errors=competitor.communicate(timeout=45)
+            assert competitor.returncode==0 and "CCPC_BATCH_RACE_LOSER_AND_RETRY_REJECTED" in output.splitlines(),"Competing preparer or retry failed"
+            print("CCPC_BATCH_RACE_LOSER_AND_RETRY_REJECTED",flush=True)
         finally:
+            if competitor is not None and competitor.poll() is None:
+                competitor.kill()
+                competitor.communicate()
             frappe.db.rollback()
             frappe.set_user("Administrator")
             frappe.db.rollback()
@@ -975,6 +1018,7 @@ def billing_batch(state_path):
             pass
         else:
             raise AssertionError("Billing approval/invoice release gate weakened")
+        print("CCPC_MONTHLY_BILLING_CONCURRENCY_PASS: actual Company row lock; one committed draft and claim, competing preparer and retry rejected",flush=True)
         print("CCPC_MONTHLY_BILLING_DRAFT_PASS: PHP250 one source, durable unique batch and row claims, rollback and edit/cancel protection, no ledger writes",flush=True)
     finally:
         frappe.conf.pop(key,None)
