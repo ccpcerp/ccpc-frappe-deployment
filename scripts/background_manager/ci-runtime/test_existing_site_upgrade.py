@@ -881,7 +881,7 @@ def billing_interface_context_rehearsal(issuing,requesting,batch):
     assert not frappe.conf.get(api.UI_KEY)
     assert not hasattr(frappe.local,"job")
     prefix="ccpcerp.ccpc_erp.intercompany_billing_api."
-    actions=("get_billing_context","prepare_batch","approve_batch","create_invoice_drafts",
+    actions=("list_billing_pairs","get_billing_context","prepare_batch","approve_batch","create_invoice_drafts",
              "post_invoices","request_correction","approve_correction","create_correction_drafts","post_correction")
     for action in actions:
         fn=getattr(api,action)
@@ -890,11 +890,11 @@ def billing_interface_context_rehearsal(issuing,requesting,batch):
     args=dict(issuing=issuing,requesting=requesting,month=str(getdate(batch.billing_month)),actor_role="checker")
     old_request=getattr(frappe.local,"request",None)
     old_form=getattr(frappe.local,"form_dict",None)
-    def call(method,actor,values):
+    def call(method,actor,values,action="get_billing_context"):
         frappe.set_user(actor)
         frappe.local.request=Request(EnvironBuilder(method=method).get_environ())
         frappe.local.form_dict=frappe._dict(values)
-        return execute_cmd(prefix+"get_billing_context")
+        return execute_cmd(prefix+action)
     def denied(method,actor,values):
         try:
             call(method,actor,values)
@@ -923,6 +923,60 @@ def billing_interface_context_rehearsal(issuing,requesting,batch):
         maker_context=call("POST",maker,dict(args,actor_role="preparer"))
         assert maker_context==result
         frappe.db.rollback()
+        from ccpcerp.ccpc_erp.linked_return_source import _integer
+        line=result["lines"][0]
+        source=batch.items[0]
+        assert len(result["lines"])==len(batch.items)==1
+        for field in ("stock_entry","stock_entry_detail","withdrawal_slip","withdrawal_slip_item",
+                      "item_code","item_name","stock_uom","requesting_department","requesting_section",
+                      "work_for_department","work_for_section","equipment"):
+            assert line[field]==source.get(field),field
+        assert line["quantity"]==_integer(source.quantity)
+        assert line["unit_cost_cents"]==_integer(source.frozen_basic_rate,100)
+        assert line["amount_cents"]==line["valuation_amount_cents"]==25000
+        assert line["valuation_rate_cents"]==line["unit_cost_cents"]
+        assert line["quantity"]*line["unit_cost_cents"]==line["amount_cents"]
+        assert str(line["posting_date"])==str(source.posting_date)
+        assert "frozen_basic_rate" not in line and "frozen_basic_amount" not in line
+        frappe.set_user("Administrator")
+        frappe.db.set_value("Intercompany Material Billing Item",source.name,"frozen_basic_amount",249,update_modified=False)
+        try:
+            call("POST",checker,args)
+        except frappe.ValidationError as exc:
+            assert "Frozen billing line arithmetic mismatch" in str(exc)
+        else:
+            raise AssertionError("Tampered frozen line displayed as valid")
+        finally:
+            frappe.db.rollback()
+        print("CCPC_BILLING_FROZEN_LINES_PASS: exact persisted issue identifiers quantity rate amount and dimensions; tampered amount rejected",flush=True)
+        pair_args=dict(actor_role="checker")
+        expected=[dict(issuing=issuing,requesting=requesting)]
+        frappe.conf[api.UI_KEY]=[[issuing,requesting],[issuing,requesting],[issuing,issuing],
+                                [issuing,"CI Unauthorized Missing Company"],None,{"pair":issuing}]
+        assert call("POST",checker,pair_args,"list_billing_pairs")==expected
+        frappe.db.rollback()
+        assert call("POST",maker,dict(actor_role="preparer"),"list_billing_pairs")==expected
+        frappe.db.rollback()
+        for actor,role in (("ci-billing-only_issuer@example.invalid","preparer"),
+                           ("ci-billing-only_requester@example.invalid","checker"),
+                           ("ci-billing-scoped@example.invalid","preparer")):
+            assert call("POST",actor,dict(actor_role=role),"list_billing_pairs")==[]
+            frappe.db.rollback()
+        for actor,role,method in (("Administrator","checker","POST"),("ci-billing-stockroom@example.invalid","preparer","POST"),
+                                  ("ci-billing-disabled@example.invalid","preparer","POST"),
+                                  (maker,"checker","POST"),(checker,"checker","GET")):
+            try:
+                call(method,actor,dict(actor_role=role),"list_billing_pairs")
+            except frappe.PermissionError:
+                pass
+            else:
+                raise AssertionError("Unauthorized pair discovery accepted")
+            finally:
+                frappe.db.rollback()
+        frappe.conf.pop(api.UI_KEY,None)
+        assert call("POST",checker,pair_args,"list_billing_pairs")==[]
+        frappe.db.rollback()
+        print("CCPC_BILLING_PAIR_DISCOVERY_PASS: two authorized roles, three incomplete grants, five denials and default-disabled discovery",flush=True)
         # All write wrappers must be default-disabled even with legitimate actor.
         frappe.conf.pop(api.UI_KEY,None)
         checks=(("prepare_batch",maker,dict(issuing=issuing,requesting=requesting,month=args["month"])),
@@ -3169,6 +3223,7 @@ def billing_desk(state_path):
     assert "ccpcerp.ccpc_erp.intercompany_billing_api." in page.script
     assert "ccpcBillingActions" in page.script
     assert "ccpcBillingRequestId" in page.script
+    assert "list_billing_pairs" in page.script and "ccpcBillingColumns" in page.script
     assert "approve_and_create_invoices" not in page.script
     try:
         for actor,expected in (("ci-billing-maker@example.invalid",True),
@@ -3199,7 +3254,7 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
     assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first", "billing-desk")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"435fe5ebc115dace324165161eafe9a9031e6289","cross-company-issue":"435fe5ebc115dace324165161eafe9a9031e6289","billing-source":"435fe5ebc115dace324165161eafe9a9031e6289","billing-batch":"435fe5ebc115dace324165161eafe9a9031e6289","billing-approval":"435fe5ebc115dace324165161eafe9a9031e6289","late-issue-fixture":"435fe5ebc115dace324165161eafe9a9031e6289","late-issue-guard":"435fe5ebc115dace324165161eafe9a9031e6289","invoice-drafts":"435fe5ebc115dace324165161eafe9a9031e6289","invoice-posting":"435fe5ebc115dace324165161eafe9a9031e6289","correction-preflight":"435fe5ebc115dace324165161eafe9a9031e6289","correction-request":"435fe5ebc115dace324165161eafe9a9031e6289","correction-drafts":"435fe5ebc115dace324165161eafe9a9031e6289","correction-posting":"435fe5ebc115dace324165161eafe9a9031e6289","payment-first":"435fe5ebc115dace324165161eafe9a9031e6289","billing-desk":"435fe5ebc115dace324165161eafe9a9031e6289"}[mode])
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"44951289706a7a2b64743591e638378555dfc883","cross-company-issue":"44951289706a7a2b64743591e638378555dfc883","billing-source":"44951289706a7a2b64743591e638378555dfc883","billing-batch":"44951289706a7a2b64743591e638378555dfc883","billing-approval":"44951289706a7a2b64743591e638378555dfc883","late-issue-fixture":"44951289706a7a2b64743591e638378555dfc883","late-issue-guard":"44951289706a7a2b64743591e638378555dfc883","invoice-drafts":"44951289706a7a2b64743591e638378555dfc883","invoice-posting":"44951289706a7a2b64743591e638378555dfc883","correction-preflight":"44951289706a7a2b64743591e638378555dfc883","correction-request":"44951289706a7a2b64743591e638378555dfc883","correction-drafts":"44951289706a7a2b64743591e638378555dfc883","correction-posting":"44951289706a7a2b64743591e638378555dfc883","payment-first":"44951289706a7a2b64743591e638378555dfc883","billing-desk":"44951289706a7a2b64743591e638378555dfc883"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
