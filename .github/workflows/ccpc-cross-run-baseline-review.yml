@@ -325,10 +325,11 @@ jobs:
           "$BENCH_DIR/env/bin/python" -m pip install --timeout 20 --retries 1 playwright==1.56.0
           "$BENCH_DIR/env/bin/python" -m playwright install chromium
 
-      - name: Verify frozen material billing evidence and authorized Company pair selection
+      - name: Verify actual intercompany billing Desk browser sessions and native CSRF
         env:
           CCPC_CI_DB_ID: ${{ job.services.mariadb.id }}
           CCPC_BROWSER_PROBE: ${{ github.workspace }}/scripts/background_manager/ci-runtime/test_withdrawal_returns_browser.py
+          CCPC_BILLING_BROWSER_PROBE: ${{ github.workspace }}/scripts/background_manager/ci-runtime/test_intercompany_billing_browser.py
           CCPC_UPGRADE_PROBE: ${{ github.workspace }}/scripts/background_manager/ci-runtime/test_existing_site_upgrade.py
         run: |
           python3 -I -B scripts/background_manager/ci-runtime/cross_run_baseline_restore.py "$RUNNER_TEMP/ccpc-cross-run-package"
