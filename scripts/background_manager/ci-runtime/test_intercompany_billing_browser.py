@@ -36,8 +36,8 @@ keys=("ccpc_intercompany_ui_review_pairs","ccpc_intercompany_batch_review_pairs"
       "ccpc_intercompany_invoice_draft_review_pairs","ccpc_intercompany_correction_review_pairs",
       "ccpc_intercompany_correction_draft_review_pairs","ccpc_intercompany_correction_post_review_pairs")
 config_path=Path(SITE)/"site_config.json"
-original=config_path.read_bytes()
-config=json.loads(original)
+original_config_bytes=config_path.read_bytes()
+config=json.loads(original_config_bytes)
 assert config["db_name"]==DB and config["pause_scheduler"] and config["disable_scheduler"]
 assert not config.get("ignore_csrf") and not config.get("allowed_referrers")
 assert not any(config.get(k) for k in keys)
@@ -319,10 +319,18 @@ except Exception as exc:
           ",".join(Path(f.filename).name+":"+str(f.lineno)+":"+f.name for f in frames),flush=True)
     raise SystemExit(1) from None
 finally:
-    if server:
-        server.shutdown()
-        worker.join(timeout=10)
-        server.server_close()
-    for patcher in reversed(clock_patches):
-        patcher.stop()
-    config_path.write_bytes(original)
+    # Configuration restoration must run even if server/clock cleanup fails.
+    try:
+        if server:
+            server.shutdown()
+            worker.join(timeout=10)
+            server.server_close()
+            assert not worker.is_alive()
+    finally:
+        try:
+            for patcher in reversed(clock_patches):
+                patcher.stop()
+        finally:
+            config_path.write_bytes(original_config_bytes)
+            assert config_path.read_bytes()==original_config_bytes
+            print("CCPC_BILLING_BROWSER_CONFIG_RESTORED:"+phase,flush=True)
