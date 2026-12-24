@@ -2544,17 +2544,21 @@ finally:
                             upgrade_stage("correction-request",("CCPC_BILLING_API_ACTION_PASS:request_correction","CCPC_BILLING_API_ACTION_PASS:approve_correction","CCPC_BILLING_CORRECTION_APPROVAL_PASS:","CCPC_CORRECTION_REQUEST_CAUGHT_FAILURE_ROLLBACK_PASS","CCPC_CORRECTION_REQUEST_RACE_LOCK_OBSERVED","CCPC_CORRECTION_REQUEST_CONCURRENCY_PASS","CCPC_CORRECTION_REQUEST_DISTINCT_USER_PASS","CCPC_CORRECTION_APPROVAL_RACE_LOCK_OBSERVED","CCPC_CORRECTION_APPROVAL_CONCURRENCY_PASS","CCPC_CORRECTION_APPROVAL_DISTINCT_USER_PASS"))
                             upgrade_stage("correction-drafts",("CCPC_BILLING_API_ACTION_PASS:create_correction_drafts","CCPC_PAIRED_CORRECTION_DRAFTS_PASS:",))
                             final_review=os.environ.get("CCPC_CORRECTION_FINAL_REVIEW","correction-first")
-                            need(final_review in ("correction-first","payment-first"),"Unknown correction final review")
+                            need(final_review in ("correction-first","payment-first","browser-submit"),"Unknown correction final review")
+                            def browser_billing(phase,markers):
+                                browser=subprocess.run([str(bench/"env/bin/python"),"-B",os.environ["CCPC_BILLING_BROWSER_PROBE"],str(state_path),phase],
+                                    cwd=sites,env=upgrade_child,capture_output=True,text=True,timeout=420)
+                                print("\n".join(line for line in browser.stdout.splitlines() if line.startswith("CCPC_BILLING_BROWSER_")),flush=True)
+                                need(browser.returncode==0 and all(any(line.startswith(m) for line in browser.stdout.splitlines()) for m in markers),
+                                     "Intercompany browser rehearsal failed: "+phase)
                             if final_review=="payment-first":
                                 upgrade_stage("payment-first",("CCPC_PAYMENT_FIRST_RACE_LOCK_OBSERVED","CCPC_PAYMENT_FIRST_LOSER_AND_RETRY_REJECTED","CCPC_PAYMENT_FIRST_CONCURRENCY_PASS:","CCPC_CANCELLED_NATIVE_PAYMENT_HISTORY_PASS:"))
+                            elif final_review=="browser-submit":
+                                upgrade_stage("billing-desk",("CCPC_BILLING_DESK_PAGE_PASS:",))
+                                browser_billing("submit",("CCPC_BILLING_BROWSER_DRAFT_CONFIRM_PASS:","CCPC_BILLING_BROWSER_HTTP_PASS:submit:","CCPC_BILLING_BROWSER_SUBMIT_PASS:","CCPC_BILLING_BROWSER_LEDGER_PASS:","CCPC_BILLING_BROWSER_PASS:submit:"))
+                                browser_billing("posted",("CCPC_BILLING_BROWSER_HTTP_PASS:posted:","CCPC_BILLING_BROWSER_PASS:posted:"))
                             else:
                                 upgrade_stage("billing-desk",("CCPC_BILLING_DESK_PAGE_PASS:",))
-                                def browser_billing(phase,markers):
-                                    browser=subprocess.run([str(bench/"env/bin/python"),"-B",os.environ["CCPC_BILLING_BROWSER_PROBE"],str(state_path),phase],
-                                        cwd=sites,env=upgrade_child,capture_output=True,text=True,timeout=420)
-                                    print("\n".join(line for line in browser.stdout.splitlines() if line.startswith("CCPC_BILLING_BROWSER_")),flush=True)
-                                    need(browser.returncode==0 and all(any(line.startswith(m) for line in browser.stdout.splitlines()) for m in markers),
-                                         "Intercompany browser rehearsal failed: "+phase)
                                 browser_billing("drafted",("CCPC_BILLING_BROWSER_DRAFT_CONFIRM_PASS:","CCPC_BILLING_BROWSER_HTTP_PASS:drafted:","CCPC_BILLING_BROWSER_PASS:drafted:"))
                                 upgrade_stage("correction-posting",("CCPC_BILLING_API_ACTION_PASS:post_correction","CCPC_BILLING_API_CONTEXT_PASS:","CCPC_BILLING_FROZEN_LINES_PASS:","CCPC_BILLING_PAIR_DISCOVERY_PASS:","CCPC_PAIRED_CORRECTION_POSTING_PASS:","CCPC_CORRECTION_POSTING_RACE_LOCK_OBSERVED","CCPC_CORRECTION_POSTING_CONCURRENCY_PASS","CCPC_CORRECTION_POSTING_DISTINCT_USER_PASS","CCPC_POPULATED_CORRECTION_SCHEMA_SYNC_PASS:","CCPC_NATIVE_PAYMENT_AFTER_DRAFT_PASS:","CCPC_NATIVE_PAYMENT_SALES_RACE_LOCK_OBSERVED","CCPC_NATIVE_PAYMENT_PURCHASE_RACE_LOCK_OBSERVED","CCPC_NATIVE_PAYMENT_SALES_CONCURRENCY_PASS","CCPC_NATIVE_PAYMENT_PURCHASE_CONCURRENCY_PASS","CCPC_JOURNAL_NATIVE_PARTY_TYPES_PASS","CCPC_NATIVE_JOURNAL_AFTER_DRAFT_PASS:","CCPC_NATIVE_RECONCILIATION_GUARD_PASS:","CCPC_NATIVE_REPOST_ORIGINALS_PASS:","CCPC_NATIVE_REPOST_NOTES_PASS:","CCPC_LEGACY_PAYMENT_REPOST_ORIGINALS_PASS:","CCPC_LEGACY_PAYMENT_REPOST_NOTES_PASS:","CCPC_NATIVE_JOURNAL_SALES_RACE_LOCK_OBSERVED","CCPC_NATIVE_JOURNAL_PURCHASE_RACE_LOCK_OBSERVED","CCPC_NATIVE_JOURNAL_SALES_CONCURRENCY_PASS","CCPC_NATIVE_JOURNAL_PURCHASE_CONCURRENCY_PASS"))
                                 browser_billing("posted",("CCPC_BILLING_BROWSER_HTTP_PASS:posted:","CCPC_BILLING_BROWSER_PASS:posted:"))
