@@ -1734,6 +1734,130 @@ def paired_invoice_posting(state_path):
         frappe.db.rollback()
 
 
+def billing_correction_preflight(state_path):
+    from datetime import datetime,timedelta
+    from unittest.mock import patch
+    from frappe.utils import getdate
+    from erpnext.controllers.sales_and_purchase_return import make_return_doc
+    from ccpcerp.ccpc_erp import intercompany_invoice_drafts as drafts
+    from ccpcerp.ccpc_erp.intercompany_billing_correction import read_billing_correction_context
+    from ccpcerp.ccpc_erp.linked_return_policy import ReturnPolicyError
+    state=json.loads(state_path.read_text())
+    issuing,requesting=state["company"],"CI Synthetic Beta"
+    checker="ci-billing-checker@example.invalid"
+    maker="ci-billing-maker@example.invalid"
+    prep_key="ccpc_intercompany_batch_review_pairs"
+    draft_key="ccpc_intercompany_invoice_draft_review_pairs"
+    correction_key="ccpc_intercompany_correction_review_pairs"
+    item_key="ccpc_intercompany_recharge_review_item"
+    keys=(prep_key,draft_key,correction_key,item_key)
+    assert not any(frappe.conf.get(key) for key in keys)
+    batch_dt="Intercompany Material Billing Batch"
+    name=frappe.db.get_value(batch_dt,{"issuing_company":issuing,"requesting_company":requesting},"name")
+    batch=frappe.get_doc(batch_dt,name)
+    assert batch.status=="Invoiced" and batch.total_amount==250
+    sales=frappe.get_doc("Sales Invoice",batch.sales_invoice)
+    purchase=frappe.get_doc("Purchase Invoice",batch.purchase_invoice)
+    assert sales.docstatus==purchase.docstatus==1
+    def full():
+        data=snapshot()
+        for dt in ("CCPC Material Return","CCPC Material Return Reversal",batch_dt,
+                   "Intercompany Material Billing Item","Sales Invoice","Sales Invoice Item",
+                   "Purchase Invoice","Purchase Invoice Item","Payment Ledger Entry",
+                   "Sales Taxes and Charges","Purchase Taxes and Charges"):
+            data[dt]=frappe.get_all(dt,fields=["*"],order_by="name")
+        return normalize(data)
+    before=full()
+    frappe.db.rollback()
+    after_close=datetime.combine(getdate(batch.period_end)+timedelta(days=1),datetime.min.time()).replace(hour=12)
+    read=lambda:read_billing_correction_context(name)
+    rejected=0
+    def denied(op,actor,kind,reason,mutate=None):
+        nonlocal rejected
+        try:
+            if mutate:
+                mutate()
+            frappe.set_user(actor)
+            try:
+                op()
+            except kind as exc:
+                assert reason.lower() in str(exc).lower(),(reason,str(exc))
+                rejected+=1
+            else:
+                raise AssertionError("Invalid correction accepted: "+reason)
+        finally:
+            frappe.db.rollback()
+            frappe.set_user("Administrator")
+            frappe.db.rollback()
+        assert full()==before
+        frappe.db.rollback()
+    frappe.conf[prep_key]=frappe.conf[draft_key]=[[issuing,requesting]]
+    frappe.conf[item_key]="CI-MATERIAL-RECHARGE"
+    try:
+        with patch.object(drafts,"now_datetime",return_value=after_close):
+            denied(read,checker,frappe.PermissionError,"correction review is disabled")
+            frappe.conf[correction_key]=[[requesting,issuing]]
+            denied(read,checker,frappe.PermissionError,"correction review is disabled")
+            frappe.conf[correction_key]=[[issuing,requesting]]
+            denied(read,maker,frappe.PermissionError,"required explicit role")
+            denied(read,"Administrator",frappe.PermissionError,"named billing actor")
+            denied(read,checker,ReturnPolicyError,"fingerprint mismatch",
+                lambda:frappe.db.set_value(batch_dt,name,"review_approval_digest","0"*64,update_modified=False))
+            denied(read,checker,ReturnPolicyError,"completely unpaid",
+                lambda:frappe.db.set_value("Sales Invoice",sales.name,"outstanding_amount",125,update_modified=False))
+            denied(read,checker,ReturnPolicyError,"completely unpaid",
+                lambda:frappe.db.set_value("Purchase Invoice",purchase.name,"outstanding_amount",0,update_modified=False))
+            sale_ple=frappe.db.get_value("Payment Ledger Entry",{"voucher_type":"Sales Invoice","voucher_no":sales.name},"name")
+            purchase_ple=frappe.db.get_value("Payment Ledger Entry",{"voucher_type":"Purchase Invoice","voucher_no":purchase.name},"name")
+            assert sale_ple and purchase_ple
+            frappe.db.rollback()
+            denied(read,checker,ReturnPolicyError,"Payment Ledger",
+                lambda:frappe.db.set_value("Payment Ledger Entry",sale_ple,"amount",249,update_modified=False))
+            denied(read,checker,ReturnPolicyError,"Prior payment or adjustment history",
+                lambda:frappe.db.set_value("Payment Ledger Entry",purchase_ple,
+                    {"against_voucher_type":"Sales Invoice","against_voucher_no":sales.name},update_modified=False))
+            denied(read,checker,ReturnPolicyError,"Prior credit or debit note history",
+                lambda:frappe.db.set_value("Sales Invoice",sales.name,"return_against",sales.name,update_modified=False))
+            frappe.set_user(checker)
+            try:
+                context=read()
+                assert context==dict(batch=name,sales_invoice=sales.name,purchase_invoice=purchase.name,
+                    issuing_company=issuing,requesting_company=requesting,original_amount_cents=25000,
+                    maximum_full_credit_cents=25000,approval_digest=batch.review_approval_digest,
+                    scope="unpaid_full_billing_only")
+                assert read()==context
+            finally:
+                frappe.db.rollback()
+                frappe.set_user("Administrator")
+                frappe.db.rollback()
+            assert full()==before
+            frappe.db.rollback()
+        # Guard applies even without enabling a correction review scope.
+        frappe.conf.pop(correction_key,None)
+        for original in (sales,purchase):
+            def direct_return():
+                doc=make_return_doc(original.doctype,original.name)
+                assert doc.is_return and doc.return_against==original.name
+                doc.insert(ignore_permissions=True)
+            denied(direct_return,"Administrator",frappe.PermissionError,"Direct return against a paired billing invoice is disabled")
+            def direct_mapping():
+                doc=frappe.copy_doc(original)
+                doc.docstatus=0
+                doc.is_return=0
+                doc.return_against=None
+                doc.inter_company_invoice_reference=original.inter_company_invoice_reference
+                doc.insert(ignore_permissions=True)
+            denied(direct_mapping,"Administrator",frappe.PermissionError,"External mapping against a paired billing invoice is disabled")
+        assert rejected==14,rejected
+        print("CCPC_BILLING_CORRECTION_PREFLIGHT_PASS: original unpaid PHP250 pair, 14 negative checks, direct native return/mapping blocked, all financial records unchanged",flush=True)
+    finally:
+        frappe.db.rollback()
+        frappe.set_user("Administrator")
+        for key in keys:
+            frappe.conf.pop(key,None)
+        frappe.db.rollback()
+
+
 if __name__ == "__main__":
     import subprocess
     assert os.environ.get("GITHUB_ACTIONS") == "true"
@@ -1741,12 +1865,12 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
-    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"be80bf7c8ffa09d403240ed67aa9262ee887d965","cross-company-issue":"be80bf7c8ffa09d403240ed67aa9262ee887d965","billing-source":"be80bf7c8ffa09d403240ed67aa9262ee887d965","billing-batch":"be80bf7c8ffa09d403240ed67aa9262ee887d965","billing-approval":"be80bf7c8ffa09d403240ed67aa9262ee887d965","late-issue-fixture":"be80bf7c8ffa09d403240ed67aa9262ee887d965","late-issue-guard":"be80bf7c8ffa09d403240ed67aa9262ee887d965","invoice-drafts":"be80bf7c8ffa09d403240ed67aa9262ee887d965","invoice-posting":"be80bf7c8ffa09d403240ed67aa9262ee887d965"}[mode])
+    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight")
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"48d4ed9781fefeec156fa23d142aacbf52a7a084","cross-company-issue":"48d4ed9781fefeec156fa23d142aacbf52a7a084","billing-source":"48d4ed9781fefeec156fa23d142aacbf52a7a084","billing-batch":"48d4ed9781fefeec156fa23d142aacbf52a7a084","billing-approval":"48d4ed9781fefeec156fa23d142aacbf52a7a084","late-issue-fixture":"48d4ed9781fefeec156fa23d142aacbf52a7a084","late-issue-guard":"48d4ed9781fefeec156fa23d142aacbf52a7a084","invoice-drafts":"48d4ed9781fefeec156fa23d142aacbf52a7a084","invoice-posting":"48d4ed9781fefeec156fa23d142aacbf52a7a084","correction-preflight":"48d4ed9781fefeec156fa23d142aacbf52a7a084"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
     try:
-        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting}[mode](state_path)
+        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting,"correction-preflight":billing_correction_preflight}[mode](state_path)
     finally:
         frappe.destroy()
