@@ -949,11 +949,13 @@ def billing_interface_context_rehearsal(issuing,requesting,batch):
         frappe.set_user("Administrator")
         frappe.conf.pop(api.UI_KEY,None)
         if old_request is None:
-            frappe.local.pop("request",None)
+            if hasattr(frappe.local,"request"):
+                del frappe.local.request
         else:
             frappe.local.request=old_request
         if old_form is None:
-            frappe.local.pop("form_dict",None)
+            if hasattr(frappe.local,"form_dict"):
+                del frappe.local.form_dict
         else:
             frappe.local.form_dict=old_form
         frappe.db.rollback()
