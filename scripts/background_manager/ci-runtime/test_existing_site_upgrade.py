@@ -1619,11 +1619,59 @@ def paired_invoice_posting(state_path):
                     frappe.db.rollback()
                 assert full()==before
                 frappe.db.rollback()
+            # The same authorized checker may double-click or retry through
+            # two independent sessions. Hold the first posted pair uncommitted
+            # until the second transaction demonstrably waits on its lock.
+            import subprocess, select, time, re
+            race_code="import sys,frappe\nfrom datetime import datetime\nfrom unittest.mock import patch\nfrom ccpcerp.ccpc_erp import intercompany_invoice_drafts as drafts\nfrom ccpcerp.ccpc_erp import intercompany_invoice_posting as posting\nfrom ccpcerp.ccpc_erp.linked_return_policy import ReturnPolicyError\nsite,db,actor,issuing,requesting,name,sales,purchase,clock=sys.argv[1:]\nassert site=='ci-upgrade.localhost' and db=='ci_ccpc_cross_run_upgrade'\nfrappe.init(site,sites_path='.')\nfrappe.connect()\ntry:\n    assert frappe.db.sql('SELECT DATABASE()')[0][0]==db\n    assert frappe.conf.pause_scheduler and frappe.conf.disable_scheduler\n    for key in ('ccpc_intercompany_batch_review_pairs','ccpc_intercompany_invoice_draft_review_pairs','ccpc_intercompany_invoice_post_review_pairs'):\n        frappe.conf[key]=[[issuing,requesting]]\n    frappe.conf['ccpc_intercompany_recharge_review_item']='CI-MATERIAL-RECHARGE'\n    frappe.set_user(actor)\n    batch_dt='Intercompany Material Billing Batch'\n    assert frappe.db.get_value(batch_dt,name,'status')=='Approved'\n    assert frappe.db.get_value('Sales Invoice',sales,'docstatus')==0\n    assert frappe.db.get_value('Purchase Invoice',purchase,'docstatus')==0\n    print('CCPC_POST_RACE_READY:'+str(frappe.db.sql('SELECT CONNECTION_ID()')[0][0]),flush=True)\n    with patch.object(drafts,'now_datetime',return_value=datetime.fromisoformat(clock)):\n        try:\n            posting.submit_paired_invoices(name)\n        except frappe.QueryDeadlockError as exc:\n            cause=exc.__cause__\n            code=cause.args[0] if cause and cause.args and isinstance(cause.args[0],int) else 0\n            table=next((label for raw,label in (('tabUser','user'),('tabCompany','company'),\n                ('tabIntercompany Material Billing Batch','batch')) if cause and raw in str(cause)), 'other')\n            print('CCPC_POST_RACE_CONFLICT:'+str(code)+':'+table,flush=True)\n            assert code==1213 or (code==1020 and table in ('user','company','batch'))\n            frappe.db.rollback()\n        except ReturnPolicyError as exc:\n            assert 'Approved batch' in str(exc)\n            frappe.db.rollback()\n            print('CCPC_POST_RACE_POLICY_DENIED',flush=True)\n        else:\n            frappe.db.rollback()\n            raise AssertionError('Concurrent invoice posting accepted')\n        assert frappe.db.get_value(batch_dt,name,'status')=='Invoiced'\n        for dt,voucher in (('Sales Invoice',sales),('Purchase Invoice',purchase)):\n            assert frappe.db.get_value(dt,voucher,'docstatus')==1\n            assert frappe.db.get_value(dt,voucher,'outstanding_amount')==250\n            assert frappe.db.count('GL Entry',{'voucher_type':dt,'voucher_no':voucher,'is_cancelled':0})==2\n            assert frappe.db.count('Payment Ledger Entry',{'voucher_type':dt,'voucher_no':voucher,'delinked':0})==1\n        frappe.db.rollback()\n        try:\n            posting.submit_paired_invoices(name)\n        except ReturnPolicyError as exc:\n            assert 'Approved batch' in str(exc)\n            frappe.db.rollback()\n        else:\n            frappe.db.rollback()\n            raise AssertionError('Fresh duplicate posting accepted')\n    print('CCPC_POST_RACE_LOSER_AND_RETRY_REJECTED',flush=True)\nfinally:\n    frappe.destroy()"
+            competitor=None
             frappe.set_user(checker)
             try:
                 assert submit()==dict(sales_invoice=sales_name,purchase_invoice=purchase_name)
+                competitor=subprocess.Popen([sys.executable,"-B","-c",race_code,SITE,DB,checker,issuing,requesting,
+                    name,sales_name,purchase_name,after_close.isoformat()],
+                    stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                connection=None
+                deadline=time.monotonic()+30
+                while time.monotonic()<deadline:
+                    if not select.select([competitor.stdout],[],[],1)[0]:
+                        continue
+                    line=competitor.stdout.readline()
+                    if line.startswith("CCPC_POST_RACE_READY:"):
+                        connection=int(line.split(":",1)[1])
+                        break
+                    if not line:
+                        break
+                assert connection is not None,"Competing posting did not reach pre-commit read"
+                assert connection!=frappe.db.sql("SELECT CONNECTION_ID()")[0][0]
+                blocked=False
+                deadline=time.monotonic()+20
+                while time.monotonic()<deadline:
+                    for process in frappe.db.sql("SHOW FULL PROCESSLIST",as_dict=True):
+                        query=process.get("Info") or ""
+                        if int(process.get("Id") or 0)==connection and "tabUser" in query and "FOR UPDATE" in query.upper():
+                            blocked=True
+                            break
+                    if blocked:
+                        break
+                    assert competitor.poll() is None,"Competing posting exited before lock contention"
+                    time.sleep(0.1)
+                assert blocked,"Actual checker User lock contention not observed"
+                print("CCPC_POST_RACE_LOCK_OBSERVED",flush=True)
                 frappe.db.commit()
+                output,errors=competitor.communicate(timeout=45)
+                for marker in output.splitlines():
+                    if re.fullmatch(r"CCPC_POST_RACE_(?:CONFLICT:[0-9]+:(?:user|company|batch|other)|POLICY_DENIED|LOSER_AND_RETRY_REJECTED)",marker):
+                        print(marker,flush=True)
+                if competitor.returncode:
+                    print("CCPC_POST_RACE_CHILD_EXIT:"+str(competitor.returncode),flush=True)
+                    print("CCPC_POST_RACE_CHILD_ERROR_CLASSES:"+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",errors)[-4:]),flush=True)
+                    print("CCPC_POST_RACE_CHILD_FRAMES:"+str(re.findall(r'File "[^"]*?([A-Za-z0-9_.-]+\.py|<string>)", line (\d+), in ([A-Za-z0-9_<>]+)',errors)[-10:]),flush=True)
+                assert competitor.returncode==0 and "CCPC_POST_RACE_LOSER_AND_RETRY_REJECTED" in output.splitlines(),"Competing posting or retry failed"
             finally:
+                if competitor is not None and competitor.poll() is None:
+                    competitor.kill()
+                    competitor.communicate()
                 frappe.db.rollback()
                 frappe.set_user("Administrator")
                 frappe.db.rollback()
@@ -1654,6 +1702,19 @@ def paired_invoice_posting(state_path):
             assert balance(sales_name,sales.items[0].income_account)==-250
             assert balance(purchase_name,purchase.credit_to)==-250
             assert balance(purchase_name,purchase.items[0].expense_account)==250
+            for invoice,account,party,account_type,party_type in (
+                    (sales,sales.debit_to,sales.customer,"Receivable","Customer"),
+                    (purchase,purchase.credit_to,purchase.supplier,"Payable","Supplier")):
+                ple=[row for row in after["Payment Ledger Entry"] if row["voucher_type"]==invoice.doctype and row["voucher_no"]==invoice.name]
+                assert len(ple)==1 and not ple[0]["delinked"] and ple[0]["docstatus"]==1
+                assert ple[0]["account"]==account and ple[0]["party"]==party and ple[0]["company"]==invoice.company
+                assert ple[0]["account_type"]==account_type and ple[0]["party_type"]==party_type
+                assert ple[0]["against_voucher_type"]==invoice.doctype and ple[0]["against_voucher_no"]==invoice.name
+                assert ple[0]["account_currency"]=="PHP"
+                assert Decimal(str(ple[0]["amount"]))==Decimal(str(ple[0]["amount_in_account_currency"]))==250
+            assert len(gl)==4
+            print("CCPC_PAIRED_PAYMENT_LEDGER_EXACT_PASS: two active self-referenced PHP250 outstanding entries, exact parties and accounts",flush=True)
+            print("CCPC_PAIRED_POSTING_CONCURRENCY_PASS: one committed pair, four GL rows, two Payment Ledger rows, loser and fresh retry rejected",flush=True)
             assert all(row["department"]==batch.items[0].requesting_department for row in gl
                        if row["voucher_no"]==purchase_name and row["account"]==purchase.items[0].expense_account)
             frappe.db.rollback()
@@ -1681,7 +1742,7 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
     assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"92cda8cbd2c2917079032890cbdb471009068efb","cross-company-issue":"92cda8cbd2c2917079032890cbdb471009068efb","billing-source":"92cda8cbd2c2917079032890cbdb471009068efb","billing-batch":"92cda8cbd2c2917079032890cbdb471009068efb","billing-approval":"92cda8cbd2c2917079032890cbdb471009068efb","late-issue-fixture":"92cda8cbd2c2917079032890cbdb471009068efb","late-issue-guard":"92cda8cbd2c2917079032890cbdb471009068efb","invoice-drafts":"92cda8cbd2c2917079032890cbdb471009068efb","invoice-posting":"92cda8cbd2c2917079032890cbdb471009068efb"}[mode])
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"be80bf7c8ffa09d403240ed67aa9262ee887d965","cross-company-issue":"be80bf7c8ffa09d403240ed67aa9262ee887d965","billing-source":"be80bf7c8ffa09d403240ed67aa9262ee887d965","billing-batch":"be80bf7c8ffa09d403240ed67aa9262ee887d965","billing-approval":"be80bf7c8ffa09d403240ed67aa9262ee887d965","late-issue-fixture":"be80bf7c8ffa09d403240ed67aa9262ee887d965","late-issue-guard":"be80bf7c8ffa09d403240ed67aa9262ee887d965","invoice-drafts":"be80bf7c8ffa09d403240ed67aa9262ee887d965","invoice-posting":"be80bf7c8ffa09d403240ed67aa9262ee887d965"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
