@@ -2029,6 +2029,7 @@ def correction_request(state_path):
 
 
 def correction_drafts(state_path):
+    from frappe.permissions import add_permission
     from datetime import datetime,timedelta
     from unittest.mock import patch
     from frappe.utils import getdate
