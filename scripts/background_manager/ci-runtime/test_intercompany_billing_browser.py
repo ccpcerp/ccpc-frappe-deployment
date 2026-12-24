@@ -24,7 +24,8 @@ assert os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
 assert os.environ.get("GITHUB_REPOSITORY")=="ccpcerp/ccpc-frappe-deployment"
 assert os.environ.get("GITHUB_REF")=="refs/heads/review/production-background-processing-2026-12-11"
 state_path,phase=sys.argv[1:]
-assert phase in ("drafted","posted")
+assert phase in ("drafted","posted","submit")
+initial_status="Posted" if phase=="posted" else "Drafted"
 assert Path(state_path).resolve().parent==Path(os.environ["RUNNER_TEMP"]).resolve()
 state=json.loads(Path(state_path).read_text())
 issuer,requester=state["company"],"CI Synthetic Beta"
@@ -64,6 +65,7 @@ class QuietHandler(WSGIRequestHandler):
 stage="fixture"
 server=None
 worker=None
+clock_patches=[]
 try:
     connect()
     try:
@@ -85,9 +87,10 @@ try:
             "Intercompany Material Billing Batch",dict(issuing_company=issuer,requesting_company=requester),"name"))
         correction=frappe.get_doc("CCPC Billing Correction Request","ci-full-correction-001")
         assert batch.status=="Invoiced" and batch.total_amount==250
-        assert correction.status==("Drafted" if phase=="drafted" else "Posted")
+        assert correction.status==initial_status
         assert len(batch.items)==1
         month=str(batch.billing_month)[:7]
+        period_end=batch.period_end
         source=batch.items[0]
         expected=dict(batch=batch.name,sales=batch.sales_invoice,purchase=batch.purchase_invoice,
             correction=correction.name,credit=correction.credit_note,debit=correction.debit_note,
@@ -101,6 +104,22 @@ try:
         config[key]=[[issuer,requester]]
     config["ccpc_intercompany_recharge_review_item"]="CI-MATERIAL-RECHARGE"
     config_path.write_text(json.dumps(config))
+    if phase=="submit":
+        # Same synthetic month-end clock as the accepted native posting test.
+        # Only service date helpers are patched; no authentication, validation,
+        # transaction, ledger or browser behavior is replaced.
+        from datetime import datetime,timedelta
+        from unittest.mock import patch
+        from frappe.utils import getdate
+        from ccpcerp.ccpc_erp import intercompany_invoice_drafts as invoices
+        from ccpcerp.ccpc_erp import intercompany_correction_posting as posting
+        day=getdate(period_end)
+        clock=datetime.combine(day+timedelta(days=1),datetime.min.time()).replace(hour=13)
+        clock_patches=[patch.object(invoices,"now_datetime",return_value=clock),
+                       patch.object(posting,"nowdate",return_value=str(day)),
+                       patch.object(posting,"now_datetime",return_value=clock)]
+        for patcher in clock_patches:
+            patcher.start()
     app._site=SITE
     app._sites_path="."
     server=make_server("127.0.0.1",0,app.application_with_statics(),threaded=True,request_handler=QuietHandler)
@@ -144,7 +163,7 @@ try:
         data=response.json()["message"]
         assert data["batch"]["name"]==expected["batch"] and data["batch"]["total_cents"]==25000
         assert data["correction"]["name"]==expected["correction"]
-        assert data["correction"]["status"]==("Drafted" if phase=="drafted" else "Posted")
+        assert data["correction"]["status"]==initial_status
         assert data["lines"][0]["stock_entry"]==expected["source"]
         assert data["lines"][0]["amount_cents"]==25000
         table=page.locator("table").filter(has=page.get_by_role("columnheader",name="Frozen issue rate",exact=True))
@@ -166,7 +185,7 @@ try:
         assert cpage.evaluate("window.innerWidth")==390
         assert table.evaluate("(t) => {const p=t.parentElement;return p.scrollWidth>p.clientWidth && ['auto','scroll'].includes(getComputedStyle(p).overflowX);}")
         action=cpage.get_by_role("button",name="Post both correction notes",exact=True)
-        if phase=="drafted":
+        if phase!="posted":
             stage="native financial confirmation cancellation"
             expect(action).to_be_visible()
             sent=[]
@@ -211,17 +230,89 @@ try:
         assert response.status==403
         print("CCPC_BILLING_BROWSER_HTTP_PASS:"+phase+": native sessions, three CSRF denials, wrong role/GET/incomplete grant denials",flush=True)
         lctx.close()
+        if phase=="submit":
+            stage="actual checker browser correction submission"
+            expect(action).to_be_enabled()
+            action.click()
+            confirm=cpage.locator(".modal:visible").filter(has=cpage.locator(".frappe-confirm-message")).last
+            expect(confirm).to_be_visible()
+            with cpage.expect_response(lambda r: prefix+"post_correction" in r.url and r.request.method=="POST") as submitted:
+                confirm.get_by_role("button",name="Yes",exact=True).click()
+            response=submitted.value
+            assert response.status==200
+            assert response.json()["message"]==dict(credit_note=expected["credit"],debit_note=expected["debit"])
+            expect(cpage.get_by_text("Posted",exact=True)).to_be_visible(timeout=90000)
+            expect(action).to_have_count(0)
+            assert len(sent)==1
+            stage="native HTTP duplicate after browser commit"
+            replay=post(cctx,"post_correction",payload,ctoken)
+            assert replay.status in (403,417)
+            print("CCPC_BILLING_BROWSER_SUBMIT_PASS: native mobile confirmation, successful authenticated POST, reloaded Posted state and replay denied",flush=True)
         cctx.close()
         mctx.close()
         browser.close()
     stage="independent protected database comparison"
     connect()
     try:
-        assert snapshot()==before
+        after=snapshot()
+        if phase!="submit":
+            assert after==before
+        else:
+            from decimal import Decimal
+            request_dt="CCPC Billing Correction Request"
+            correction=frappe.get_doc(request_dt,expected["correction"])
+            assert correction.status=="Posted" and correction.posted_by==checker and correction.posted_at
+            assert correction.posted_at>=correction.approved_at
+            assert correction.credit_note==expected["credit"] and correction.debit_note==expected["debit"]
+            for table in tables:
+                if table not in (request_dt,"Sales Invoice","Purchase Invoice","Sales Invoice Item",
+                                 "Purchase Invoice Item","GL Entry","Payment Ledger Entry"):
+                    assert after[table]==before[table],table
+            old_request=next(row for row in before[request_dt] if row["name"]==correction.name)
+            new_request=next(row for row in after[request_dt] if row["name"]==correction.name)
+            for field in old_request:
+                if field not in ("status","posted_by","posted_at","modified","modified_by"):
+                    assert new_request[field]==old_request[field],field
+            assert len(after[request_dt])==len(before[request_dt])
+            note_names={expected["credit"],expected["debit"]}
+            for table,count in (("GL Entry",4),("Payment Ledger Entry",2)):
+                prior={row["name"]:row for row in before[table]}
+                current={row["name"]:row for row in after[table]}
+                assert all(current.get(name)==row for name,row in prior.items()),table
+                new=[row for name,row in current.items() if name not in prior]
+                assert len(new)==count and all(row["voucher_no"] in note_names for row in new),table
+            for dt,original,note in (("Sales Invoice",expected["sales"],expected["credit"]),
+                                     ("Purchase Invoice",expected["purchase"],expected["debit"])):
+                assert frappe.db.get_value(dt,original,"docstatus")==1
+                assert frappe.db.get_value(dt,original,"outstanding_amount")==0
+                assert frappe.db.get_value(dt,note,"docstatus")==1
+                for table in (dt,dt+" Item"):
+                    old_rows={row["name"]:row for row in before[table]}
+                    new_rows={row["name"]:row for row in after[table]}
+                    assert old_rows.keys()==new_rows.keys()
+                    for name,row in old_rows.items():
+                        if (table==dt and name not in (original,note)) or (table!=dt and row["parent"] not in (original,note)):
+                            assert new_rows[name]==row,table
+                def gl(voucher):
+                    rows=frappe.get_all("GL Entry",filters={"voucher_type":dt,"voucher_no":voucher},fields=["*"])
+                    assert len(rows)==2 and all(not row.is_cancelled for row in rows)
+                    totals={}
+                    for row in rows:
+                        key=tuple(row.get(field) for field in ("account","company","party_type","party",
+                            "cost_center","department","project","finance_book"))
+                        assert key not in totals
+                        totals[key]=(Decimal(str(row.debit)),Decimal(str(row.credit)))
+                    return totals
+                assert gl(note)=={key:(credit,debit) for key,(debit,credit) in gl(original).items()}
+                ple=frappe.get_all("Payment Ledger Entry",filters={"voucher_type":dt,"voucher_no":note},fields=["*"])
+                assert len(ple)==1 and ple[0].amount==ple[0].amount_in_account_currency==-250
+                assert ple[0].against_voucher_type==dt and ple[0].against_voucher_no==original and not ple[0].delinked
+                assert not frappe.db.count("Stock Ledger Entry",{"voucher_type":dt,"voucher_no":note})
+            print("CCPC_BILLING_BROWSER_LEDGER_PASS: committed paired notes, four exact reversing GL, two negative PLE, zero balances and unchanged stock",flush=True)
         frappe.db.rollback()
     finally:
         frappe.destroy()
-    print("CCPC_BILLING_BROWSER_PASS:"+phase+": actual desktop/mobile Desk, exact source data, unchanged financial records",flush=True)
+    print("CCPC_BILLING_BROWSER_PASS:"+phase+": actual desktop/mobile Desk, exact source data and verified database state",flush=True)
 except Exception as exc:
     frames=traceback.extract_tb(exc.__traceback__)[-5:]
     print("CCPC_BILLING_BROWSER_FAILED:"+phase+":"+stage+":"+type(exc).__name__+":"+
@@ -232,4 +323,6 @@ finally:
         server.shutdown()
         worker.join(timeout=10)
         server.server_close()
+    for patcher in reversed(clock_patches):
+        patcher.stop()
     config_path.write_bytes(original)
