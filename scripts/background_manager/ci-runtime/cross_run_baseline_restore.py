@@ -2520,7 +2520,7 @@ finally:
                         # Evaluate the new intercompany authority module on the
                         # isolated upgrade database; never enable billing or
                         # cross-company issuance in the accepted release.
-                        authority="144a1f4b8d115adf545289991e3ad35094c95586"
+                        authority="f20fd5d6885eda1169557481f76f04f6210d9203"
                         need(not subprocess.check_output(git+["status","--porcelain"],text=True).strip(),"Disposable app checkout is not clean")
                         subprocess.run(git+["fetch","--no-tags","--depth=1","https://github.com/ccpcerp/ccpcerp.git",authority],check=True,timeout=90)
                         need(subprocess.check_output(git+["rev-parse","FETCH_HEAD"],text=True).strip()==authority,"Billing authority pin mismatch")
@@ -2538,11 +2538,12 @@ finally:
                             upgrade_stage("correction-preflight",("CCPC_BILLING_CORRECTION_PREFLIGHT_PASS:",))
                             upgrade_stage("correction-request",("CCPC_BILLING_CORRECTION_APPROVAL_PASS:",))
                             upgrade_stage("correction-drafts",("CCPC_PAIRED_CORRECTION_DRAFTS_PASS:",))
+                            upgrade_stage("correction-posting",("CCPC_PAIRED_CORRECTION_POSTING_PASS:",))
                         finally:
                             subprocess.run(git+["switch","--detach",new],check=True,timeout=30)
                         need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==new,"Accepted candidate not restored")
                         need(snapshot(DATABASES[1])==second,"Authority probe changed independent control database")
-                        print("PASS: isolated intercompany authority, issue, source evidence, draft, Finance approval, late issue guard, paired invoice drafts, actual posting, correction preflight independent correction approval and paired correction drafts; accepted release and independent control preserved",flush=True)
+                        print("PASS: isolated intercompany authority, issue, source evidence, draft, Finance approval, late issue guard, paired invoice drafts, actual posting, correction preflight, independent correction approval, paired correction drafts and actual correction posting; accepted release and independent control preserved",flush=True)
                     finally:
                         sql("DROP USER "+upgrade_identity)
 
