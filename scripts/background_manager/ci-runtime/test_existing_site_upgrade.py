@@ -2568,6 +2568,151 @@ def correction_posting(state_path):
         frappe.db.rollback()
 
 
+
+def payment_first_correction(state_path):
+    """Terminal alternative rehearsal; keep committed native payment history."""
+    import subprocess,select,time,re
+    from datetime import datetime,timedelta
+    from unittest.mock import patch
+    from frappe.utils import getdate
+    from ccpcerp.ccpc_erp import intercompany_invoice_drafts as invoices
+    from ccpcerp.ccpc_erp import intercompany_correction_posting as posting
+    from ccpcerp.ccpc_erp.linked_return_policy import ReturnPolicyError
+    state=json.loads(state_path.read_text())
+    issuing,requesting=state["company"],"CI Synthetic Beta"
+    dt="CCPC Billing Correction Request"
+    request="ci-full-correction-001"
+    doc=frappe.get_doc(dt,request)
+    assert doc.status=="Drafted" and doc.credit_note and doc.debit_note
+    batch=frappe.get_doc("Intercompany Material Billing Batch",doc.billing_batch)
+    day=getdate(batch.period_end)
+    clock=datetime.combine(day+timedelta(days=1),datetime.min.time()).replace(hour=13)
+    links=(("Sales Invoice",doc.sales_invoice,doc.credit_note),("Purchase Invoice",doc.purchase_invoice,doc.debit_note))
+    cash=native_correction_cash_accounts((issuing,requesting))
+    def full():
+        data=snapshot()
+        for table in (dt,"Intercompany Material Billing Batch","Intercompany Material Billing Item",
+                      "Sales Invoice","Sales Invoice Item","Purchase Invoice","Purchase Invoice Item",
+                      "Payment Ledger Entry","Sales Taxes and Charges","Purchase Taxes and Charges",
+                      "Payment Entry","Payment Entry Reference"):
+            data[table]=frappe.get_all(table,fields=["*"],order_by="name")
+        return normalize(data)
+    before=full()
+    frappe.db.rollback()
+    def verify_preserved(current):
+        for table in before:
+            if table not in ("Sales Invoice","Purchase Invoice","GL Entry","Payment Ledger Entry",
+                             "Payment Entry","Payment Entry Reference"):
+                assert current[table]==before[table],table
+        for table in ("GL Entry","Payment Ledger Entry"):
+            rows={row["name"]:row for row in current[table]}
+            assert all(rows.get(row["name"])==row for row in before[table]),table
+        for invoice,original,note in links:
+            assert frappe.db.get_value(invoice,original,"docstatus")==1
+            assert frappe.db.get_value(invoice,note,"docstatus")==0
+            for ledger in ("GL Entry","Payment Ledger Entry","Stock Ledger Entry"):
+                assert not frappe.db.count(ledger,{"voucher_type":invoice,"voucher_no":note})
+        assert frappe.db.get_value(dt,request,"status")=="Drafted"
+        assert not frappe.db.get_value(dt,request,"posted_at")
+    payments=[]
+    peer=None
+    keys=("ccpc_intercompany_batch_review_pairs","ccpc_intercompany_invoice_draft_review_pairs",
+          "ccpc_intercompany_correction_review_pairs","ccpc_intercompany_correction_draft_review_pairs",
+          "ccpc_intercompany_correction_post_review_pairs","ccpc_intercompany_recharge_review_item")
+    assert not any(frappe.conf.get(key) for key in keys)
+    try:
+        # Two genuine native partial payments in the winner transaction.
+        for invoice,original,note in links:
+            original_doc=frappe.get_doc(invoice,original)
+            payments.append((invoice,original,native_correction_payment(original_doc,125,cash[original_doc.company])))
+        paid=full()
+        verify_preserved(paid)
+        code="import sys,frappe\nfrom datetime import datetime\nfrom unittest.mock import patch\nfrom ccpcerp.ccpc_erp import intercompany_invoice_drafts as invoices\nfrom ccpcerp.ccpc_erp import intercompany_correction_posting as posting\nfrom ccpcerp.ccpc_erp.linked_return_policy import ReturnPolicyError\nsite,db,issuing,requesting,request,clock,day=sys.argv[1:]\nassert site==\"ci-upgrade.localhost\" and db==\"ci_ccpc_cross_run_upgrade\"\nfrappe.init(site,sites_path=\".\")\nfrappe.connect()\ntry:\n    assert frappe.db.sql(\"SELECT DATABASE()\")[0][0]==db\n    assert frappe.conf.pause_scheduler and frappe.conf.disable_scheduler\n    for key in (\"ccpc_intercompany_batch_review_pairs\",\"ccpc_intercompany_invoice_draft_review_pairs\",\n                \"ccpc_intercompany_correction_review_pairs\",\"ccpc_intercompany_correction_draft_review_pairs\",\n                \"ccpc_intercompany_correction_post_review_pairs\"):\n        frappe.conf[key]=[[issuing,requesting]]\n    frappe.conf[\"ccpc_intercompany_recharge_review_item\"]=\"CI-MATERIAL-RECHARGE\"\n    frappe.set_user(\"ci-billing-checker@example.invalid\")\n    doc=frappe.get_doc(\"CCPC Billing Correction Request\",request)\n    assert doc.status==\"Drafted\"\n    originals=((\"Sales Invoice\",doc.sales_invoice),(\"Purchase Invoice\",doc.purchase_invoice))\n    assert all(frappe.db.get_value(dt,name,\"outstanding_amount\")==250 for dt,name in originals)\n    print(\"CCPC_PAYMENT_FIRST_READY:\"+str(frappe.db.sql(\"SELECT CONNECTION_ID()\")[0][0]),flush=True)\n    with patch.object(invoices,\"now_datetime\",return_value=datetime.fromisoformat(clock)), patch.object(posting,\"nowdate\",return_value=day):\n        try:\n            posting.submit_correction_pair(request)\n        except frappe.QueryDeadlockError as exc:\n            cause=exc.__cause__\n            code=cause.args[0] if cause and cause.args and isinstance(cause.args[0],int) else 0\n            table=next((label for raw,label in ((\"tabSales Invoice\",\"sales\"),(\"tabPurchase Invoice\",\"purchase\")) if cause and raw in str(cause)),\"other\")\n            print(\"CCPC_PAYMENT_FIRST_CONFLICT:\"+str(code)+\":\"+table,flush=True)\n            assert code==1213 or (code==1020 and table in (\"sales\",\"purchase\"))\n            frappe.db.rollback()\n        except ReturnPolicyError as exc:\n            assert \"completely unpaid\" in str(exc)\n            frappe.db.rollback()\n            print(\"CCPC_PAYMENT_FIRST_POLICY_DENIED\",flush=True)\n        else:\n            frappe.db.rollback()\n            raise AssertionError(\"Concurrent correction accepted after committed payment\")\n        assert all(frappe.db.get_value(dt,name,\"outstanding_amount\")==125 for dt,name in originals)\n        assert frappe.db.get_value(\"CCPC Billing Correction Request\",request,\"status\")==\"Drafted\"\n        frappe.db.rollback()\n        try:\n            posting.submit_correction_pair(request)\n        except ReturnPolicyError as exc:\n            assert \"completely unpaid\" in str(exc)\n            frappe.db.rollback()\n        else:\n            frappe.db.rollback()\n            raise AssertionError(\"Fresh correction retry accepted paid original\")\n    print(\"CCPC_PAYMENT_FIRST_LOSER_AND_RETRY_REJECTED\",flush=True)\nfinally:\n    frappe.destroy()\n"
+        peer=subprocess.Popen([sys.executable,"-B","-c",code,SITE,DB,issuing,requesting,request,
+                              clock.isoformat(),str(day)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        connection=None
+        deadline=time.monotonic()+30
+        while time.monotonic()<deadline:
+            if not select.select([peer.stdout],[],[],1)[0]:
+                continue
+            line=peer.stdout.readline()
+            if line.startswith("CCPC_PAYMENT_FIRST_READY:"):
+                connection=int(line.split(":",1)[1])
+                break
+            if not line:
+                break
+        assert connection and connection!=frappe.db.sql("SELECT CONNECTION_ID()")[0][0]
+        blocked=False
+        deadline=time.monotonic()+20
+        while time.monotonic()<deadline:
+            for process in frappe.db.sql("SHOW FULL PROCESSLIST",as_dict=True):
+                query=process.get("Info") or ""
+                if int(process.get("Id") or 0)==connection and any(table in query for table in ("tabSales Invoice","tabPurchase Invoice")) and "FOR UPDATE" in query.upper():
+                    blocked=True
+                    break
+            if blocked:
+                break
+            assert peer.poll() is None,"Correction peer exited before invoice lock"
+            time.sleep(0.1)
+        assert blocked,"Payment-first correction invoice row lock not observed"
+        print("CCPC_PAYMENT_FIRST_RACE_LOCK_OBSERVED",flush=True)
+        frappe.db.commit()
+        output,errors=peer.communicate(timeout=45)
+        for line in output.splitlines():
+            if re.fullmatch(r"CCPC_PAYMENT_FIRST_(?:CONFLICT:[0-9]+:(?:sales|purchase|other)|POLICY_DENIED|LOSER_AND_RETRY_REJECTED)",line):
+                print(line,flush=True)
+        if peer.returncode:
+            print("CCPC_PAYMENT_FIRST_CHILD_ERROR_CLASSES:"+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",errors)[-4:]),flush=True)
+            print("CCPC_PAYMENT_FIRST_CHILD_FRAMES:"+str(re.findall(r'File "[^"]*?([A-Za-z0-9_.-]+\.py|<string>)", line (\d+), in ([A-Za-z0-9_<>]+)',errors)[-10:]),flush=True)
+        assert peer.returncode==0 and "CCPC_PAYMENT_FIRST_LOSER_AND_RETRY_REJECTED" in output.splitlines()
+        assert full()==paid
+        frappe.db.rollback()
+        print("CCPC_PAYMENT_FIRST_CONCURRENCY_PASS: both native PHP125 payments committed; competing full correction rejected; exact snapshots preserved",flush=True)
+        # Use genuine cancellation, never manually erase allocation history.
+        for invoice,original,payment in payments:
+            pe=frappe.get_doc("Payment Entry",payment)
+            assert pe.docstatus==1
+            pe.cancel()
+            assert pe.docstatus==2
+            assert frappe.db.get_value(invoice,original,"outstanding_amount")==250
+            history=frappe.get_all("Payment Ledger Entry",filters={"voucher_type":"Payment Entry","voucher_no":payment,
+                "against_voucher_type":invoice,"against_voucher_no":original},fields=["amount","amount_in_account_currency","delinked"])
+            assert history and sum(row.amount for row in history if not row.delinked)==0
+            assert sum(row.amount_in_account_currency for row in history if not row.delinked)==0
+        frappe.db.commit()
+        cancelled=full()
+        verify_preserved(cancelled)
+        frappe.db.rollback()
+        for key in keys[:5]:
+            frappe.conf[key]=[[issuing,requesting]]
+        frappe.conf[keys[5]]="CI-MATERIAL-RECHARGE"
+        with patch.object(invoices,"now_datetime",return_value=clock),patch.object(posting,"nowdate",return_value=str(day)):
+            frappe.set_user("ci-billing-checker@example.invalid")
+            try:
+                posting.submit_correction_pair(request)
+            except ReturnPolicyError as exc:
+                assert "Prior payment or adjustment history" in str(exc)
+                frappe.db.rollback()
+            else:
+                raise AssertionError("Cancelled payment history accepted for initial unpaid correction")
+            finally:
+                frappe.db.rollback()
+                frappe.set_user("Administrator")
+                frappe.db.rollback()
+        assert full()==cancelled
+        frappe.db.rollback()
+        print("CCPC_CANCELLED_NATIVE_PAYMENT_HISTORY_PASS: both original balances restored to PHP250; historical payment evidence blocks correction",flush=True)
+    finally:
+        if peer is not None and peer.poll() is None:
+            peer.kill()
+            peer.communicate()
+        frappe.db.rollback()
+        frappe.set_user("Administrator")
+        for key in keys:
+            frappe.conf.pop(key,None)
+        frappe.db.rollback()
+
+
 if __name__ == "__main__":
     import subprocess
     assert os.environ.get("GITHUB_ACTIONS") == "true"
@@ -2575,12 +2720,12 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
-    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"9deccafa1405a93fffd7405dba1535146aaad2cf","cross-company-issue":"9deccafa1405a93fffd7405dba1535146aaad2cf","billing-source":"9deccafa1405a93fffd7405dba1535146aaad2cf","billing-batch":"9deccafa1405a93fffd7405dba1535146aaad2cf","billing-approval":"9deccafa1405a93fffd7405dba1535146aaad2cf","late-issue-fixture":"9deccafa1405a93fffd7405dba1535146aaad2cf","late-issue-guard":"9deccafa1405a93fffd7405dba1535146aaad2cf","invoice-drafts":"9deccafa1405a93fffd7405dba1535146aaad2cf","invoice-posting":"9deccafa1405a93fffd7405dba1535146aaad2cf","correction-preflight":"9deccafa1405a93fffd7405dba1535146aaad2cf","correction-request":"9deccafa1405a93fffd7405dba1535146aaad2cf","correction-drafts":"9deccafa1405a93fffd7405dba1535146aaad2cf","correction-posting":"9deccafa1405a93fffd7405dba1535146aaad2cf"}[mode])
+    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first")
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"9deccafa1405a93fffd7405dba1535146aaad2cf","cross-company-issue":"9deccafa1405a93fffd7405dba1535146aaad2cf","billing-source":"9deccafa1405a93fffd7405dba1535146aaad2cf","billing-batch":"9deccafa1405a93fffd7405dba1535146aaad2cf","billing-approval":"9deccafa1405a93fffd7405dba1535146aaad2cf","late-issue-fixture":"9deccafa1405a93fffd7405dba1535146aaad2cf","late-issue-guard":"9deccafa1405a93fffd7405dba1535146aaad2cf","invoice-drafts":"9deccafa1405a93fffd7405dba1535146aaad2cf","invoice-posting":"9deccafa1405a93fffd7405dba1535146aaad2cf","correction-preflight":"9deccafa1405a93fffd7405dba1535146aaad2cf","correction-request":"9deccafa1405a93fffd7405dba1535146aaad2cf","correction-drafts":"9deccafa1405a93fffd7405dba1535146aaad2cf","correction-posting":"9deccafa1405a93fffd7405dba1535146aaad2cf","payment-first":"9deccafa1405a93fffd7405dba1535146aaad2cf"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
     try:
-        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting,"correction-preflight":billing_correction_preflight,"correction-request":correction_request,"correction-drafts":correction_drafts,"correction-posting":correction_posting}[mode](state_path)
+        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting,"correction-preflight":billing_correction_preflight,"correction-request":correction_request,"correction-drafts":correction_drafts,"correction-posting":correction_posting,"payment-first":payment_first_correction}[mode](state_path)
     finally:
         frappe.destroy()
