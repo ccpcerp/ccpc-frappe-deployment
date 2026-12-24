@@ -2538,12 +2538,17 @@ finally:
                             upgrade_stage("correction-preflight",("CCPC_BILLING_CORRECTION_PREFLIGHT_PASS:","CCPC_NATIVE_PAYMENT_PREFLIGHT_PASS:"))
                             upgrade_stage("correction-request",("CCPC_BILLING_CORRECTION_APPROVAL_PASS:","CCPC_CORRECTION_REQUEST_CAUGHT_FAILURE_ROLLBACK_PASS","CCPC_CORRECTION_REQUEST_RACE_LOCK_OBSERVED","CCPC_CORRECTION_REQUEST_CONCURRENCY_PASS","CCPC_CORRECTION_REQUEST_DISTINCT_USER_PASS","CCPC_CORRECTION_APPROVAL_RACE_LOCK_OBSERVED","CCPC_CORRECTION_APPROVAL_CONCURRENCY_PASS","CCPC_CORRECTION_APPROVAL_DISTINCT_USER_PASS"))
                             upgrade_stage("correction-drafts",("CCPC_PAIRED_CORRECTION_DRAFTS_PASS:",))
-                            upgrade_stage("correction-posting",("CCPC_PAIRED_CORRECTION_POSTING_PASS:","CCPC_CORRECTION_POSTING_RACE_LOCK_OBSERVED","CCPC_CORRECTION_POSTING_CONCURRENCY_PASS","CCPC_CORRECTION_POSTING_DISTINCT_USER_PASS","CCPC_POPULATED_CORRECTION_SCHEMA_SYNC_PASS:","CCPC_NATIVE_PAYMENT_AFTER_DRAFT_PASS:","CCPC_NATIVE_PAYMENT_SALES_RACE_LOCK_OBSERVED","CCPC_NATIVE_PAYMENT_PURCHASE_RACE_LOCK_OBSERVED","CCPC_NATIVE_PAYMENT_SALES_CONCURRENCY_PASS","CCPC_NATIVE_PAYMENT_PURCHASE_CONCURRENCY_PASS"))
+                            final_review=os.environ.get("CCPC_CORRECTION_FINAL_REVIEW","correction-first")
+                            need(final_review in ("correction-first","payment-first"),"Unknown correction final review")
+                            if final_review=="payment-first":
+                                upgrade_stage("payment-first",("CCPC_PAYMENT_FIRST_RACE_LOCK_OBSERVED","CCPC_PAYMENT_FIRST_LOSER_AND_RETRY_REJECTED","CCPC_PAYMENT_FIRST_CONCURRENCY_PASS:","CCPC_CANCELLED_NATIVE_PAYMENT_HISTORY_PASS:"))
+                            else:
+                                upgrade_stage("correction-posting",("CCPC_PAIRED_CORRECTION_POSTING_PASS:","CCPC_CORRECTION_POSTING_RACE_LOCK_OBSERVED","CCPC_CORRECTION_POSTING_CONCURRENCY_PASS","CCPC_CORRECTION_POSTING_DISTINCT_USER_PASS","CCPC_POPULATED_CORRECTION_SCHEMA_SYNC_PASS:","CCPC_NATIVE_PAYMENT_AFTER_DRAFT_PASS:","CCPC_NATIVE_PAYMENT_SALES_RACE_LOCK_OBSERVED","CCPC_NATIVE_PAYMENT_PURCHASE_RACE_LOCK_OBSERVED","CCPC_NATIVE_PAYMENT_SALES_CONCURRENCY_PASS","CCPC_NATIVE_PAYMENT_PURCHASE_CONCURRENCY_PASS"))
                         finally:
                             subprocess.run(git+["switch","--detach",new],check=True,timeout=30)
                         need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==new,"Accepted candidate not restored")
                         need(snapshot(DATABASES[1])==second,"Authority probe changed independent control database")
-                        print("PASS: isolated intercompany authority, issue, source evidence, draft, Finance approval, late issue guard, paired invoice drafts, actual posting, correction preflight, independent correction approval, paired correction drafts and actual correction posting; accepted release and independent control preserved",flush=True)
+                        print("PASS: isolated intercompany authority, issue, source evidence, draft, Finance approval, late issue guard, paired invoice drafts, actual posting, correction preflight, independent correction approval, paired correction drafts and selected final correction review; accepted release and independent control preserved",flush=True)
                     finally:
                         sql("DROP USER "+upgrade_identity)
 
