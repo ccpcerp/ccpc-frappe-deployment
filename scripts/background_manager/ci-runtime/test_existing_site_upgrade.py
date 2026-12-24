@@ -1033,6 +1033,138 @@ def billing_batch(state_path):
         frappe.db.rollback()
 
 
+def billing_approval(state_path):
+    from datetime import datetime, timedelta
+    from unittest.mock import patch
+    from frappe.utils import getdate
+    from ccpcerp.ccpc_erp import intercompany_batch_approval as approval
+    from ccpcerp.ccpc_erp.linked_return_policy import ReturnPolicyError
+    from ccpcerp.ccpc_erp.phase1_release_scope import require_billing_disabled, Phase1ScopeError
+    state=json.loads(state_path.read_text())
+    issuing,requesting=state["company"],"CI Synthetic Beta"
+    maker="ci-billing-maker@example.invalid"
+    checker="ci-billing-checker@example.invalid"
+    both="ci-billing-both@example.invalid"
+    prep_key="ccpc_intercompany_batch_review_pairs"
+    approve_key="ccpc_intercompany_approval_review_pairs"
+    assert not frappe.conf.get(prep_key) and not frappe.conf.get(approve_key)
+    batch_dt="Intercompany Material Billing Batch"
+    item_dt="Intercompany Material Billing Item"
+    names=frappe.get_all(batch_dt,filters={"issuing_company":issuing,"requesting_company":requesting},pluck="name")
+    assert len(names)==1
+    name=names[0]
+    draft=frappe.get_doc(batch_dt,name)
+    assert draft.owner==maker and draft.status=="Draft" and draft.total_amount==250
+    assert len(draft.items)==1 and not draft.review_approval_digest
+    row=draft.items[0]
+    after_close=datetime.combine(getdate(draft.period_end)+timedelta(days=1),datetime.min.time()).replace(hour=9)
+    assert getdate(approval.now_datetime())<=getdate(draft.period_end),"Current-month fixture expected"
+    def full():
+        data=snapshot()
+        for dt in ("CCPC Material Return","CCPC Material Return Reversal","Sales Invoice","Purchase Invoice",batch_dt,item_dt):
+            data[dt]=frappe.get_all(dt,fields=["*"],order_by="name")
+        return normalize(data)
+    before=full()
+    frappe.db.rollback()
+    rejected=0
+    def denied(operation,actor,kind,reason,baseline,mutate=None):
+        nonlocal rejected
+        try:
+            if mutate:
+                mutate()
+            frappe.set_user(actor)
+            try:
+                operation()
+            except kind as exc:
+                assert reason.lower() in str(exc).lower(),(reason,str(exc))
+                rejected+=1
+            else:
+                raise AssertionError("Invalid approval accepted: "+reason)
+        finally:
+            frappe.db.rollback()
+            frappe.set_user("Administrator")
+            frappe.db.rollback()
+        assert full()==baseline
+        frappe.db.rollback()
+    approve=lambda:approval.approve_monthly_batch(name)
+    frappe.conf[prep_key]=[[issuing,requesting]]
+    try:
+        denied(approve,checker,frappe.PermissionError,"approval review is disabled",before)
+        frappe.conf[approve_key]=[[requesting,issuing]]
+        denied(approve,checker,frappe.PermissionError,"approval review is disabled",before)
+        frappe.conf[approve_key]=[[issuing,requesting]]
+        denied(approve,maker,frappe.PermissionError,"required explicit role",before)
+        denied(approve,"Administrator",frappe.PermissionError,"named billing actor",before)
+        denied(approve,checker,ReturnPolicyError,"month must end",before)
+        # Only the service clock is simulated, never ledger dates or the real
+        # database time. Test real current-month refusal above first.
+        with patch.object(approval,"now_datetime",return_value=after_close):
+            denied(approve,both,frappe.PermissionError,"two different named users",before,
+                mutate=lambda:frappe.db.set_value(batch_dt,name,"owner",both,update_modified=False))
+            denied(approve,checker,ReturnPolicyError,"snapshot mismatch",
+                before,mutate=lambda:frappe.db.set_value(item_dt,row.name,"frozen_basic_amount",249,update_modified=False))
+            denied(approve,checker,ReturnPolicyError,"claim does not belong",
+                before,mutate=lambda:frappe.db.delete(item_dt,{"name":row.name}))
+            denied(approve,checker,ReturnPolicyError,"draft totals mismatch",
+                before,mutate=lambda:frappe.db.set_value(batch_dt,name,"total_amount",249,update_modified=False))
+            denied(approve,checker,ReturnPolicyError,"already contains approval",
+                before,mutate=lambda:frappe.db.set_value(batch_dt,name,"approved_by",checker,update_modified=False))
+            frappe.set_user(checker)
+            try:
+                digest=approve()
+                assert len(digest)==64
+                assert frappe.db.get_value(batch_dt,name,"status")=="Approved"
+                frappe.db.rollback()
+            finally:
+                frappe.set_user("Administrator")
+                frappe.db.rollback()
+            assert full()==before
+            frappe.db.rollback()
+            frappe.set_user(checker)
+            try:
+                committed=approve()
+                assert committed==digest
+                frappe.db.commit()
+            finally:
+                frappe.db.rollback()
+                frappe.set_user("Administrator")
+                frappe.db.rollback()
+        doc=frappe.get_doc(batch_dt,name)
+        assert doc.status=="Approved" and doc.docstatus==0 and doc.owner==maker
+        assert doc.approved_by==doc.finalized_by==checker
+        assert getdate(doc.approved_on)==getdate(doc.finalized_on)==getdate(after_close)
+        assert doc.review_approval_digest==committed and len(committed)==64
+        assert not doc.sales_invoice and not doc.purchase_invoice
+        after=full()
+        for dt in before:
+            if dt!=batch_dt:
+                assert after[dt]==before[dt],dt
+        changed={k for k in before[batch_dt][0] if before[batch_dt][0][k]!=after[batch_dt][0][k]}
+        assert changed.issubset({"status","approved_by","approved_on","finalized_by","finalized_on",
+                                "review_approval_digest","modified","modified_by"}),changed
+        frappe.db.rollback()
+        denied(approve,checker,ReturnPolicyError,"Only a controlled Draft",after)
+        def direct_edit():
+            edited=frappe.get_doc(batch_dt,name)
+            edited.approved_by=maker
+            edited.save(ignore_permissions=True)
+        denied(direct_edit,"Administrator",frappe.PermissionError,"billing",after)
+        denied(lambda:frappe.get_doc(batch_dt,name).approve_and_create_invoices(),checker,
+            frappe.PermissionError,"billing",after)
+        try:
+            require_billing_disabled()
+        except Phase1ScopeError:
+            pass
+        else:
+            raise AssertionError("Invoice release gate weakened")
+        assert rejected==13,rejected
+        print("CCPC_MONTHLY_FINANCE_APPROVAL_PASS: actual current-month denial, simulated closed-month independent approval, 13 negative checks, exact rollback and unchanged ledgers",flush=True)
+    finally:
+        frappe.conf.pop(prep_key,None)
+        frappe.conf.pop(approve_key,None)
+        frappe.db.rollback()
+
+
 if __name__ == "__main__":
     import subprocess
     assert os.environ.get("GITHUB_ACTIONS") == "true"
@@ -1040,12 +1172,12 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
-    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"7ab261f1c16a56c0fa02f1d307fdef5013e299ee","cross-company-issue":"7ab261f1c16a56c0fa02f1d307fdef5013e299ee","billing-source":"7ab261f1c16a56c0fa02f1d307fdef5013e299ee","billing-batch":"7ab261f1c16a56c0fa02f1d307fdef5013e299ee"}[mode])
+    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval")
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"2bac4b5307789e01012826fe464b27a8c5400d7a","cross-company-issue":"2bac4b5307789e01012826fe464b27a8c5400d7a","billing-source":"2bac4b5307789e01012826fe464b27a8c5400d7a","billing-batch":"2bac4b5307789e01012826fe464b27a8c5400d7a","billing-approval":"2bac4b5307789e01012826fe464b27a8c5400d7a"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
     try:
-        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch}[mode](state_path)
+        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval}[mode](state_path)
     finally:
         frappe.destroy()
