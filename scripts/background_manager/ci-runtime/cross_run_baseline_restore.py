@@ -2520,7 +2520,7 @@ finally:
                         # Evaluate the new intercompany authority module on the
                         # isolated upgrade database; never enable billing or
                         # cross-company issuance in the accepted release.
-                        authority="92cda8cbd2c2917079032890cbdb471009068efb"
+                        authority="be80bf7c8ffa09d403240ed67aa9262ee887d965"
                         need(not subprocess.check_output(git+["status","--porcelain"],text=True).strip(),"Disposable app checkout is not clean")
                         subprocess.run(git+["fetch","--no-tags","--depth=1","https://github.com/ccpcerp/ccpcerp.git",authority],check=True,timeout=90)
                         need(subprocess.check_output(git+["rev-parse","FETCH_HEAD"],text=True).strip()==authority,"Billing authority pin mismatch")
@@ -2534,7 +2534,7 @@ finally:
                             upgrade_stage("billing-approval",("CCPC_MONTHLY_FINANCE_APPROVAL_PASS:",))
                             upgrade_stage("late-issue-guard",("CCPC_APPROVED_MONTH_LATE_ISSUE_PASS:",))
                             upgrade_stage("invoice-drafts",("CCPC_PAIRED_INVOICE_DRAFTS_PASS:",))
-                            upgrade_stage("invoice-posting",("CCPC_PAIRED_INVOICE_POSTING_PASS:",))
+                            upgrade_stage("invoice-posting",("CCPC_PAIRED_INVOICE_POSTING_PASS:","CCPC_PAIRED_PAYMENT_LEDGER_EXACT_PASS:","CCPC_PAIRED_POSTING_CONCURRENCY_PASS:","CCPC_POST_RACE_LOCK_OBSERVED","CCPC_POST_RACE_LOSER_AND_RETRY_REJECTED"))
                         finally:
                             subprocess.run(git+["switch","--detach",new],check=True,timeout=30)
                         need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==new,"Accepted candidate not restored")
