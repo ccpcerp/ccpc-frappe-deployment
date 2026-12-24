@@ -2320,6 +2320,60 @@ def correction_drafts(state_path):
 
 
 
+def start_native_payment_race(invoice_type,original,payment):
+    """The correction winner has posted both notes but has not committed."""
+    import subprocess,select,time
+    code="import sys,frappe\nsite,db,invoice_type,original,payment=sys.argv[1:]\nassert site==\"ci-upgrade.localhost\" and db==\"ci_ccpc_cross_run_upgrade\"\nassert invoice_type in (\"Sales Invoice\",\"Purchase Invoice\")\nfrappe.init(site,sites_path=\".\")\nfrappe.connect()\ntry:\n    assert frappe.db.sql(\"SELECT DATABASE()\")[0][0]==db\n    assert frappe.conf.pause_scheduler and frappe.conf.disable_scheduler\n    frappe.set_user(\"Administrator\")\n    assert frappe.db.get_value(invoice_type,original,\"outstanding_amount\")==250\n    pe=frappe.get_doc(\"Payment Entry\",payment)\n    assert pe.docstatus==0 and len(pe.references)==1\n    assert pe.references[0].reference_name==original and pe.references[0].allocated_amount==125\n    print(\"CCPC_PAYMENT_RACE_READY:\"+str(frappe.db.sql(\"SELECT CONNECTION_ID()\")[0][0]),flush=True)\n    try:\n        pe.submit()\n    except frappe.QueryDeadlockError as exc:\n        cause=exc.__cause__\n        code=cause.args[0] if cause and cause.args and isinstance(cause.args[0],int) else 0\n        table=next((label for raw,label in ((\"tabSales Invoice\",\"sales\"),(\"tabPurchase Invoice\",\"purchase\")) if cause and raw in str(cause)),\"other\")\n        print(\"CCPC_PAYMENT_RACE_CONFLICT:\"+str(code)+\":\"+table,flush=True)\n        assert code==1213 or (code==1020 and table in (\"sales\",\"purchase\"))\n        frappe.db.rollback()\n    except frappe.ValidationError as exc:\n        assert \"Protected billing payment exceeds current outstanding\" in str(exc)\n        frappe.db.rollback()\n        print(\"CCPC_PAYMENT_RACE_POLICY_DENIED\",flush=True)\n    else:\n        frappe.db.rollback()\n        raise AssertionError(\"Concurrent payment accepted after correction\")\n    assert frappe.db.get_value(invoice_type,original,\"outstanding_amount\")==0\n    assert frappe.db.get_value(\"Payment Entry\",payment,\"docstatus\")==0\n    assert not frappe.db.count(\"GL Entry\",{\"voucher_type\":\"Payment Entry\",\"voucher_no\":payment})\n    assert not frappe.db.count(\"Payment Ledger Entry\",{\"voucher_type\":\"Payment Entry\",\"voucher_no\":payment})\n    frappe.db.rollback()\n    try:\n        frappe.get_doc(\"Payment Entry\",payment).submit()\n    except frappe.ValidationError as exc:\n        assert \"Protected billing payment exceeds current outstanding\" in str(exc)\n        frappe.db.rollback()\n    else:\n        frappe.db.rollback()\n        raise AssertionError(\"Fresh payment retry accepted\")\n    print(\"CCPC_PAYMENT_RACE_LOSER_AND_RETRY_REJECTED\",flush=True)\nfinally:\n    frappe.destroy()\n"
+    peer=subprocess.Popen([sys.executable,"-B","-c",code,SITE,DB,invoice_type,original,payment],
+        stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    try:
+        connection=None
+        deadline=time.monotonic()+30
+        while time.monotonic()<deadline:
+            if not select.select([peer.stdout],[],[],1)[0]:
+                continue
+            line=peer.stdout.readline()
+            if line.startswith("CCPC_PAYMENT_RACE_READY:"):
+                connection=int(line.split(":",1)[1])
+                break
+            if not line:
+                break
+        assert connection and connection!=frappe.db.sql("SELECT CONNECTION_ID()")[0][0]
+        deadline=time.monotonic()+20
+        blocked=False
+        while time.monotonic()<deadline:
+            for process in frappe.db.sql("SHOW FULL PROCESSLIST",as_dict=True):
+                query=process.get("Info") or ""
+                if int(process.get("Id") or 0)==connection and ("tab"+invoice_type) in query and "FOR UPDATE" in query.upper() and "outstanding_amount" in query:
+                    blocked=True
+                    break
+            if blocked:
+                break
+            assert peer.poll() is None,"Payment peer exited before invoice lock"
+            time.sleep(0.1)
+        assert blocked,"Native payment invoice row lock not observed"
+        print("CCPC_NATIVE_PAYMENT_"+("SALES" if invoice_type=="Sales Invoice" else "PURCHASE")+"_RACE_LOCK_OBSERVED",flush=True)
+        return peer
+    except BaseException:
+        if peer.poll() is None:
+            peer.kill()
+        peer.communicate()
+        raise
+
+
+def finish_native_payment_race(peer,invoice_type):
+    import re
+    output,errors=peer.communicate(timeout=45)
+    for line in output.splitlines():
+        if re.fullmatch(r"CCPC_PAYMENT_RACE_(?:CONFLICT:[0-9]+:(?:sales|purchase|other)|POLICY_DENIED|LOSER_AND_RETRY_REJECTED)",line):
+            print(line,flush=True)
+    if peer.returncode:
+        print("CCPC_PAYMENT_RACE_CHILD_ERROR_CLASSES:"+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",errors)[-4:]),flush=True)
+        print("CCPC_PAYMENT_RACE_CHILD_FRAMES:"+str(re.findall(r'File "[^"]*?([A-Za-z0-9_.-]+\\.py|<string>)", line (\\d+), in ([A-Za-z0-9_<>]+)',errors)[-10:]),flush=True)
+    assert peer.returncode==0 and "CCPC_PAYMENT_RACE_LOSER_AND_RETRY_REJECTED" in output.splitlines()
+    print("CCPC_NATIVE_PAYMENT_"+("SALES" if invoice_type=="Sales Invoice" else "PURCHASE")+"_CONCURRENCY_PASS",flush=True)
+
+
 def correction_posting(state_path):
     from datetime import datetime,timedelta
     from unittest.mock import patch
@@ -2338,6 +2392,19 @@ def correction_posting(state_path):
     day=getdate(batch.period_end)
     links=(("Sales Invoice",doc.sales_invoice,doc.credit_note),("Purchase Invoice",doc.purchase_invoice,doc.debit_note))
     cash=native_correction_cash_accounts((issuing,requesting))
+    from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+    payment_drafts=[]
+    for invoice_type,original_name,note_name in links:
+        original=frappe.get_doc(invoice_type,original_name)
+        pe=get_payment_entry(invoice_type,original_name,party_amount=125,bank_account=cash[original.company],
+                             reference_date=day)
+        pe.posting_date=day
+        pe.reference_no="CI-CORRECTION-RACE"
+        pe.reference_date=day
+        pe.insert()
+        assert pe.docstatus==0 and pe.references[0].allocated_amount==125
+        payment_drafts.append((invoice_type,original_name,pe.name))
+    frappe.db.commit()
     def full():
         data=snapshot()
         for table in (dt,"Intercompany Material Billing Batch","Intercompany Material Billing Item",
@@ -2427,12 +2494,23 @@ def correction_posting(state_path):
                 frappe.db.rollback()
             assert full()==before
             frappe.db.rollback()
+            peers=[]
             frappe.set_user(checker)
             try:
                 result=submit()
                 assert result==dict(credit_note=doc.credit_note,debit_note=doc.debit_note)
+                for invoice_type,original_name,payment_name in payment_drafts:
+                    peer=start_native_payment_race(invoice_type,original_name,payment_name)
+                    peers.append((peer,invoice_type))
+                # Existing alternate checker race commits the correction winner.
                 commit_correction_race("POSTING","ci-billing-both@example.invalid",issuing,requesting,batch.name,request,clock,day)
+                for peer,invoice_type in peers:
+                    finish_native_payment_race(peer,invoice_type)
             finally:
+                for peer,invoice_type in peers:
+                    if peer.poll() is None:
+                        peer.kill()
+                        peer.communicate()
                 frappe.db.rollback()
                 frappe.set_user("Administrator")
                 frappe.db.rollback()
@@ -2498,7 +2576,7 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
     assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"28a43c529a798599bfe121b2796c47f649867781","cross-company-issue":"28a43c529a798599bfe121b2796c47f649867781","billing-source":"28a43c529a798599bfe121b2796c47f649867781","billing-batch":"28a43c529a798599bfe121b2796c47f649867781","billing-approval":"28a43c529a798599bfe121b2796c47f649867781","late-issue-fixture":"28a43c529a798599bfe121b2796c47f649867781","late-issue-guard":"28a43c529a798599bfe121b2796c47f649867781","invoice-drafts":"28a43c529a798599bfe121b2796c47f649867781","invoice-posting":"28a43c529a798599bfe121b2796c47f649867781","correction-preflight":"28a43c529a798599bfe121b2796c47f649867781","correction-request":"28a43c529a798599bfe121b2796c47f649867781","correction-drafts":"28a43c529a798599bfe121b2796c47f649867781","correction-posting":"28a43c529a798599bfe121b2796c47f649867781"}[mode])
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"9deccafa1405a93fffd7405dba1535146aaad2cf","cross-company-issue":"9deccafa1405a93fffd7405dba1535146aaad2cf","billing-source":"9deccafa1405a93fffd7405dba1535146aaad2cf","billing-batch":"9deccafa1405a93fffd7405dba1535146aaad2cf","billing-approval":"9deccafa1405a93fffd7405dba1535146aaad2cf","late-issue-fixture":"9deccafa1405a93fffd7405dba1535146aaad2cf","late-issue-guard":"9deccafa1405a93fffd7405dba1535146aaad2cf","invoice-drafts":"9deccafa1405a93fffd7405dba1535146aaad2cf","invoice-posting":"9deccafa1405a93fffd7405dba1535146aaad2cf","correction-preflight":"9deccafa1405a93fffd7405dba1535146aaad2cf","correction-request":"9deccafa1405a93fffd7405dba1535146aaad2cf","correction-drafts":"9deccafa1405a93fffd7405dba1535146aaad2cf","correction-posting":"9deccafa1405a93fffd7405dba1535146aaad2cf"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
