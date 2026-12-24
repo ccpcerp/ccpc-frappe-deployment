@@ -1448,27 +1448,10 @@ def late_issue_guard(state_path):
         frappe.db.rollback()
 
 
-def paired_invoice_drafts(state_path):
-    from datetime import datetime,timedelta
-    from unittest.mock import patch
-    from frappe.utils import getdate
+def setup_billing_invoice_masters(state,issuing,requesting,checker):
+    """Shared native master fixture, identical to the accepted single-source setup."""
     from frappe.permissions import add_permission
     from erpnext.setup.setup_wizard.operations.install_fixtures import get_preset_records
-    from ccpcerp.ccpc_erp import intercompany_invoice_drafts as service
-    from ccpcerp.ccpc_erp.linked_return_policy import ReturnPolicyError
-    from ccpcerp.ccpc_erp.doctype.intercompany_material_billing_batch.intercompany_material_billing_batch import IntercompanyMaterialBillingBatch
-    state=json.loads(state_path.read_text())
-    issuing,requesting=state["company"],"CI Synthetic Beta"
-    checker="ci-billing-checker@example.invalid"
-    maker="ci-billing-maker@example.invalid"
-    prep_key="ccpc_intercompany_batch_review_pairs"
-    key="ccpc_intercompany_invoice_draft_review_pairs"
-    assert not frappe.conf.get(prep_key) and not frappe.conf.get(key)
-    batch_dt="Intercompany Material Billing Batch"
-    name=frappe.db.get_value(batch_dt,{"issuing_company":issuing,"requesting_company":requesting},"name")
-    batch=frappe.get_doc(batch_dt,name)
-    assert batch.status=="Approved" and batch.total_amount==250 and batch.approved_by==checker
-    assert not batch.sales_invoice and not batch.purchase_invoice
     # Fresh synthetic master data only, using native validated documents.
     item_key="ccpc_intercompany_recharge_review_item"
     assert not frappe.conf.get(item_key)
@@ -1547,6 +1530,32 @@ def paired_invoice_drafts(state_path):
     frappe.db.commit()
     frappe.clear_cache(user=checker)
     frappe.db.rollback()
+    return original,recharge,perpetual,accounts,customer,supplier
+
+
+def paired_invoice_drafts(state_path):
+    from datetime import datetime,timedelta
+    from unittest.mock import patch
+    from frappe.utils import getdate
+    from frappe.permissions import add_permission
+    from erpnext.setup.setup_wizard.operations.install_fixtures import get_preset_records
+    from ccpcerp.ccpc_erp import intercompany_invoice_drafts as service
+    from ccpcerp.ccpc_erp.linked_return_policy import ReturnPolicyError
+    from ccpcerp.ccpc_erp.doctype.intercompany_material_billing_batch.intercompany_material_billing_batch import IntercompanyMaterialBillingBatch
+    state=json.loads(state_path.read_text())
+    issuing,requesting=state["company"],"CI Synthetic Beta"
+    checker="ci-billing-checker@example.invalid"
+    maker="ci-billing-maker@example.invalid"
+    prep_key="ccpc_intercompany_batch_review_pairs"
+    key="ccpc_intercompany_invoice_draft_review_pairs"
+    assert not frappe.conf.get(prep_key) and not frappe.conf.get(key)
+    batch_dt="Intercompany Material Billing Batch"
+    name=frappe.db.get_value(batch_dt,{"issuing_company":issuing,"requesting_company":requesting},"name")
+    batch=frappe.get_doc(batch_dt,name)
+    assert batch.status=="Approved" and batch.total_amount==250 and batch.approved_by==checker
+    assert not batch.sales_invoice and not batch.purchase_invoice
+    item_key="ccpc_intercompany_recharge_review_item"
+    original,recharge,perpetual,accounts,customer,supplier=setup_billing_invoice_masters(state,issuing,requesting,checker)
 
     def full():
         data=snapshot()
@@ -3246,6 +3255,216 @@ def billing_desk(state_path):
     print("CCPC_BILLING_DESK_PAGE_PASS: native Page synchronization, loaded assets, maker/checker role access, unrelated role denied, financial evidence unchanged",flush=True)
 
 
+def multi_source_billing(state_path):
+    """Terminal three-withdrawal native lifecycle; previous single-source modes retained."""
+    from datetime import datetime,timedelta
+    from contextlib import ExitStack
+    from unittest.mock import patch
+    from frappe.model.workflow import apply_workflow
+    from frappe.permissions import add_permission
+    from frappe.utils import getdate,get_last_day
+    from ccpcerp.ccpc_erp.withdrawal_slip_stock import issue_withdrawal_slip
+    from ccpcerp.ccpc_erp import intercompany_billing_api as api
+    from ccpcerp.ccpc_erp import intercompany_batch_approval as approval
+    from ccpcerp.ccpc_erp import intercompany_invoice_drafts as drafts
+    from ccpcerp.ccpc_erp import intercompany_correction_request as requests
+    from ccpcerp.ccpc_erp import intercompany_correction_drafts as corrections
+    from ccpcerp.ccpc_erp import intercompany_correction_posting as posting
+    from ccpcerp.ccpc_erp.linked_return_source import _integer
+    state=json.loads(state_path.read_text())
+    issuing,requesting=state["company"],"CI Synthetic Beta"
+    issuer,preparer="ci-issuer@example.invalid","ci-preparer@example.invalid"
+    maker,checker="ci-billing-maker@example.invalid","ci-billing-checker@example.invalid"
+    batch_dt="Intercompany Material Billing Batch"
+    item_dt="Intercompany Material Billing Item"
+    request_dt="CCPC Billing Correction Request"
+    keys=("ccpc_intercompany_issue_review_pairs","ccpc_intercompany_batch_review_pairs",
+          "ccpc_intercompany_approval_review_pairs","ccpc_intercompany_invoice_draft_review_pairs",
+          "ccpc_intercompany_invoice_post_review_pairs","ccpc_intercompany_correction_review_pairs",
+          "ccpc_intercompany_correction_draft_review_pairs","ccpc_intercompany_correction_post_review_pairs")
+    item_key="ccpc_intercompany_recharge_review_item"
+    assert not any(frappe.conf.get(key) for key in (*keys,item_key,api.UI_KEY))
+    existing=frappe.get_all("Withdrawal Slip",filters={"company":issuing,"requesting_company":requesting,
+        "status":"Fully Issued"},pluck="name")
+    assert len(existing)==1 and not frappe.db.count(batch_dt)
+    first=frappe.get_doc("Withdrawal Slip",existing[0])
+    first_voucher=frappe.get_doc("Stock Entry",frappe.db.get_value("Stock Entry",
+        {"withdrawal_slip":first.name,"docstatus":1},"name"))
+    day=getdate(first_voucher.posting_date)
+    end=get_last_day(day)
+    clock=datetime.combine(end+timedelta(days=1),datetime.min.time()).replace(hour=13)
+    expected={first_voucher.items[0].name:(first.name,first_voucher.name,2,25000)}
+    def full():
+        data=snapshot()
+        for dt in (batch_dt,item_dt,"Sales Invoice","Sales Invoice Item","Purchase Invoice",
+                   "Purchase Invoice Item","Payment Ledger Entry",request_dt):
+            data[dt]=frappe.get_all(dt,fields=["*"],order_by="name")
+        return normalize(data)
+    try:
+        frappe.conf[keys[0]]=[[issuing,requesting]]
+        for qty in (1,3):
+            frappe.set_user(preparer)
+            slip=frappe.get_doc(dict(doctype="Withdrawal Slip",requestor="Synthetic multi-source requester",
+                company=issuing,requesting_company=requesting,department=first.department,
+                work_for_department=state["department"],source_warehouse=state["warehouse"],
+                physical_location="Synthetic plant",purpose="Synthetic multi-source maintenance",
+                items=[dict(item_code=state["item"],requested_qty=qty)])).insert()
+            slip=apply_workflow(slip.as_dict(),"Approve & Send to Stockroom")
+            assert slip.status=="Approved"
+            frappe.db.commit()
+            frappe.set_user(issuer)
+            slip=apply_workflow(slip.as_dict(),"Start Review")
+            slip.received_by="Synthetic multi-source receiver"
+            slip.save()
+            frappe.db.commit()
+            result=issue_withdrawal_slip(slip.name)
+            assert result["submitted"]==1
+            frappe.db.commit()
+            frappe.set_user("Administrator")
+            frappe.db.rollback()
+            voucher=frappe.get_doc("Stock Entry",result["name"])
+            assert voucher.docstatus==1 and voucher.company==issuing
+            assert getdate(voucher.posting_date)==day and len(voucher.items)==1
+            row=voucher.items[0]
+            assert row.transfer_qty==qty and _integer(row.basic_rate,100)==12500
+            assert row.withdrawal_slip_item==slip.items[0].name
+            ledger=frappe.get_all("Stock Ledger Entry",filters={"voucher_no":voucher.name,"is_cancelled":0},
+                fields=["actual_qty","stock_value_difference","company"])
+            assert len(ledger)==1 and ledger[0].company==issuing and ledger[0].actual_qty==-qty
+            assert _integer(ledger[0].stock_value_difference,100)==-qty*12500
+            gl=frappe.get_all("GL Entry",filters={"voucher_type":"Stock Entry","voucher_no":voucher.name,"is_cancelled":0},
+                fields=["company","account","debit","credit"])
+            assert all(g.company==issuing for g in gl)
+            assert sum(_integer(g.debit,100) for g in gl)==sum(_integer(g.credit,100) for g in gl)==qty*12500
+            expected[row.name]=(slip.name,voucher.name,qty,qty*12500)
+        balance=frappe.db.get_value("Bin",{"item_code":state["item"],"warehouse":state["warehouse"]},
+            ["actual_qty","valuation_rate","stock_value"],as_dict=True)
+        assert (balance.actual_qty,balance.valuation_rate,balance.stock_value)==(11,125,1375)
+        assert len(expected)==3 and sum(v[3] for v in expected.values())==75000
+        frappe.db.rollback()
+        print("CCPC_MULTI_SOURCE_ISSUES_PASS: three posted withdrawals, six units, PHP750 exact stock issue cost",flush=True)
+        frappe.reload_doc("ccpc_erp","doctype","ccpc_billing_correction_request",force=True)
+        frappe.db.commit()
+        frappe.clear_cache()
+        original,recharge,perpetual,accounts,customer,supplier=setup_billing_invoice_masters(state,issuing,requesting,checker)
+        # Native mapper rights for correction drafts, matching accepted fixture.
+        role="CCPC CI Billing Master Read Only"
+        for dt in ("Sales Invoice","Purchase Invoice"):
+            if not frappe.db.exists("Custom DocPerm",{"parent":dt,"role":role,"permlevel":0}):
+                add_permission(dt,role,0)
+            perm=frappe.db.get_value("Custom DocPerm",{"parent":dt,"role":role,"permlevel":0},"name")
+            frappe.db.set_value("Custom DocPerm",perm,"create",1)
+            rights=frappe.db.get_value("Custom DocPerm",perm,["read","create","write","submit","cancel","delete"],as_dict=True)
+            assert rights.read and rights.create and not any(rights[x] for x in ("write","submit","cancel","delete"))
+            frappe.clear_cache(doctype=dt)
+        frappe.db.commit()
+        frappe.clear_cache(user=checker)
+        for key in keys[1:]:
+            frappe.conf[key]=[[issuing,requesting]]
+        frappe.conf[item_key]=recharge.name
+        before=full()
+        frappe.db.rollback()
+        def act(actor,action,**kwargs):
+            frappe.set_user(actor)
+            try:
+                result=billing_interface_call(issuing,requesting,action,**kwargs)
+                frappe.db.commit()
+                return result
+            finally:
+                frappe.db.rollback()
+                frappe.set_user("Administrator")
+                frappe.db.rollback()
+        name=act(maker,"prepare_batch",issuing=issuing,requesting=requesting,month=str(day))["name"]
+        batch=frappe.get_doc(batch_dt,name)
+        assert batch.status=="Draft" and batch.line_count==len(batch.items)==3 and batch.total_amount==750
+        assert {row.stock_entry_detail:(row.withdrawal_slip,row.stock_entry,_integer(row.quantity),
+                _integer(row.frozen_basic_amount,100)) for row in batch.items}==expected
+        assert all(_integer(row.frozen_basic_rate,100)==12500 for row in batch.items)
+        frappe.set_user(checker)
+        try:
+            context=billing_interface_call(issuing,requesting,"get_billing_context",issuing=issuing,
+                requesting=requesting,month=str(day),actor_role="checker")
+            assert context["batch"]["total_cents"]==75000 and len(context["lines"])==3
+            assert {row["stock_entry_detail"]:(row["withdrawal_slip"],row["stock_entry"],row["quantity"],
+                row["amount_cents"]) for row in context["lines"]}==expected
+        finally:
+            frappe.db.rollback()
+            frappe.set_user("Administrator")
+            frappe.db.rollback()
+        frozen=full()
+        for dt in before:
+            if dt not in (batch_dt,item_dt):
+                assert frozen[dt]==before[dt],dt
+        frappe.db.rollback()
+        print("CCPC_MULTI_SOURCE_BATCH_PASS: all three unique source claims and authorized PHP750 context; no financial mutation",flush=True)
+        with ExitStack() as stack:
+            for module,field,value in ((approval,"now_datetime",clock),(drafts,"now_datetime",clock),
+                    (requests,"now_datetime",clock),(corrections,"nowdate",str(end)),
+                    (posting,"nowdate",str(end)),(posting,"now_datetime",clock)):
+                stack.enter_context(patch.object(module,field,return_value=value))
+            act(checker,"approve_batch",name=name)
+            batch.reload()
+            assert batch.status=="Approved" and batch.approved_by==checker and batch.review_approval_digest
+            pair=act(checker,"create_invoice_drafts",name=name)
+            links=(("Sales Invoice",pair["sales_invoice"]),("Purchase Invoice",pair["purchase_invoice"]))
+            for dt,invoice_name in links:
+                invoice=frappe.get_doc(dt,invoice_name)
+                assert invoice.docstatus==0 and invoice.grand_total==750 and len(invoice.items)==3
+                assert not invoice.update_stock and not invoice.taxes
+                for row,source in zip(invoice.items,batch.items):
+                    assert row.qty==source.quantity and row.rate==125
+                    assert row.net_amount==source.frozen_basic_amount
+                    assert row.description==drafts._description(source) and row.item_code==recharge.name
+            frappe.db.rollback()
+            assert act(checker,"post_invoices",name=name)==pair
+            for dt,invoice_name in links:
+                invoice=frappe.get_doc(dt,invoice_name)
+                assert invoice.docstatus==1 and invoice.outstanding_amount==750
+                gl=frappe.get_all("GL Entry",filters={"voucher_type":dt,"voucher_no":invoice_name,"is_cancelled":0},fields=["*"])
+                assert sum(_integer(row.debit,100) for row in gl)==sum(_integer(row.credit,100) for row in gl)==75000
+                ple=frappe.get_all("Payment Ledger Entry",filters={"voucher_type":dt,"voucher_no":invoice_name},fields=["*"])
+                assert sum(_integer(row.amount,100) for row in ple)==75000
+            invoiced=full()
+            for dt in ("Stock Ledger Entry","Bin",item_dt):
+                assert invoiced[dt]==frozen[dt],dt
+            frappe.db.rollback()
+            print("CCPC_MULTI_SOURCE_INVOICE_PASS: three rows per native invoice, exact PHP750 GL/PLE and stock unchanged",flush=True)
+            req="ci-multi-source-correction-001"
+            assert act(maker,"request_correction",name=name,request_id=req,reason="Synthetic multi-source full correction")==dict(name=req)
+            act(checker,"approve_correction",name=req)
+            notes=act(checker,"create_correction_drafts",name=req,posting_date=str(end))
+            note_links=(("Sales Invoice",pair["sales_invoice"],notes["credit_note"]),
+                        ("Purchase Invoice",pair["purchase_invoice"],notes["debit_note"]))
+            for dt,invoice_name,note_name in note_links:
+                note=frappe.get_doc(dt,note_name)
+                assert note.docstatus==0 and note.return_against==invoice_name and note.grand_total==-750
+                assert len(note.items)==3 and not note.update_stock
+                assert [row.qty for row in note.items]==[-row.quantity for row in batch.items]
+            frappe.db.rollback()
+            assert act(checker,"post_correction",name=req)==notes
+            for dt,invoice_name,note_name in note_links:
+                assert frappe.db.get_value(dt,invoice_name,"outstanding_amount")==0
+                assert frappe.db.get_value(dt,note_name,"docstatus")==1
+                ple=frappe.get_all("Payment Ledger Entry",filters={"voucher_type":dt,"voucher_no":note_name},fields=["*"])
+                assert sum(_integer(row.amount,100) for row in ple)==-75000
+                assert all(row.against_voucher_no==invoice_name and not row.delinked for row in ple)
+            corrected=full()
+            for dt in ("Stock Ledger Entry","Bin",item_dt,batch_dt):
+                assert corrected[dt]==invoiced[dt],dt
+            for dt in ("GL Entry","Payment Ledger Entry"):
+                current={row["name"]:row for row in corrected[dt]}
+                assert all(current.get(row["name"])==row for row in invoiced[dt]),dt
+            assert frappe.db.get_value(request_dt,req,"status")=="Posted"
+            frappe.db.rollback()
+            print("CCPC_MULTI_SOURCE_CORRECTION_PASS: all three lines reversed, PHP750 receivable/payable reduced to zero, original ledgers and stock preserved",flush=True)
+    finally:
+        frappe.db.rollback()
+        frappe.set_user("Administrator")
+        for key in (*keys,item_key):
+            frappe.conf.pop(key,None)
+        frappe.db.rollback()
+
+
 if __name__ == "__main__":
     import subprocess
     assert os.environ.get("GITHUB_ACTIONS") == "true"
@@ -3253,12 +3472,12 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
-    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first", "billing-desk")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"44951289706a7a2b64743591e638378555dfc883","cross-company-issue":"44951289706a7a2b64743591e638378555dfc883","billing-source":"44951289706a7a2b64743591e638378555dfc883","billing-batch":"44951289706a7a2b64743591e638378555dfc883","billing-approval":"44951289706a7a2b64743591e638378555dfc883","late-issue-fixture":"44951289706a7a2b64743591e638378555dfc883","late-issue-guard":"44951289706a7a2b64743591e638378555dfc883","invoice-drafts":"44951289706a7a2b64743591e638378555dfc883","invoice-posting":"44951289706a7a2b64743591e638378555dfc883","correction-preflight":"44951289706a7a2b64743591e638378555dfc883","correction-request":"44951289706a7a2b64743591e638378555dfc883","correction-drafts":"44951289706a7a2b64743591e638378555dfc883","correction-posting":"44951289706a7a2b64743591e638378555dfc883","payment-first":"44951289706a7a2b64743591e638378555dfc883","billing-desk":"44951289706a7a2b64743591e638378555dfc883"}[mode])
+    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first", "billing-desk", "multi-source")
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"44951289706a7a2b64743591e638378555dfc883","cross-company-issue":"44951289706a7a2b64743591e638378555dfc883","billing-source":"44951289706a7a2b64743591e638378555dfc883","billing-batch":"44951289706a7a2b64743591e638378555dfc883","billing-approval":"44951289706a7a2b64743591e638378555dfc883","late-issue-fixture":"44951289706a7a2b64743591e638378555dfc883","late-issue-guard":"44951289706a7a2b64743591e638378555dfc883","invoice-drafts":"44951289706a7a2b64743591e638378555dfc883","invoice-posting":"44951289706a7a2b64743591e638378555dfc883","correction-preflight":"44951289706a7a2b64743591e638378555dfc883","correction-request":"44951289706a7a2b64743591e638378555dfc883","correction-drafts":"44951289706a7a2b64743591e638378555dfc883","correction-posting":"44951289706a7a2b64743591e638378555dfc883","payment-first":"44951289706a7a2b64743591e638378555dfc883","billing-desk":"44951289706a7a2b64743591e638378555dfc883","multi-source":"44951289706a7a2b64743591e638378555dfc883"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
     try:
-        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting,"correction-preflight":billing_correction_preflight,"correction-request":correction_request,"correction-drafts":correction_drafts,"correction-posting":correction_posting,"payment-first":payment_first_correction,"billing-desk":billing_desk}[mode](state_path)
+        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting,"correction-preflight":billing_correction_preflight,"correction-request":correction_request,"correction-drafts":correction_drafts,"correction-posting":correction_posting,"payment-first":payment_first_correction,"billing-desk":billing_desk,"multi-source":multi_source_billing}[mode](state_path)
     finally:
         frappe.destroy()
