@@ -2574,6 +2574,35 @@ def native_repost_rehearsal(company,day,dt,name,*,worker=False):
             frappe.flags.through_repost_accounting_ledger=False
         assert frappe.db.get_value(legacy.doctype,legacy.name,"status")=="Failed"
         assert all(frappe.get_all(table,fields=["*"],order_by="name")==rows for table,rows in before.items())
+        # A legacy native Payment Ledger job can already exist before the guard.
+        # Use actual Frappe execute_job dispatch, not a mocked worker or ledger.
+        from frappe.utils.background_jobs import execute_job
+        native_method=guard._PAYMENT_REPOST_METHOD
+        with patch.object(guard,"_guard_vouchers",return_value=None):
+            legacy_payment=frappe.get_doc(dict(doctype="Repost Payment Ledger",company=company,
+                posting_date=day,add_manually=1,repost_vouchers=[voucher.copy()])).insert()
+        frappe.db.set_value(legacy_payment.doctype,legacy_payment.name,{"docstatus":1,"repost_status":"Queued"})
+        frappe.db.set_value("Repost Payment Ledger Items",legacy_payment.repost_vouchers[0].name,"docstatus",1)
+        assert "ccpcerp.ccpc_erp.intercompany_repost_guard.protect_repost_background_job" in frappe.get_hooks("before_job")
+        try:
+            execute_job(site=SITE,method=native_method,event=None,job_name="ci-legacy-payment-repost",
+                        kwargs={"docname":legacy_payment.name},user="Administrator",is_async=False)
+        except frappe.ValidationError as exc:
+            assert reason in str(exc)
+        else:
+            raise AssertionError("Legacy payment repost dispatch bypassed protection")
+        assert frappe.db.get_value(legacy_payment.doctype,legacy_payment.name,"repost_status")=="Queued"
+        assert all(frappe.get_all(table,fields=["*"],order_by="name")==rows for table,rows in before.items())
+        endpoint=frappe.override_whitelisted_method(native_method)
+        assert endpoint=="ccpcerp.ccpc_erp.intercompany_repost_guard.start_payment_ledger_repost"
+        try:
+            frappe.call(endpoint,docname=legacy_payment.name)
+        except frappe.ValidationError as exc:
+            assert reason in str(exc)
+        else:
+            raise AssertionError("Direct payment repost endpoint bypassed protection")
+        assert frappe.db.get_value(legacy_payment.doctype,legacy_payment.name,"repost_status")=="Queued"
+        assert all(frappe.get_all(table,fields=["*"],order_by="name")==rows for table,rows in before.items())
 
 
 def correction_posting(state_path):
@@ -2750,6 +2779,7 @@ def correction_posting(state_path):
                     assert full()==before
                     frappe.db.rollback()
             print("CCPC_NATIVE_REPOST_ORIGINALS_PASS: original invoices and linked payment/journal native requests and accounting worker rejected",flush=True)
+            print("CCPC_LEGACY_PAYMENT_REPOST_ORIGINALS_PASS: six legacy jobs and direct endpoint calls denied without changing ledgers",flush=True)
             original_submit=posting._submit
             def injected(note,req):
                 if note.doctype=="Purchase Invoice":
@@ -2832,6 +2862,7 @@ def correction_posting(state_path):
                 assert full()==after
                 frappe.db.rollback()
             print("CCPC_NATIVE_REPOST_NOTES_PASS: submitted correction note native repost requests and accounting worker rejected",flush=True)
+            print("CCPC_LEGACY_PAYMENT_REPOST_NOTES_PASS: two legacy jobs and direct endpoint calls denied without changing ledgers",flush=True)
             for invoice,original,note in links:
                 def cancel():
                     d=frappe.get_doc(invoice,note)
@@ -3016,7 +3047,7 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
     assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"58d98edfe136cdb46d93818a3e622a13c9e7b151","cross-company-issue":"58d98edfe136cdb46d93818a3e622a13c9e7b151","billing-source":"58d98edfe136cdb46d93818a3e622a13c9e7b151","billing-batch":"58d98edfe136cdb46d93818a3e622a13c9e7b151","billing-approval":"58d98edfe136cdb46d93818a3e622a13c9e7b151","late-issue-fixture":"58d98edfe136cdb46d93818a3e622a13c9e7b151","late-issue-guard":"58d98edfe136cdb46d93818a3e622a13c9e7b151","invoice-drafts":"58d98edfe136cdb46d93818a3e622a13c9e7b151","invoice-posting":"58d98edfe136cdb46d93818a3e622a13c9e7b151","correction-preflight":"58d98edfe136cdb46d93818a3e622a13c9e7b151","correction-request":"58d98edfe136cdb46d93818a3e622a13c9e7b151","correction-drafts":"58d98edfe136cdb46d93818a3e622a13c9e7b151","correction-posting":"58d98edfe136cdb46d93818a3e622a13c9e7b151","payment-first":"58d98edfe136cdb46d93818a3e622a13c9e7b151"}[mode])
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"a065541dd7b8fe16dab578b745333c6ee16675e4","cross-company-issue":"a065541dd7b8fe16dab578b745333c6ee16675e4","billing-source":"a065541dd7b8fe16dab578b745333c6ee16675e4","billing-batch":"a065541dd7b8fe16dab578b745333c6ee16675e4","billing-approval":"a065541dd7b8fe16dab578b745333c6ee16675e4","late-issue-fixture":"a065541dd7b8fe16dab578b745333c6ee16675e4","late-issue-guard":"a065541dd7b8fe16dab578b745333c6ee16675e4","invoice-drafts":"a065541dd7b8fe16dab578b745333c6ee16675e4","invoice-posting":"a065541dd7b8fe16dab578b745333c6ee16675e4","correction-preflight":"a065541dd7b8fe16dab578b745333c6ee16675e4","correction-request":"a065541dd7b8fe16dab578b745333c6ee16675e4","correction-drafts":"a065541dd7b8fe16dab578b745333c6ee16675e4","correction-posting":"a065541dd7b8fe16dab578b745333c6ee16675e4","payment-first":"a065541dd7b8fe16dab578b745333c6ee16675e4"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
