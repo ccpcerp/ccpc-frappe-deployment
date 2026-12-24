@@ -2479,6 +2479,25 @@ def correction_posting(state_path):
     day=getdate(batch.period_end)
     links=(("Sales Invoice",doc.sales_invoice,doc.credit_note),("Purchase Invoice",doc.purchase_invoice,doc.debit_note))
     cash=native_correction_cash_accounts((issuing,requesting))
+    # Native setup wizard Party Type presets are required by Journal Entry
+    # validate_party. This disposable restored site was not wizard-initialized.
+    from erpnext.setup.setup_wizard.operations.install_fixtures import get_preset_records
+    expected_party_types={"Customer":"Receivable","Supplier":"Payable"}
+    party_presets={row["party_type"]:row for row in get_preset_records("Philippines")
+                   if row.get("doctype")=="Party Type" and row.get("party_type") in expected_party_types}
+    assert set(party_presets)==set(expected_party_types)
+    for party_type,account_type in expected_party_types.items():
+        assert party_presets[party_type]["account_type"]==account_type
+        existing=frappe.db.get_value("Party Type",party_type,"name")
+        if not existing:
+            frappe.get_doc(party_presets[party_type]).insert()
+            print("CCPC_JOURNAL_PARTY_TYPE_PRESET_CREATED:"+party_type,flush=True)
+        else:
+            print("CCPC_JOURNAL_PARTY_TYPE_PRESET_EXISTING:"+party_type,flush=True)
+        assert frappe.db.get_value("Party Type",party_type,"account_type")==account_type
+    frappe.db.commit()
+    frappe.clear_cache()
+    print("CCPC_JOURNAL_NATIVE_PARTY_TYPES_PASS",flush=True)
     from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
     payment_drafts=[]
     journal_drafts=[]
