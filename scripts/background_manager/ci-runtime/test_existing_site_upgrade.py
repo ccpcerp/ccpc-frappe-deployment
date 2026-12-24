@@ -989,7 +989,7 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
     assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"7ddc8f48851104b4d52d916289e3bfd09fa48733","cross-company-issue":"7ddc8f48851104b4d52d916289e3bfd09fa48733","billing-source":"7ddc8f48851104b4d52d916289e3bfd09fa48733","billing-batch":"7ddc8f48851104b4d52d916289e3bfd09fa48733"}[mode])
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"7ab261f1c16a56c0fa02f1d307fdef5013e299ee","cross-company-issue":"7ab261f1c16a56c0fa02f1d307fdef5013e299ee","billing-source":"7ab261f1c16a56c0fa02f1d307fdef5013e299ee","billing-batch":"7ab261f1c16a56c0fa02f1d307fdef5013e299ee"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
