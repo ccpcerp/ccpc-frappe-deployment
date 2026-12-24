@@ -2535,10 +2535,10 @@ finally:
                             upgrade_stage("late-issue-guard",("CCPC_APPROVED_MONTH_LATE_ISSUE_PASS:",))
                             upgrade_stage("invoice-drafts",("CCPC_PAIRED_INVOICE_DRAFTS_PASS:",))
                             upgrade_stage("invoice-posting",("CCPC_PAIRED_INVOICE_POSTING_PASS:","CCPC_PAIRED_PAYMENT_LEDGER_EXACT_PASS:","CCPC_PAIRED_POSTING_CONCURRENCY_PASS:","CCPC_POST_RACE_LOCK_OBSERVED","CCPC_POST_RACE_LOSER_AND_RETRY_REJECTED"))
-                            upgrade_stage("correction-preflight",("CCPC_BILLING_CORRECTION_PREFLIGHT_PASS:",))
+                            upgrade_stage("correction-preflight",("CCPC_BILLING_CORRECTION_PREFLIGHT_PASS:","CCPC_NATIVE_PAYMENT_PREFLIGHT_PASS:"))
                             upgrade_stage("correction-request",("CCPC_BILLING_CORRECTION_APPROVAL_PASS:","CCPC_CORRECTION_REQUEST_CAUGHT_FAILURE_ROLLBACK_PASS","CCPC_CORRECTION_REQUEST_RACE_LOCK_OBSERVED","CCPC_CORRECTION_REQUEST_CONCURRENCY_PASS","CCPC_CORRECTION_REQUEST_DISTINCT_USER_PASS","CCPC_CORRECTION_APPROVAL_RACE_LOCK_OBSERVED","CCPC_CORRECTION_APPROVAL_CONCURRENCY_PASS","CCPC_CORRECTION_APPROVAL_DISTINCT_USER_PASS"))
                             upgrade_stage("correction-drafts",("CCPC_PAIRED_CORRECTION_DRAFTS_PASS:",))
-                            upgrade_stage("correction-posting",("CCPC_PAIRED_CORRECTION_POSTING_PASS:","CCPC_CORRECTION_POSTING_RACE_LOCK_OBSERVED","CCPC_CORRECTION_POSTING_CONCURRENCY_PASS","CCPC_CORRECTION_POSTING_DISTINCT_USER_PASS","CCPC_POPULATED_CORRECTION_SCHEMA_SYNC_PASS:"))
+                            upgrade_stage("correction-posting",("CCPC_PAIRED_CORRECTION_POSTING_PASS:","CCPC_CORRECTION_POSTING_RACE_LOCK_OBSERVED","CCPC_CORRECTION_POSTING_CONCURRENCY_PASS","CCPC_CORRECTION_POSTING_DISTINCT_USER_PASS","CCPC_POPULATED_CORRECTION_SCHEMA_SYNC_PASS:","CCPC_NATIVE_PAYMENT_AFTER_DRAFT_PASS:"))
                         finally:
                             subprocess.run(git+["switch","--detach",new],check=True,timeout=30)
                         need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==new,"Accepted candidate not restored")
