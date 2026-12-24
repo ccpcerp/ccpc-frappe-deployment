@@ -1734,6 +1734,57 @@ def paired_invoice_posting(state_path):
         frappe.db.rollback()
 
 
+def native_correction_cash_accounts(companies):
+    """Synthetic cash accounts only; create before financial snapshot."""
+    accounts={}
+    for company in companies:
+        cash=frappe.db.get_value("Account",{"company":company,"account_type":"Cash",
+            "is_group":0,"disabled":0,"account_currency":"PHP"},"name")
+        if not cash:
+            parent=frappe.db.get_value("Account",{"company":company,"root_type":"Asset",
+                "is_group":1,"disabled":0},"name")
+            assert parent
+            cash=frappe.get_doc(dict(doctype="Account",company=company,
+                account_name="CI Correction Cash",parent_account=parent,
+                account_type="Cash",account_currency="PHP",is_group=0)).insert().name
+        accounts[company]=cash
+    frappe.db.commit()
+    return accounts
+
+
+def native_correction_payment(invoice,amount,cash):
+    """Real ERPNext Payment Entry and allocation, no fabricated ledger rows."""
+    from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+    from frappe.utils import getdate
+    assert frappe.session.user=="Administrator"
+    day=getdate(invoice.posting_date)
+    pe=get_payment_entry(invoice.doctype,invoice.name,party_amount=amount,bank_account=cash,
+                         reference_date=day)
+    pe.posting_date=day
+    pe.reference_no="CI-CORRECTION-PAYMENT"
+    pe.reference_date=day
+    assert pe.company==invoice.company and pe.paid_amount==pe.received_amount==amount
+    assert len(pe.references)==1 and pe.references[0].reference_doctype==invoice.doctype
+    assert pe.references[0].reference_name==invoice.name and pe.references[0].allocated_amount==amount
+    pe.insert()
+    pe.submit()
+    assert pe.docstatus==1
+    assert frappe.db.get_value(invoice.doctype,invoice.name,"outstanding_amount")==250-amount
+    gl=frappe.get_all("GL Entry",filters={"voucher_type":"Payment Entry","voucher_no":pe.name},
+                      fields=["account","debit","credit","company","is_cancelled"])
+    party_account=invoice.debit_to if invoice.doctype=="Sales Invoice" else invoice.credit_to
+    expected={cash:(amount,0),party_account:(0,amount)} if invoice.doctype=="Sales Invoice" else {
+              cash:(0,amount),party_account:(amount,0)}
+    assert len(gl)==2 and all(row.company==invoice.company and not row.is_cancelled for row in gl)
+    assert {row.account:(row.debit,row.credit) for row in gl}==expected
+    ple=frappe.get_all("Payment Ledger Entry",filters={"voucher_type":"Payment Entry","voucher_no":pe.name},
+                       fields=["*"])
+    assert len(ple)==1 and ple[0].company==invoice.company and ple[0].account==party_account
+    assert ple[0].against_voucher_type==invoice.doctype and ple[0].against_voucher_no==invoice.name
+    assert ple[0].amount==ple[0].amount_in_account_currency==-amount and not ple[0].delinked
+    return pe.name
+
+
 def billing_correction_preflight(state_path):
     from datetime import datetime,timedelta
     from unittest.mock import patch
@@ -1759,12 +1810,13 @@ def billing_correction_preflight(state_path):
     sales=frappe.get_doc("Sales Invoice",batch.sales_invoice)
     purchase=frappe.get_doc("Purchase Invoice",batch.purchase_invoice)
     assert sales.docstatus==purchase.docstatus==1
+    cash=native_correction_cash_accounts((issuing,requesting))
     def full():
         data=snapshot()
         for dt in ("CCPC Material Return","CCPC Material Return Reversal",batch_dt,
                    "Intercompany Material Billing Item","Sales Invoice","Sales Invoice Item",
                    "Purchase Invoice","Purchase Invoice Item","Payment Ledger Entry",
-                   "Sales Taxes and Charges","Purchase Taxes and Charges"):
+                   "Sales Taxes and Charges","Purchase Taxes and Charges","Payment Entry","Payment Entry Reference"):
             data[dt]=frappe.get_all(dt,fields=["*"],order_by="name")
         return normalize(data)
     before=full()
@@ -1818,6 +1870,26 @@ def billing_correction_preflight(state_path):
                     {"against_voucher_type":"Sales Invoice","against_voucher_no":sales.name},update_modified=False))
             denied(read,checker,ReturnPolicyError,"Prior credit or debit note history",
                 lambda:frappe.db.set_value("Sales Invoice",sales.name,"return_against",sales.name,update_modified=False))
+            # Actual partial and full payments on each original; rollback the
+            # synthetic payment after observing native correction rejection.
+            for original in (sales,purchase):
+                for amount in (125,250):
+                    try:
+                        native_correction_payment(original,amount,cash[original.company])
+                        frappe.set_user(checker)
+                        try:
+                            read()
+                        except ReturnPolicyError as exc:
+                            assert "completely unpaid" in str(exc)
+                        else:
+                            raise AssertionError("Actual paid invoice accepted for full correction")
+                    finally:
+                        frappe.db.rollback()
+                        frappe.set_user("Administrator")
+                        frappe.db.rollback()
+                    assert full()==before
+                    frappe.db.rollback()
+            print("CCPC_NATIVE_PAYMENT_PREFLIGHT_PASS: actual partial and full payments on both original invoices rejected, exact GL/PLE and rollback",flush=True)
             frappe.set_user(checker)
             try:
                 context=read()
@@ -2265,11 +2337,12 @@ def correction_posting(state_path):
     batch=frappe.get_doc("Intercompany Material Billing Batch",doc.billing_batch)
     day=getdate(batch.period_end)
     links=(("Sales Invoice",doc.sales_invoice,doc.credit_note),("Purchase Invoice",doc.purchase_invoice,doc.debit_note))
+    cash=native_correction_cash_accounts((issuing,requesting))
     def full():
         data=snapshot()
         for table in (dt,"Intercompany Material Billing Batch","Intercompany Material Billing Item",
                       "Sales Invoice","Sales Invoice Item","Purchase Invoice","Purchase Invoice Item",
-                      "Payment Ledger Entry","Sales Taxes and Charges","Purchase Taxes and Charges"):
+                      "Payment Ledger Entry","Sales Taxes and Charges","Purchase Taxes and Charges","Payment Entry","Payment Entry Reference"):
             data[table]=frappe.get_all(table,fields=["*"],order_by="name")
         return normalize(data)
     before=full()
@@ -2311,6 +2384,25 @@ def correction_posting(state_path):
                 lambda:frappe.db.set_value("Sales Invoice",doc.sales_invoice,"outstanding_amount",125,update_modified=False))
             denied(submit,checker,ReturnPolicyError,"header mismatch",before,
                 lambda:frappe.db.set_value("Sales Invoice",doc.credit_note,"update_stock",1,update_modified=False))
+            for invoice_type,original_name,note_name in links:
+                original=frappe.get_doc(invoice_type,original_name)
+                try:
+                    native_correction_payment(original,125,cash[original.company])
+                    frappe.set_user(checker)
+                    try:
+                        submit()
+                    except ReturnPolicyError as exc:
+                        assert "completely unpaid" in str(exc)
+                    else:
+                        raise AssertionError("Correction posted against actually paid invoice")
+                    assert frappe.db.get_value(invoice_type,note_name,"docstatus")==0
+                finally:
+                    frappe.db.rollback()
+                    frappe.set_user("Administrator")
+                    frappe.db.rollback()
+                assert full()==before
+                frappe.db.rollback()
+            print("CCPC_NATIVE_PAYMENT_AFTER_DRAFT_PASS: actual payment on either original blocks correction posting; both notes and ledgers unchanged after rollback",flush=True)
             original_submit=posting._submit
             def injected(note,req):
                 if note.doctype=="Purchase Invoice":
