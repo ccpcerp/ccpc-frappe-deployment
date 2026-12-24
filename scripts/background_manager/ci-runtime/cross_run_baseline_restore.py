@@ -2520,7 +2520,7 @@ finally:
                         # Evaluate the new intercompany authority module on the
                         # isolated upgrade database; never enable billing or
                         # cross-company issuance in the accepted release.
-                        authority="7ddc8f48851104b4d52d916289e3bfd09fa48733"
+                        authority="7ab261f1c16a56c0fa02f1d307fdef5013e299ee"
                         need(not subprocess.check_output(git+["status","--porcelain"],text=True).strip(),"Disposable app checkout is not clean")
                         subprocess.run(git+["fetch","--no-tags","--depth=1","https://github.com/ccpcerp/ccpcerp.git",authority],check=True,timeout=90)
                         need(subprocess.check_output(git+["rev-parse","FETCH_HEAD"],text=True).strip()==authority,"Billing authority pin mismatch")
