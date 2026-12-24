@@ -859,6 +859,106 @@ def billing_source(state_path):
     print("CCPC_BILLING_SOURCE_EVIDENCE_PASS: PHP250 original ledger cost, 12 negative checks, no financial or claim writes",flush=True)
 
 
+def billing_interface_call(scope_issuing,scope_requesting,action,**kwargs):
+    """Exercise actual public wrapper without changing the native service tests."""
+    from ccpcerp.ccpc_erp import intercompany_billing_api as api
+    assert not frappe.conf.get(api.UI_KEY)
+    frappe.conf[api.UI_KEY]=[[scope_issuing,scope_requesting]]
+    try:
+        result=getattr(api,action)(**kwargs)
+        print("CCPC_BILLING_API_ACTION_PASS:"+action,flush=True)
+        return result
+    finally:
+        frappe.conf.pop(api.UI_KEY,None)
+
+
+def billing_interface_context_rehearsal(issuing,requesting,batch):
+    from ccpcerp.ccpc_erp import intercompany_billing_api as api
+    from frappe.handler import execute_cmd
+    from werkzeug.test import EnvironBuilder
+    from werkzeug.wrappers import Request
+    from frappe.utils import getdate
+    assert not frappe.conf.get(api.UI_KEY)
+    assert not hasattr(frappe.local,"job")
+    prefix="ccpcerp.ccpc_erp.intercompany_billing_api."
+    actions=("get_billing_context","prepare_batch","approve_batch","create_invoice_drafts",
+             "post_invoices","request_correction","approve_correction","create_correction_drafts","post_correction")
+    for action in actions:
+        fn=getattr(api,action)
+        assert fn in frappe.whitelisted and fn not in frappe.guest_methods
+        assert frappe.allowed_http_methods_for_whitelisted_func[fn]==["POST"]
+    args=dict(issuing=issuing,requesting=requesting,month=str(getdate(batch.billing_month)),actor_role="checker")
+    old_request=getattr(frappe.local,"request",None)
+    old_form=getattr(frappe.local,"form_dict",None)
+    def call(method,actor,values):
+        frappe.set_user(actor)
+        frappe.local.request=Request(EnvironBuilder(method=method).get_environ())
+        frappe.local.form_dict=frappe._dict(values)
+        return execute_cmd(prefix+"get_billing_context")
+    def denied(method,actor,values):
+        try:
+            call(method,actor,values)
+        except frappe.PermissionError:
+            pass
+        else:
+            raise AssertionError("Unauthorized billing context accepted")
+        finally:
+            frappe.db.rollback()
+    try:
+        checker="ci-billing-checker@example.invalid"
+        maker="ci-billing-maker@example.invalid"
+        denied("POST",checker,args)
+        frappe.conf[api.UI_KEY]=[[issuing,requesting]]
+        denied("GET",checker,args)
+        denied("POST","Administrator",args)
+        denied("POST",maker,args)
+        denied("POST",checker,dict(args,issuing=requesting,requesting=issuing))
+        result=call("POST",checker,args)
+        assert result["currency"]=="PHP" and result["batch"]["name"]==batch.name
+        assert result["batch"]["status"]=="Invoiced" and result["batch"]["total_cents"]==25000
+        assert result["batch"]["sales_invoice"]==batch.sales_invoice
+        assert result["correction"]["status"]=="Drafted" and result["correction"]["amount_cents"]==25000
+        assert "review_approval_digest" not in result["batch"] and "request_digest" not in result["correction"]
+        frappe.db.rollback()
+        maker_context=call("POST",maker,dict(args,actor_role="preparer"))
+        assert maker_context==result
+        frappe.db.rollback()
+        # All write wrappers must be default-disabled even with legitimate actor.
+        frappe.conf.pop(api.UI_KEY,None)
+        checks=(("prepare_batch",maker,dict(issuing=issuing,requesting=requesting,month=args["month"])),
+                ("approve_batch",checker,dict(name=batch.name)),
+                ("create_invoice_drafts",checker,dict(name=batch.name)),
+                ("post_invoices",checker,dict(name=batch.name)),
+                ("request_correction",maker,dict(name=batch.name,request_id="ci-ui-denied-001",reason="Synthetic denied request")),
+                ("approve_correction",checker,dict(name=result["correction"]["name"])),
+                ("create_correction_drafts",checker,dict(name=result["correction"]["name"],posting_date=args["month"])),
+                ("post_correction",checker,dict(name=result["correction"]["name"])))
+        for action,actor,values in checks:
+            frappe.set_user(actor)
+            try:
+                getattr(api,action)(**values)
+            except frappe.PermissionError as exc:
+                assert "interface review is disabled" in str(exc)
+            else:
+                raise AssertionError("Default-disabled billing action accepted")
+            finally:
+                frappe.db.rollback()
+        print("CCPC_BILLING_API_CONTEXT_PASS: POST-only handler, two authorized roles, five denied contexts and eight default-disabled actions",flush=True)
+    finally:
+        frappe.db.rollback()
+        frappe.set_user("Administrator")
+        frappe.conf.pop(api.UI_KEY,None)
+        if old_request is None:
+            frappe.local.pop("request",None)
+        else:
+            frappe.local.request=old_request
+        if old_form is None:
+            frappe.local.pop("form_dict",None)
+        else:
+            frappe.local.form_dict=old_form
+        frappe.db.rollback()
+
+
 def billing_batch(state_path):
     from frappe.utils import getdate, get_first_day, get_last_day, add_months
     from ccpcerp.ccpc_erp.intercompany_batch_prepare import prepare_monthly_batch
@@ -916,7 +1016,7 @@ def billing_batch(state_path):
         denied(direct_insert,"Administrator",frappe.PermissionError,"billing",before)
         frappe.set_user(maker)
         try:
-            name=prepare_monthly_batch(issuing,requesting,day)
+            name=billing_interface_call(issuing,requesting,"prepare_batch",issuing=issuing,requesting=requesting,month=str(day))["name"]
             # Roll back first attempt to prove the draft and claim are atomic.
             assert frappe.db.count(batch_dt)==frappe.db.count(item_dt)==1
             frappe.db.rollback()
@@ -935,7 +1035,7 @@ def billing_batch(state_path):
         competitor=None
         frappe.set_user(maker)
         try:
-            name=prepare_monthly_batch(issuing,requesting,day)
+            name=billing_interface_call(issuing,requesting,"prepare_batch",issuing=issuing,requesting=requesting,month=str(day))["name"]
             competitor=subprocess.Popen([sys.executable,"-B","-c",race_code,SITE,DB,peer,issuing,requesting,str(day)],
                 stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
             connection=None
@@ -1122,7 +1222,8 @@ def billing_approval(state_path):
             frappe.db.rollback()
             frappe.set_user(checker)
             try:
-                committed=approve()
+                assert billing_interface_call(issuing,requesting,"approve_batch",name=name)==dict(name=name,status="Approved")
+                committed=frappe.db.get_value(batch_dt,name,"review_approval_digest")
                 assert committed==digest
                 frappe.db.commit()
             finally:
@@ -1466,7 +1567,7 @@ def paired_invoice_drafts(state_path):
                 frappe.db.rollback()
             frappe.set_user(checker)
             try:
-                result=create()
+                result=billing_interface_call(issuing,requesting,"create_invoice_drafts",name=name)
                 frappe.db.commit()
             finally:
                 frappe.db.rollback()
@@ -1627,7 +1728,7 @@ def paired_invoice_posting(state_path):
             competitor=None
             frappe.set_user(checker)
             try:
-                assert submit()==dict(sales_invoice=sales_name,purchase_invoice=purchase_name)
+                assert billing_interface_call(issuing,requesting,"post_invoices",name=name)==dict(sales_invoice=sales_name,purchase_invoice=purchase_name)
                 competitor=subprocess.Popen([sys.executable,"-B","-c",race_code,SITE,DB,checker,issuing,requesting,
                     name,sales_name,purchase_name,after_close.isoformat()],
                     stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
@@ -2052,7 +2153,7 @@ def correction_request(state_path):
         denied(lambda:request_billing_correction(name,req_id,"short"),maker,ReturnPolicyError,"reason",before)
         frappe.set_user(maker)
         try:
-            assert request()==req_id
+            assert billing_interface_call(issuing,requesting,"request_correction",name=name,request_id=req_id,reason=reason)==dict(name=req_id)
             assert frappe.db.count(REQUEST)==1
             frappe.db.rollback()
         finally:
@@ -2085,7 +2186,7 @@ def correction_request(state_path):
         clock=datetime.combine(day+timedelta(days=1),datetime.min.time()).replace(hour=13)
         frappe.set_user(maker)
         try:
-            assert request()==req_id
+            assert billing_interface_call(issuing,requesting,"request_correction",name=name,request_id=req_id,reason=reason)==dict(name=req_id)
             commit_correction_race("REQUEST","ci-billing-both@example.invalid",issuing,requesting,name,req_id,clock,day)
         finally:
             frappe.db.rollback()
@@ -2151,7 +2252,8 @@ def correction_request(state_path):
             frappe.db.rollback()
             frappe.set_user(checker)
             try:
-                digest=approve()
+                assert billing_interface_call(issuing,requesting,"approve_correction",name=req_id)==dict(name=req_id,status="Approved")
+                digest=frappe.db.get_value(REQUEST,req_id,"approval_digest")
                 commit_correction_race("APPROVAL","ci-billing-both@example.invalid",issuing,requesting,name,req_id,after_close,day)
             finally:
                 frappe.db.rollback()
@@ -2276,7 +2378,7 @@ def correction_drafts(state_path):
             frappe.db.rollback()
             frappe.set_user(checker)
             try:
-                result=create()
+                result=billing_interface_call(issuing,requesting,"create_correction_drafts",name=request,posting_date=str(day))
                 frappe.db.commit()
             finally:
                 frappe.db.rollback()
@@ -2672,6 +2774,9 @@ def correction_posting(state_path):
         return normalize(data)
     before=full()
     frappe.db.rollback()
+    billing_interface_context_rehearsal(issuing,requesting,batch)
+    assert full()==before
+    frappe.db.rollback()
     keys=("ccpc_intercompany_batch_review_pairs","ccpc_intercompany_invoice_draft_review_pairs",
           "ccpc_intercompany_correction_review_pairs","ccpc_intercompany_correction_draft_review_pairs",
           "ccpc_intercompany_correction_post_review_pairs","ccpc_intercompany_recharge_review_item")
@@ -2808,7 +2913,7 @@ def correction_posting(state_path):
             journal_peers=[]
             frappe.set_user(checker)
             try:
-                result=submit()
+                result=billing_interface_call(issuing,requesting,"post_correction",name=request)
                 assert result==dict(credit_note=doc.credit_note,debit_note=doc.debit_note)
                 for invoice_type,original_name,payment_name in payment_drafts:
                     peer=start_native_payment_race(invoice_type,original_name,payment_name)
@@ -3047,7 +3152,7 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
     assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"a065541dd7b8fe16dab578b745333c6ee16675e4","cross-company-issue":"a065541dd7b8fe16dab578b745333c6ee16675e4","billing-source":"a065541dd7b8fe16dab578b745333c6ee16675e4","billing-batch":"a065541dd7b8fe16dab578b745333c6ee16675e4","billing-approval":"a065541dd7b8fe16dab578b745333c6ee16675e4","late-issue-fixture":"a065541dd7b8fe16dab578b745333c6ee16675e4","late-issue-guard":"a065541dd7b8fe16dab578b745333c6ee16675e4","invoice-drafts":"a065541dd7b8fe16dab578b745333c6ee16675e4","invoice-posting":"a065541dd7b8fe16dab578b745333c6ee16675e4","correction-preflight":"a065541dd7b8fe16dab578b745333c6ee16675e4","correction-request":"a065541dd7b8fe16dab578b745333c6ee16675e4","correction-drafts":"a065541dd7b8fe16dab578b745333c6ee16675e4","correction-posting":"a065541dd7b8fe16dab578b745333c6ee16675e4","payment-first":"a065541dd7b8fe16dab578b745333c6ee16675e4"}[mode])
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"ac8d01e2b5112827104ab555ce7344683b46e370","cross-company-issue":"ac8d01e2b5112827104ab555ce7344683b46e370","billing-source":"ac8d01e2b5112827104ab555ce7344683b46e370","billing-batch":"ac8d01e2b5112827104ab555ce7344683b46e370","billing-approval":"ac8d01e2b5112827104ab555ce7344683b46e370","late-issue-fixture":"ac8d01e2b5112827104ab555ce7344683b46e370","late-issue-guard":"ac8d01e2b5112827104ab555ce7344683b46e370","invoice-drafts":"ac8d01e2b5112827104ab555ce7344683b46e370","invoice-posting":"ac8d01e2b5112827104ab555ce7344683b46e370","correction-preflight":"ac8d01e2b5112827104ab555ce7344683b46e370","correction-request":"ac8d01e2b5112827104ab555ce7344683b46e370","correction-drafts":"ac8d01e2b5112827104ab555ce7344683b46e370","correction-posting":"ac8d01e2b5112827104ab555ce7344683b46e370","payment-first":"ac8d01e2b5112827104ab555ce7344683b46e370"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
