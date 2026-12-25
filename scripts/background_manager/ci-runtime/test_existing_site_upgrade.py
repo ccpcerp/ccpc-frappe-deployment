@@ -3562,6 +3562,72 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False,fractional=Fal
                 frappe.db.rollback()
             print("CCPC_CONFIG_DRIFT_PASS:"+action+": eight reason-specific denials and exact rollback",flush=True)
 
+        def committed_predraft_denials(action,name):
+            """Commit invalid synthetic masters before a fresh checker transaction.
+            The application must reject the action without writing financial rows.
+            Restore the exact prior fixture values in a separate transaction.
+            """
+            from ccpcerp.ccpc_erp.linked_return_policy import ReturnPolicyError
+            def masters():
+                return normalize({dt:frappe.get_all(dt,fields=["*"],order_by="name") for dt in
+                    ("Item","Company","Account","Cost Center","Customer","Supplier","Party Account")})
+            baseline=full()
+            master_baseline=masters()
+            customer_account=frappe.db.get_value("Party Account",{"parent":customer,"parenttype":"Customer",
+                "company":issuing},"name")
+            assert customer_account
+            cases=[
+                ("disabled-recharge","Item",second_recharge.name,"disabled",1,"enabled non-stock"),
+                ("disabled-income-account","Account",accounts[issuing]["6050"],"disabled",1,"enabled PHP ledger"),
+                ("disabled-customer","Customer",customer,"disabled",1,"Exactly one enabled internal invoice party required"),
+                ("disabled-supplier","Supplier",supplier,"disabled",1,"Exactly one enabled internal invoice party required"),
+                ("changed-party-account","Party Account",customer_account,"account",accounts[issuing]["2121"],"Internal party account mismatch"),
+            ]
+            if action=="create_correction_drafts":
+                cases.append(("changed-cost-center","Company",requesting,"cost_center",alternate_center,"row mismatch: cost_center"))
+            frappe.db.rollback()
+            for label,dt,record,field,value,reason in cases:
+                previous=frappe.db.get_value(dt,record,field)
+                assert previous!=value,label
+                frappe.db.rollback()
+                try:
+                    frappe.db.set_value(dt,record,field,value,update_modified=False)
+                    frappe.db.commit()
+                    frappe.clear_cache()
+                    assert frappe.db.get_value(dt,record,field)==value,label
+                    changed_masters=masters()
+                    assert changed_masters!=master_baseline,label
+                    frappe.db.rollback()
+                    frappe.set_user(checker)
+                    try:
+                        kwargs=dict(name=name)
+                        if action=="create_correction_drafts":
+                            kwargs["posting_date"]=str(end)
+                        billing_interface_call(issuing,requesting,action,**kwargs)
+                    except (frappe.ValidationError,frappe.PermissionError,ReturnPolicyError) as exc:
+                        assert reason.lower() in str(exc).lower(),label
+                        # Deliberately commit after the caught denial: no partial
+                        # drafts, batch mutations or accounting rows may survive.
+                        frappe.db.commit()
+                    else:
+                        raise AssertionError("Committed pre-draft master drift accepted: "+label)
+                    finally:
+                        frappe.db.rollback()
+                        frappe.set_user("Administrator")
+                    assert full()==baseline and masters()==changed_masters,label
+                    frappe.db.rollback()
+                    print("CCPC_COMMITTED_PREDRAFT_CASE_PASS:"+action+":"+label,flush=True)
+                finally:
+                    frappe.db.rollback()
+                    frappe.set_user("Administrator")
+                    frappe.db.set_value(dt,record,field,previous,update_modified=False)
+                    frappe.db.commit()
+                    frappe.clear_cache()
+                assert full()==baseline and masters()==master_baseline,label
+                frappe.db.rollback()
+            print("CCPC_COMMITTED_PREDRAFT_PASS:"+action+":"+str(len(cases))+
+                  " committed invalid master changes rejected; exact financial and master restoration",flush=True)
+
         name=act(maker,"prepare_batch",issuing=issuing,requesting=requesting,month=str(day))["name"]
         batch=frappe.get_doc(batch_dt,name)
         assert batch.status=="Draft" and batch.line_count==len(batch.items)==3 and batch.total_amount==total
@@ -3655,6 +3721,8 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False,fractional=Fal
                 frappe.conf.pop(item_key,None)
                 frappe.conf[map_key]=recharge_by_uom
                 print("CCPC_MIXED_UOM_CONFIG_DENIALS_PASS: seven invalid mappings rejected, no invoice or ledger mutation",flush=True)
+            if drift and os.environ.get("CCPC_COMMITTED_PREDRAFT_REVIEW")=="1":
+                committed_predraft_denials("create_invoice_drafts",name)
             pair=act(checker,"create_invoice_drafts",name=name)
             links=(("Sales Invoice",pair["sales_invoice"]),("Purchase Invoice",pair["purchase_invoice"]))
             for dt,invoice_name in links:
@@ -3699,6 +3767,8 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False,fractional=Fal
             req="ci-multi-source-correction-001"
             assert act(maker,"request_correction",name=name,request_id=req,reason="Synthetic multi-source full correction")==dict(name=req)
             act(checker,"approve_correction",name=req)
+            if drift and os.environ.get("CCPC_COMMITTED_PREDRAFT_REVIEW")=="1":
+                committed_predraft_denials("create_correction_drafts",req)
             notes=act(checker,"create_correction_drafts",name=req,posting_date=str(end))
             note_links=(("Sales Invoice",pair["sales_invoice"],notes["credit_note"]),
                         ("Purchase Invoice",pair["purchase_invoice"],notes["debit_note"]))
