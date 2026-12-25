@@ -143,6 +143,24 @@ def rollback_smoke(path):
     assert roles()==state["roles"] and patches()==state["patches"]
     assert not frappe.db.table_exists("CCPC Billing Correction Request")
     assert not frappe.db.exists("Page","ccpc-intercompany-billing")
+    if os.environ.get("CCPC_SHARED_BENCH_RECOVERY_REVIEW")=="1":
+        from frappe.utils.background_jobs import get_queue
+        assert frappe.conf.redis_cache=="redis://127.0.0.1:13001"
+        assert frappe.conf.redis_queue==frappe.conf.redis_socketio=="redis://127.0.0.1:11001"
+        assert frappe.conf.pause_scheduler and frappe.conf.disable_scheduler
+        cache=frappe.cache
+        assert cache.connection_pool.connection_kwargs.get("host")=="127.0.0.1"
+        assert cache.connection_pool.connection_kwargs.get("port")==13001
+        cache.set_value("ccpc_private_rollback_probe","restored")
+        try:
+            assert cache.get_value("ccpc_private_rollback_probe")=="restored"
+        finally:
+            cache.delete_value("ccpc_private_rollback_probe")
+        for name in ("short","default","long"):
+            queue=get_queue(name)
+            assert queue.connection.connection_pool.connection_kwargs.get("port")==11001
+            assert queue.count==0
+        print("CCPC_RELEASE_SHARED_BENCH_NATIVE_PASS: restored common config, independent native cache and queues",flush=True)
     assert frappe.db.count("Intercompany Material Billing Batch")==0
     receipt=frappe.get_doc("CCPC Material Return","ci-upgrade-return-001")
     reversal=frappe.get_doc("CCPC Material Return Reversal","ci-upgrade-reversal-001")
@@ -182,7 +200,7 @@ if __name__=="__main__":
     assert mode in ("capture","migrate","rollback")
     path=Path(filename)
     assert path.parent.resolve()==Path(os.environ["RUNNER_TEMP"]).resolve()
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip()==(NEW if mode=="migrate" else OLD)
+    assert subprocess.check_output(["git","-C",str(Path(os.environ["BENCH_DIR"])/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()==(NEW if mode=="migrate" else OLD)
     connect("ci-release-rollback.localhost","ci_ccpc_release_rollback") if mode=="rollback" else connect()
     try:
         {"capture":capture,"migrate":migrate,"rollback":rollback_smoke}[mode](path)
