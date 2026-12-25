@@ -469,8 +469,19 @@ def billing_authority(state_path):
     assert issuing != requesting
     for company in (issuing, requesting):
         assert frappe.db.get_value("Company", company, "default_currency") == "PHP"
-    assert frappe.db.count("CCPC Material Return") == 1
-    assert frappe.db.count("CCPC Material Return Reversal") == 1
+    # Both the accepted historical upgrade and the new-pin compatibility
+    # stage have posted and independently reversed a return. Require the
+    # exact expected records, rather than weakening the old count assertion.
+    expected_returns={"ci-upgrade-return-001":12500,"ci-fractional-regression-return-001":25000}
+    expected_reversals={"ci-upgrade-reversal-001":("ci-upgrade-return-001",12500),
+                        "ci-fractional-regression-reverse-001":("ci-fractional-regression-return-001",25000)}
+    returns=frappe.get_all("CCPC Material Return",fields=["name","original_issue","returned_cost_cents"])
+    reversals=frappe.get_all("CCPC Material Return Reversal",fields=["name","material_return","reversed_cost_cents"])
+    assert len(returns)==len(reversals)==2
+    assert {row.name:row.returned_cost_cents for row in returns}==expected_returns
+    assert all(row.original_issue==state["issue"] for row in returns)
+    assert {row.name:(row.material_return,row.reversed_cost_cents) for row in reversals}==expected_reversals
+    print("CCPC_PHYSICAL_RETURN_HISTORY_CARRY_FORWARD_PASS: two exact returns and matching independent reversals",flush=True)
 
     # These Role and User Permission records exist solely in the disposable
     # fixture. No release migration, site-wide grants or actual billing yet.
