@@ -19,6 +19,9 @@ jobs:
       CI_DB_ROOT_PASSWORD: ci-cross-run-${{ github.run_id }}-${{ github.run_attempt }}
       CCPC_EXPECTED_PRODUCER_SHA: a3333c56af587243cf60740536739e88faf4c401
       CCPC_RUNTIME_PROBE: '1'
+      # This push review targets the earlier historical source gap only.
+      # Same-run fallback callers retain the accepted full regression path.
+      CCPC_HISTORICAL_DEV_REVIEW: ${{ github.event_name == 'push' && !inputs.same_run_fallback && '1' || '0' }}
       CCPC_CORRECTION_FINAL_REVIEW: configuration-drift
       CCPC_ORDINARY_ACCOUNTING_REVIEW: '1'
       CCPC_POPULATED_MIGRATION_REVIEW: '1'
@@ -317,6 +320,7 @@ jobs:
           echo "PASS: exact CCPC application source installed in disposable Bench"
 
       - name: Verify Withdrawal Slip return dialog JavaScript
+        if: env.CCPC_HISTORICAL_DEV_REVIEW != '1'
         shell: bash
         run: |
           set -euo pipefail
@@ -325,6 +329,7 @@ jobs:
           node scripts/background_manager/ci-runtime/test_withdrawal_return_dialogs.cjs "$script"
 
       - name: Compile real Frappe, ERPNext and CCPC Desk assets
+        if: env.CCPC_HISTORICAL_DEV_REVIEW != '1'
         timeout-minutes: 12
         shell: bash
         run: |
@@ -334,6 +339,7 @@ jobs:
           test -s sites/assets/assets.json
 
       - name: Install bounded Chromium browser test dependencies
+        if: env.CCPC_HISTORICAL_DEV_REVIEW != '1'
         timeout-minutes: 8
         shell: bash
         run: |
@@ -341,7 +347,7 @@ jobs:
           "$BENCH_DIR/env/bin/python" -m pip install --timeout 20 --retries 1 playwright==1.56.0
           "$BENCH_DIR/env/bin/python" -m playwright install chromium
 
-      - name: Verify rebuilt old release assets and named browser rollback acceptance
+      - name: Verify selected historical direct upgrade or full native regression
         env:
           CCPC_CI_DB_ID: ${{ job.services.mariadb.id }}
           CCPC_BROWSER_PROBE: ${{ github.workspace }}/scripts/background_manager/ci-runtime/test_withdrawal_returns_browser.py
