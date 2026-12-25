@@ -2635,6 +2635,9 @@ finally:
                                     if files_review:
                                         seeded=subprocess.run([str(bench/"env/bin/python"),"-B",str(probe),"seed-files"],cwd=sites,
                                             env=upgrade_child,capture_output=True,text=True,timeout=120)
+                                        if seeded.returncode:
+                                            print("Attachment seed failure classes: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",seeded.stderr)[-3:]),flush=True)
+                                            print("Attachment seed failure frames: "+str(re.findall(r'File "[^"]*/([A-Za-z0-9_.-]+)", line (\d+), in ([A-Za-z0-9_<>]+)',seeded.stderr)[-10:]),flush=True)
                                         need(seeded.returncode==0 and "CCPC_POPULATED_FILES_SEED_PASS:" in seeded.stdout,
                                              "Native recovery attachment seed failed")
                                         print("CCPC_POPULATED_FILES_SEED_PASS: two native synthetic attachments committed",flush=True)
