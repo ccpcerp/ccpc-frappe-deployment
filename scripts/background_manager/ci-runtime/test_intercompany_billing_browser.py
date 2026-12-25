@@ -24,8 +24,10 @@ assert os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
 assert os.environ.get("GITHUB_REPOSITORY")=="ccpcerp/ccpc-frappe-deployment"
 assert os.environ.get("GITHUB_REF")=="refs/heads/review/production-background-processing-2026-12-11"
 state_path,phase=sys.argv[1:]
-assert phase in ("drafted","posted","submit")
-initial_status="Posted" if phase=="posted" else "Drafted"
+assert phase in ("drafted","posted","submit","fractional-posted")
+fractional=phase=="fractional-posted"
+initial_status="Posted" if phase in ("posted","fractional-posted") else "Drafted"
+total_cents=57500 if fractional else 25000
 assert Path(state_path).resolve().parent==Path(os.environ["RUNNER_TEMP"]).resolve()
 state=json.loads(Path(state_path).read_text())
 issuer,requester=state["company"],"CI Synthetic Beta"
@@ -44,7 +46,9 @@ assert not any(config.get(k) for k in keys)
 tables=("Intercompany Material Billing Batch","Intercompany Material Billing Item",
         "CCPC Billing Correction Request","Sales Invoice","Sales Invoice Item",
         "Purchase Invoice","Purchase Invoice Item","GL Entry","Payment Ledger Entry",
-        "Stock Ledger Entry","Payment Entry","Payment Entry Reference","Journal Entry","Journal Entry Account")
+        "Stock Ledger Entry","Payment Entry","Payment Entry Reference","Journal Entry","Journal Entry Account",
+        "Stock Entry","Stock Entry Detail","Bin","Withdrawal Slip","Withdrawal Slip Item",
+        "CCPC Material Return","CCPC Material Return Reversal")
 
 def connect():
     frappe.init(SITE,sites_path=".")
@@ -85,10 +89,32 @@ try:
         frappe.clear_cache()
         batch=frappe.get_doc("Intercompany Material Billing Batch",frappe.db.get_value(
             "Intercompany Material Billing Batch",dict(issuing_company=issuer,requesting_company=requester),"name"))
-        correction=frappe.get_doc("CCPC Billing Correction Request","ci-full-correction-001")
-        assert batch.status=="Invoiced" and batch.total_amount==250
-        assert correction.status==initial_status
-        assert len(batch.items)==1
+        correction=frappe.get_doc("CCPC Billing Correction Request",
+            "ci-multi-source-correction-001" if fractional else "ci-full-correction-001")
+        assert batch.status=="Invoiced" and batch.total_amount==total_cents/100
+        assert correction.status==initial_status and correction.amount_cents==total_cents
+        assert len(batch.items)==(3 if fractional else 1)
+        from ccpcerp.ccpc_erp.linked_return_source import _integer,_billing_quantity_token
+        expected_lines=[]
+        for row in batch.items:
+            line={field:row.get(field) for field in ("idx","stock_entry","stock_entry_detail","withdrawal_slip",
+                "withdrawal_slip_item","posting_date","item_code","item_name","stock_uom","requesting_department",
+                "requesting_section","work_for_department","work_for_section","equipment")}
+            line["posting_date"]=str(line["posting_date"])
+            line.update(quantity=_billing_quantity_token(row.quantity),unit_cost_cents=_integer(row.frozen_basic_rate,100),
+                amount_cents=_integer(row.frozen_basic_amount,100),valuation_rate_cents=_integer(row.valuation_rate_snapshot,100),
+                valuation_amount_cents=_integer(row.amount_snapshot,100))
+            expected_lines.append(line)
+        if fractional:
+            assert sorted((str(row["quantity"]),row["unit_cost_cents"],row["amount_cents"]) for row in expected_lines)==[
+                ("1",12500,12500),("2",12500,25000),("2.5",8000,20000)]
+            assert len({row["item_code"] for row in expected_lines})==2
+            assert len({row["requesting_department"] for row in expected_lines})==2
+            assert len({row["stock_uom"] for row in expected_lines})==2
+            assert [row["stock_uom"] for row in expected_lines if row["quantity"]=="2.5"]==["Kg"]
+            recharge_mapping={frappe.db.get_value("Item","CI-MATERIAL-RECHARGE","stock_uom"):"CI-MATERIAL-RECHARGE",
+                              "Kg":"CI-MATERIAL-RECHARGE-KG"}
+            assert set(recharge_mapping)=={row["stock_uom"] for row in expected_lines}
         month=str(batch.billing_month)[:7]
         period_end=batch.period_end
         source=batch.items[0]
@@ -102,7 +128,11 @@ try:
         frappe.destroy()
     for key in keys:
         config[key]=[[issuer,requester]]
-    config["ccpc_intercompany_recharge_review_item"]="CI-MATERIAL-RECHARGE"
+    if fractional:
+        assert not config.get("ccpc_intercompany_recharge_review_item") and not config.get("ccpc_intercompany_recharge_review_items_by_uom")
+        config["ccpc_intercompany_recharge_review_items_by_uom"]=recharge_mapping
+    else:
+        config["ccpc_intercompany_recharge_review_item"]="CI-MATERIAL-RECHARGE"
     config_path.write_text(json.dumps(config))
     if phase=="submit":
         # Same synthetic month-end clock as the accepted native posting test.
@@ -161,17 +191,39 @@ try:
         response=info.value
         assert response.status==200
         data=response.json()["message"]
-        assert data["batch"]["name"]==expected["batch"] and data["batch"]["total_cents"]==25000
+        assert data["batch"]["name"]==expected["batch"] and data["batch"]["total_cents"]==total_cents
         assert data["correction"]["name"]==expected["correction"]
         assert data["correction"]["status"]==initial_status
-        assert data["lines"][0]["stock_entry"]==expected["source"]
-        assert data["lines"][0]["amount_cents"]==25000
+        assert data["lines"]==expected_lines
+        assert data["correction"]["amount_cents"]==total_cents
         table=page.locator("table").filter(has=page.get_by_role("columnheader",name="Frozen issue rate",exact=True))
         expect(table).to_be_visible()
         expect(table.locator("thead th")).to_have_count(18)
-        expect(table.locator("tbody tr")).to_have_count(1)
-        expect(table.get_by_text(expected["slip"],exact=True)).to_have_count(1)
-        expect(table.get_by_text(expected["item"],exact=True)).to_have_count(1)
+        expect(table.locator("tbody tr")).to_have_count(len(expected_lines))
+        if fractional:
+            # Check actual rendered cell text against the independently read DB
+            # values, not just the successful HTTP response.
+            columns=("idx","posting_date","withdrawal_slip","stock_entry","stock_entry_detail","item_code","item_name",
+                "quantity","stock_uom","unit_cost_cents","amount_cents","valuation_rate_cents","valuation_amount_cents",
+                "requesting_department","requesting_section","work_for_department","work_for_section","equipment")
+            money_fields={"unit_cost_cents","amount_cents","valuation_rate_cents","valuation_amount_cents"}
+            def display(field,value):
+                if field in money_fields:
+                    return page.evaluate("(c)=>new Intl.NumberFormat('en-PH',{style:'currency',currency:'PHP'}).format(c/100)",value)
+                return "—" if value is None else str(value)
+            for index,line in enumerate(expected_lines):
+                cells=table.locator("tbody tr").nth(index).locator("td")
+                expect(cells).to_have_count(18)
+                for col,field in enumerate(columns):
+                    expect(cells.nth(col)).to_have_text(display(field,line[field]))
+            total=display("amount_cents",total_cents)
+            expect(page.locator("dt").filter(has_text="Billing amount").locator("xpath=following-sibling::dd[1]")).to_have_text(total)
+            expect(page.locator("dt").filter(has_text="Correction amount").locator("xpath=following-sibling::dd[1]")).to_have_text(total)
+            print("CCPC_BILLING_FRACTIONAL_BROWSER_TABLE_PASS:"+str(page.evaluate("window.innerWidth"))+
+                  ": 54 cells, exact 2.5 Kg, PHP575 total and two Department dimensions",flush=True)
+        else:
+            expect(table.get_by_text(expected["slip"],exact=True)).to_have_count(1)
+            expect(table.get_by_text(expected["item"],exact=True)).to_have_count(1)
         return table
 
     with sync_playwright() as playwright:
@@ -185,7 +237,7 @@ try:
         assert cpage.evaluate("window.innerWidth")==390
         assert table.evaluate("(t) => {const p=t.parentElement;return p.scrollWidth>p.clientWidth && ['auto','scroll'].includes(getComputedStyle(p).overflowX);}")
         action=cpage.get_by_role("button",name="Post both correction notes",exact=True)
-        if phase!="posted":
+        if initial_status!="Posted":
             stage="native financial confirmation cancellation"
             expect(action).to_be_visible()
             sent=[]
@@ -216,7 +268,7 @@ try:
         response=cctx.request.get(base+prefix+"post_correction",params=payload)
         assert response.status==403
         # Only the posted phase attempts a valid checker mutation; it must reject.
-        if phase=="posted":
+        if initial_status=="Posted":
             response=post(cctx,"post_correction",payload,ctoken)
             assert response.status in (403,417)
             response=post(cctx,"post_invoices",{"name":expected["batch"]},ctoken)
