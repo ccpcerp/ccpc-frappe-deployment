@@ -2532,7 +2532,7 @@ finally:
                             need("CCPC_BILLING_DESK_ACTION_MATRIX_PASS:" in desk_test.stdout and "CCPC_BILLING_DESK_FROZEN_COLUMNS_PASS:" in desk_test.stdout,"Desk action or source column matrix missing")
                             print(desk_test.stdout.strip(),flush=True)
                             upgrade_stage("fractional-return-regression",("CCPC_FRACTIONAL_RETURN_POST_PASS:","CCPC_FRACTIONAL_RETURN_REVERSAL_PASS:"))
-                            upgrade_stage("billing-authority",("CCPC_INTERCOMPANY_AUTHORITY_PASS:",))
+                            upgrade_stage("billing-authority",("CCPC_PHYSICAL_RETURN_HISTORY_CARRY_FORWARD_PASS:","CCPC_INTERCOMPANY_AUTHORITY_PASS:",))
                             upgrade_stage("cross-company-issue",("CCPC_CROSS_COMPANY_ISSUE_PASS:",))
                             upgrade_stage("billing-source",("CCPC_BILLING_SOURCE_EVIDENCE_PASS:",))
                             if os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="fractional":
