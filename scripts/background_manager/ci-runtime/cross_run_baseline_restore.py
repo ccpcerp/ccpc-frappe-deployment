@@ -2526,8 +2526,31 @@ finally:
                         need(not subprocess.check_output(git+["status","--porcelain"],text=True).strip(),"Disposable app checkout is not clean")
                         subprocess.run(git+["fetch","--no-tags","--depth=1","https://github.com/ccpcerp/ccpcerp.git",authority],check=True,timeout=90)
                         need(subprocess.check_output(git+["rev-parse","FETCH_HEAD"],text=True).strip()==authority,"Billing authority pin mismatch")
+                        release_review=os.environ.get("CCPC_RELEASE_MIGRATION_REVIEW")=="1"
+                        release_state=Path(os.environ["RUNNER_TEMP"])/"ccpc-release-migration-state.json"
+                        def release_stage(mode,markers):
+                            probe=Path(os.environ["CCPC_UPGRADE_PROBE"]).with_name("test_release_candidate_migration.py")
+                            stage=subprocess.run([str(bench/"env/bin/python"),"-B",str(probe),mode,str(release_state)],
+                                cwd=sites,env=upgrade_child,capture_output=True,text=True,timeout=600)
+                            print("\n".join(line for line in stage.stdout.splitlines() if line.startswith("CCPC_RELEASE_")),flush=True)
+                            if stage.returncode:
+                                print("Release migration failure classes: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",stage.stderr)[-3:]),flush=True)
+                                print("Release migration failure frames: "+str(re.findall(r'File "[^"]*/([A-Za-z0-9_.-]+)", line (\d+), in ([A-Za-z0-9_<>]+)',stage.stderr)[-10:]),flush=True)
+                            need(stage.returncode==0 and all(any(line.startswith(m) for line in stage.stdout.splitlines()) for m in markers),
+                                 "Release migration stage failed: "+mode)
                         try:
+                            if release_review:
+                                need(not release_state.exists(),"Existing release migration receipt")
+                                need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==new,"Accepted release pin mismatch")
+                                release_stage("capture",("CCPC_RELEASE_BASELINE_PASS:",))
                             subprocess.run(git+["switch","--detach",authority],check=True,timeout=30)
+                            if release_review:
+                                try:
+                                    release_stage("migrate",("CCPC_RELEASE_MIGRATION_PRESERVATION_PASS:","CCPC_RELEASE_MIGRATION_SCHEMA_PASS:"))
+                                    need(snapshot(DATABASES[1])==second,"Release migration changed independent control")
+                                    print("CCPC_RELEASE_MIGRATION_ISOLATION_PASS: independent control unchanged",flush=True)
+                                finally:
+                                    release_state.unlink(missing_ok=True)
                             desk_dir=app_dir/"ccpcerp/ccpc_erp/page/ccpc_intercompany_billing"
                             subprocess.run(["node","--check",str(desk_dir/"ccpc_intercompany_billing.js")],check=True,timeout=30)
                             desk_test=subprocess.run(["node",str(desk_dir/"test_ccpc_intercompany_billing.js")],check=True,capture_output=True,text=True,timeout=30)
