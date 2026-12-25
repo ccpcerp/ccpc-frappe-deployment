@@ -2526,7 +2526,176 @@ finally:
                         need(not subprocess.check_output(git+["status","--porcelain"],text=True).strip(),"Disposable app checkout is not clean")
                         subprocess.run(git+["fetch","--no-tags","--depth=1","https://github.com/ccpcerp/ccpcerp.git",authority],check=True,timeout=90)
                         need(subprocess.check_output(git+["rev-parse","FETCH_HEAD"],text=True).strip()==authority,"Billing authority pin mismatch")
+                        def populated_fingerprint(database):
+                            need(database in (upgrade_db,"ci_ccpc_recovery_failed","ci_ccpc_recovery_verified","ci_ccpc_release_rollback"),"Unexpected fingerprint database")
+                            inventory=[tuple(line.split("\t")) for line in sql(
+                                "SELECT TABLE_NAME,TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA='"+database+"' ORDER BY BINARY TABLE_NAME").splitlines()]
+                            need(len(inventory)>=737 and all(kind in ("BASE TABLE","SEQUENCE") for _,kind in inventory),"Unexpected recovery table inventory")
+                            # No external schema objects are silently omitted from this rehearsal.
+                            for table,field in (("ROUTINES","ROUTINE_SCHEMA"),("EVENTS","EVENT_SCHEMA"),("TRIGGERS","TRIGGER_SCHEMA")):
+                                need(sql("SELECT COUNT(*) FROM information_schema."+table+" WHERE "+field+"='"+database+"'")=="0","Unexpected recovery "+table)
+                            columns={}
+                            for line in sql("SELECT TABLE_NAME,COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+database+"' ORDER BY BINARY TABLE_NAME,ORDINAL_POSITION").splitlines():
+                                table,column=line.split("\t")
+                                columns.setdefault(table,[]).append(column)
+                            def batches(statements):
+                                group=[]
+                                size=0
+                                for stmt in statements:
+                                    n=len(stmt.encode("utf-8"))+1
+                                    need(n<48000,"Oversized recovery SQL statement")
+                                    if group and size+n>48000:
+                                        yield sql(";".join(group)+";",database)
+                                        group=[]
+                                        size=0
+                                    group.append(stmt)
+                                    size+=n
+                                if group:
+                                    yield sql(";".join(group)+";",database)
+                            ddl=["SHOW CREATE "+("SEQUENCE " if kind=="SEQUENCE" else "TABLE ")+quote(table) for table,kind in inventory]
+                            schemas=[hashlib.sha256(chunk.encode()).hexdigest() for chunk in batches(ddl)]
+                            queries=[]
+                            for table,kind in inventory:
+                                fields=columns[table]
+                                # Binary-safe, NULL-aware representations of each stored
+                                # value; cast numbers to strings before HEX to preserve decimals.
+                                projection="JSON_ARRAY("+",".join("HEX(CAST("+quote(field)+" AS BINARY))" for field in fields)+")"
+                                queries.extend(["SELECT '"+table+"','C',COUNT(*) FROM "+quote(table),
+                                    "SELECT '"+table+"','R',SHA2("+projection+",256) FROM "+quote(table)+" ORDER BY 3"])
+                            counts={}
+                            hashes={}
+                            for output in batches(queries):
+                                for line in output.splitlines():
+                                    table,kind,value=line.split("\t")
+                                    if kind=="C":
+                                        need(table not in counts,"Duplicate table count")
+                                        counts[table]=int(value)
+                                        hashes[table]=hashlib.sha256()
+                                    else:
+                                        need(kind=="R" and re.fullmatch("[0-9a-f]{64}",value) is not None,"Invalid recovery row hash")
+                                        hashes[table].update((value+"\n").encode())
+                            need(set(counts)=={table for table,_ in inventory},"Incomplete recovery fingerprint")
+                            return dict(inventory=inventory,schemas=schemas,
+                                rows={table:(counts[table],hashes[table].hexdigest()) for table in counts})
+
+                        def site_file_inventory(root):
+                            entries={}
+                            for rel in ("site_config.json","public/files","private/files"):
+                                start=root/rel
+                                need(start.exists() and not start.is_symlink(),"Missing or linked site backup path")
+                                for path in [start,*sorted(start.rglob("*"))] if start.is_dir() else [start]:
+                                    need(not path.is_symlink() and (path.is_dir() or path.is_file()),"Unsupported site backup entry")
+                                    key=path.relative_to(root).as_posix()
+                                    need(key not in entries,"Duplicate site backup entry")
+                                    if path.is_dir():
+                                        entries[key]=("dir",0,"")
+                                    else:
+                                        need(path.stat().st_size<=64*1024*1024,"Oversized site backup file")
+                                        entries[key]=("file",path.stat().st_size,hashlib.sha256(path.read_bytes()).hexdigest())
+                            return entries
                         release_review=os.environ.get("CCPC_RELEASE_MIGRATION_REVIEW")=="1"
+                        rollback_review=os.environ.get("CCPC_RELEASE_ROLLBACK_REVIEW")=="1"
+                        need(not rollback_review or release_review,"Rollback requires actual release migration")
+                        rollback_temp=None
+                        rollback_db="ci_ccpc_release_rollback"
+                        def rollback_capture(root):
+                            need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==new,"Wrong rollback source pin")
+                            baseline=populated_fingerprint(upgrade_db)
+                            file_baseline=site_file_inventory(upgrade_site)
+                            need(sum(n for _,n,_ in file_baseline.values())<=128*1024*1024,"Oversized rollback file inventory")
+                            dump=root/"release.sql"
+                            archive=root/"release-site.tar"
+                            fd=os.open(dump,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+                            with os.fdopen(fd,"wb") as stream:
+                                result=subprocess.run(["mariadb-dump","--no-defaults","--protocol=tcp","--host=127.0.0.1",
+                                    "--port=3306","--user=root","--single-transaction","--quick","--hex-blob","--skip-lock-tables",
+                                    "--routines","--events","--triggers","--skip-comments","--skip-dump-date","--no-create-db",upgrade_db],
+                                    env=env,stdout=stream,stderr=subprocess.PIPE,timeout=180)
+                            need(result.returncode==0 and 0<dump.stat().st_size<=256*1024*1024,"Pre-upgrade SQL backup failed")
+                            fd=os.open(archive,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+                            with os.fdopen(fd,"wb") as stream,tarfile.open(fileobj=stream,mode="w") as tar:
+                                for rel in file_baseline:
+                                    tar.add(upgrade_site/rel,arcname=rel,recursive=False)
+                            need(populated_fingerprint(upgrade_db)==baseline and site_file_inventory(upgrade_site)==file_baseline,
+                                 "Pre-upgrade backup changed source")
+                            print("CCPC_RELEASE_ROLLBACK_BACKUP_PASS: exact accepted-release database and site file backup",flush=True)
+                            return baseline,file_baseline,hashlib.sha256(dump.read_bytes()).hexdigest(),hashlib.sha256(archive.read_bytes()).hexdigest()
+
+                        def rollback_restore(root,receipt):
+                            baseline,file_baseline,dump_digest,archive_digest=receipt
+                            dump,archive=root/"release.sql",root/"release-site.tar"
+                            candidate=populated_fingerprint(upgrade_db)
+                            candidate_files=site_file_inventory(upgrade_site)
+                            need(candidate!=baseline,"No migrated candidate difference")
+                            need(hashlib.sha256(dump.read_bytes()).hexdigest()==dump_digest and
+                                 hashlib.sha256(archive.read_bytes()).hexdigest()==archive_digest,"Pre-upgrade backup digest mismatch")
+                            need(sql("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='"+rollback_db+"'")=="0","Rollback DB exists")
+                            rollback_site=sites/"ci-release-rollback.localhost"
+                            need(not rollback_site.exists(),"Rollback site exists")
+                            sql("CREATE DATABASE "+quote(rollback_db)+" CHARACTER SET utf8mb4 COLLATE "+collation)
+                            created.append(rollback_db)
+                            with dump.open("rb") as stream:
+                                result=subprocess.run(cli+["--database="+rollback_db],stdin=stream,env=env,timeout=180,
+                                    stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+                            need(result.returncode==0 and populated_fingerprint(rollback_db)==baseline,"Pre-upgrade database restore differs")
+                            rollback_site.mkdir(mode=0o700)
+                            config=rollback_site/"site_config.json"
+                            identity=None
+                            try:
+                                with tarfile.open(archive,"r") as tar:
+                                    members=tar.getmembers()
+                                    need(len(members)==len(file_baseline) and {m.name for m in members}==set(file_baseline),"Rollback archive inventory differs")
+                                    for m in members:
+                                        kind,size,_=file_baseline[m.name]
+                                        need((m.isdir() if kind=="dir" else m.isfile() and m.size==size),"Invalid rollback archive member")
+                                    tar.extractall(rollback_site,filter="data")
+                                need(site_file_inventory(rollback_site)==file_baseline,"Restored pre-upgrade files differ")
+                                user="ci_rollback_"+secrets.token_hex(8)
+                                password=secrets.token_hex(32)
+                                identity_candidate="'"+user+"'@'%'"
+                                sql("CREATE USER "+identity_candidate+" IDENTIFIED BY '"+password+"'")
+                                identity=identity_candidate
+                                sql("GRANT ALL PRIVILEGES ON "+quote(rollback_db)+".* TO "+identity)
+                                local_cli=["mariadb","--no-defaults","--protocol=tcp","--host=127.0.0.1","--port=3306","--user="+user,"--batch","--skip-column-names"]
+                                local_env=dict(upgrade_child,MYSQL_PWD=password)
+                                need(subprocess.check_output(local_cli+["--database="+rollback_db,"-e","SELECT DATABASE()"],env=local_env,
+                                    timeout=30,text=True).strip()==rollback_db,"Rollback credential cannot access database")
+                                for forbidden in (upgrade_db,*DATABASES):
+                                    denied=subprocess.run(local_cli+["--database="+forbidden,"-e","SELECT COUNT(*) FROM `tabUser`"],
+                                        env=local_env,timeout=30,capture_output=True)
+                                    need(denied.returncode!=0,"Rollback credential accessed another database")
+                                rebound=json.loads(config.read_bytes())
+                                rebound.update(db_name=rollback_db,db_user=user,db_password=password)
+                                fd=os.open(config,os.O_WRONLY|os.O_TRUNC|os.O_NOFOLLOW,0o600)
+                                os.fchmod(fd,0o600)
+                                with os.fdopen(fd,"w") as stream:
+                                    json.dump(rebound,stream)
+                                for rel in ("private/backups","locks","logs"):
+                                    (rollback_site/rel).mkdir(parents=True,exist_ok=True)
+                                print("CCPC_RELEASE_ROLLBACK_RESTORE_PASS: exact pre-upgrade schema, rows and files with independent credentials",flush=True)
+                                need(not subprocess.check_output(git+["status","--porcelain"],text=True).strip(),"Disposable app checkout not clean")
+                                try:
+                                    subprocess.run(git+["switch","--detach",new],check=True,timeout=30)
+                                    release_stage("rollback",("CCPC_RELEASE_ROLLBACK_NATIVE_PASS:",))
+                                finally:
+                                    subprocess.run(git+["switch","--detach",authority],check=True,timeout=30)
+                                need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==authority,"Candidate source not restored")
+                                need(populated_fingerprint(rollback_db)==baseline,"Old-code smoke changed restored database")
+                                restored=site_file_inventory(rollback_site)
+                                need({k:v for k,v in restored.items() if k!="site_config.json"}==
+                                     {k:v for k,v in file_baseline.items() if k!="site_config.json"} and
+                                     json.loads(config.read_bytes())==rebound,"Old-code smoke changed restored files or config")
+                                need(populated_fingerprint(upgrade_db)==candidate and site_file_inventory(upgrade_site)==candidate_files and
+                                     snapshot(DATABASES[1])==second,"Rollback changed candidate or independent control")
+                                print("CCPC_RELEASE_ROLLBACK_ISOLATION_PASS: old version verified; candidate database and source retained; control unchanged",flush=True)
+                            finally:
+                                try:
+                                    if identity:
+                                        sql("DROP USER "+identity)
+                                finally:
+                                    if config.is_file() and not config.is_symlink():
+                                        config.unlink()
+
                         release_state=Path(os.environ["RUNNER_TEMP"])/"ccpc-release-migration-state.json"
                         def release_stage(mode,markers):
                             probe=Path(os.environ["CCPC_UPGRADE_PROBE"]).with_name("test_release_candidate_migration.py")
@@ -2543,12 +2712,17 @@ finally:
                                 need(not release_state.exists(),"Existing release migration receipt")
                                 need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==new,"Accepted release pin mismatch")
                                 release_stage("capture",("CCPC_RELEASE_BASELINE_PASS:",))
+                                if rollback_review:
+                                    rollback_temp=tempfile.TemporaryDirectory(prefix="ccpc-release-rollback-",dir=os.environ["RUNNER_TEMP"])
+                                    rollback_receipt=rollback_capture(Path(rollback_temp.name))
                             subprocess.run(git+["switch","--detach",authority],check=True,timeout=30)
                             if release_review:
                                 try:
                                     release_stage("migrate",("CCPC_RELEASE_MIGRATION_PRESERVATION_PASS:","CCPC_RELEASE_MIGRATION_SCHEMA_PASS:"))
                                     need(snapshot(DATABASES[1])==second,"Release migration changed independent control")
                                     print("CCPC_RELEASE_MIGRATION_ISOLATION_PASS: independent control unchanged",flush=True)
+                                    if rollback_review:
+                                        rollback_restore(Path(rollback_temp.name),rollback_receipt)
                                 finally:
                                     release_state.unlink(missing_ok=True)
                             desk_dir=app_dir/"ccpcerp/ccpc_erp/page/ccpc_intercompany_billing"
@@ -2601,58 +2775,6 @@ finally:
                                     failed_db="ci_ccpc_recovery_failed"
                                     recovered_db="ci_ccpc_recovery_verified"
                                     need(upgrade_db=="ci_ccpc_cross_run_upgrade","Unexpected recovery source")
-                                    def populated_fingerprint(database):
-                                        need(database in (upgrade_db,failed_db,recovered_db),"Unexpected fingerprint database")
-                                        inventory=[tuple(line.split("\t")) for line in sql(
-                                            "SELECT TABLE_NAME,TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA='"+database+"' ORDER BY BINARY TABLE_NAME").splitlines()]
-                                        need(len(inventory)>=737 and all(kind in ("BASE TABLE","SEQUENCE") for _,kind in inventory),"Unexpected recovery table inventory")
-                                        # No external schema objects are silently omitted from this rehearsal.
-                                        for table,field in (("ROUTINES","ROUTINE_SCHEMA"),("EVENTS","EVENT_SCHEMA"),("TRIGGERS","TRIGGER_SCHEMA")):
-                                            need(sql("SELECT COUNT(*) FROM information_schema."+table+" WHERE "+field+"='"+database+"'")=="0","Unexpected recovery "+table)
-                                        columns={}
-                                        for line in sql("SELECT TABLE_NAME,COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+database+"' ORDER BY BINARY TABLE_NAME,ORDINAL_POSITION").splitlines():
-                                            table,column=line.split("\t")
-                                            columns.setdefault(table,[]).append(column)
-                                        def batches(statements):
-                                            group=[]
-                                            size=0
-                                            for stmt in statements:
-                                                n=len(stmt.encode("utf-8"))+1
-                                                need(n<48000,"Oversized recovery SQL statement")
-                                                if group and size+n>48000:
-                                                    yield sql(";".join(group)+";",database)
-                                                    group=[]
-                                                    size=0
-                                                group.append(stmt)
-                                                size+=n
-                                            if group:
-                                                yield sql(";".join(group)+";",database)
-                                        ddl=["SHOW CREATE "+("SEQUENCE " if kind=="SEQUENCE" else "TABLE ")+quote(table) for table,kind in inventory]
-                                        schemas=[hashlib.sha256(chunk.encode()).hexdigest() for chunk in batches(ddl)]
-                                        queries=[]
-                                        for table,kind in inventory:
-                                            fields=columns[table]
-                                            # Binary-safe, NULL-aware representations of each stored
-                                            # value; cast numbers to strings before HEX to preserve decimals.
-                                            projection="JSON_ARRAY("+",".join("HEX(CAST("+quote(field)+" AS BINARY))" for field in fields)+")"
-                                            queries.extend(["SELECT '"+table+"','C',COUNT(*) FROM "+quote(table),
-                                                "SELECT '"+table+"','R',SHA2("+projection+",256) FROM "+quote(table)+" ORDER BY 3"])
-                                        counts={}
-                                        hashes={}
-                                        for output in batches(queries):
-                                            for line in output.splitlines():
-                                                table,kind,value=line.split("\t")
-                                                if kind=="C":
-                                                    need(table not in counts,"Duplicate table count")
-                                                    counts[table]=int(value)
-                                                    hashes[table]=hashlib.sha256()
-                                                else:
-                                                    need(kind=="R" and re.fullmatch("[0-9a-f]{64}",value) is not None,"Invalid recovery row hash")
-                                                    hashes[table].update((value+"\n").encode())
-                                        need(set(counts)=={table for table,_ in inventory},"Incomplete recovery fingerprint")
-                                        return dict(inventory=inventory,schemas=schemas,
-                                            rows={table:(counts[table],hashes[table].hexdigest()) for table in counts})
-
                                     files_review=os.environ.get("CCPC_POPULATED_FILES_REVIEW")=="1"
                                     probe=Path(os.environ["CCPC_UPGRADE_PROBE"]).with_name("test_populated_recovery.py")
                                     if files_review:
@@ -2664,21 +2786,6 @@ finally:
                                         need(seeded.returncode==0 and "CCPC_POPULATED_FILES_SEED_PASS:" in seeded.stdout,
                                              "Native recovery attachment seed failed")
                                         print("CCPC_POPULATED_FILES_SEED_PASS: two native synthetic attachments committed",flush=True)
-                                    def site_file_inventory(root):
-                                        entries={}
-                                        for rel in ("site_config.json","public/files","private/files"):
-                                            start=root/rel
-                                            need(start.exists() and not start.is_symlink(),"Missing or linked site backup path")
-                                            for path in [start,*sorted(start.rglob("*"))] if start.is_dir() else [start]:
-                                                need(not path.is_symlink() and (path.is_dir() or path.is_file()),"Unsupported site backup entry")
-                                                key=path.relative_to(root).as_posix()
-                                                need(key not in entries,"Duplicate site backup entry")
-                                                if path.is_dir():
-                                                    entries[key]=("dir",0,"")
-                                                else:
-                                                    need(path.stat().st_size<=64*1024*1024,"Oversized site backup file")
-                                                    entries[key]=("file",path.stat().st_size,hashlib.sha256(path.read_bytes()).hexdigest())
-                                        return entries
                                     backup=Path(os.environ["RUNNER_TEMP"])/"ccpc-populated-recovery.sql"
                                     original_config=upgrade_config.read_bytes()
                                     before_recovery=populated_fingerprint(upgrade_db)
@@ -2874,7 +2981,13 @@ finally:
                                 if historical:
                                     upgrade_stage("historical-approval-final",("CCPC_HISTORICAL_APPROVAL_FINAL_PASS:",))
                         finally:
-                            subprocess.run(git+["switch","--detach",new],check=True,timeout=30)
+                            try:
+                                subprocess.run(git+["switch","--detach",new],check=True,timeout=30)
+                            finally:
+                                if rollback_temp is not None:
+                                    rollback_temp.cleanup()
+                                if release_review:
+                                    release_state.unlink(missing_ok=True)
                         need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==new,"Accepted candidate not restored")
                         need(snapshot(DATABASES[1])==second,"Authority probe changed independent control database")
                         print("PASS: isolated intercompany authority, issue, source evidence, draft, Finance approval, late issue guard, paired invoice drafts, actual posting, correction preflight, independent correction approval, paired correction drafts and selected final correction review; accepted release and independent control preserved",flush=True)
