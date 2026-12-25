@@ -2551,8 +2551,9 @@ finally:
                                      and any(line.startswith("CCPC_BILLING_FULL_BROWSER_LEDGER_PASS:") for line in browser.stdout.splitlines()),
                                      "Complete native browser lifecycle failed")
                                 upgrade_stage("billing-desk",("CCPC_BILLING_DESK_PAGE_PASS:",))
-                            elif os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="fractional":
-                                upgrade_stage("fractional",("CCPC_FRACTIONAL_ISSUES_PASS:","CCPC_FRACTIONAL_SOURCE_DENIALS_PASS:","CCPC_FRACTIONAL_BATCH_PASS:","CCPC_FRACTIONAL_DIGEST_PASS:","CCPC_MIXED_UOM_CONFIG_DENIALS_PASS:","CCPC_FRACTIONAL_INVOICE_PASS:","CCPC_FRACTIONAL_CORRECTION_PASS:"))
+                            elif os.environ.get("CCPC_CORRECTION_FINAL_REVIEW") in ("fractional","configuration-drift"):
+                                drift=os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="configuration-drift"
+                                upgrade_stage("configuration-drift" if drift else "fractional",("CCPC_FRACTIONAL_ISSUES_PASS:","CCPC_FRACTIONAL_SOURCE_DENIALS_PASS:","CCPC_FRACTIONAL_BATCH_PASS:","CCPC_FRACTIONAL_DIGEST_PASS:","CCPC_MIXED_UOM_CONFIG_DENIALS_PASS:","CCPC_FRACTIONAL_INVOICE_PASS:","CCPC_FRACTIONAL_CORRECTION_PASS:")+(("CCPC_CONFIG_DRIFT_PASS:post_invoices:","CCPC_CONFIG_DRIFT_PASS:post_correction:") if drift else ()))
                                 upgrade_stage("billing-desk",("CCPC_BILLING_DESK_PAGE_PASS:",))
                                 browser=subprocess.run([str(bench/"env/bin/python"),"-B",os.environ["CCPC_BILLING_BROWSER_PROBE"],str(state_path),"fractional-posted"],
                                     cwd=sites,env=upgrade_child,capture_output=True,text=True,timeout=420)
