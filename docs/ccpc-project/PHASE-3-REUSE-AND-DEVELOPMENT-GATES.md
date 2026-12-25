@@ -1,5 +1,26 @@
 # Phase 3 — reuse and DEVELOPMENT acceptance gates
 
+## Current release integration gate — 2026-12-25
+
+**Hosted upgrade and pre-reopening rollback accepted; persistent DEVELOPMENT not yet admitted.** Exact candidate app `cf03e734be2b307249a0a15bd85a088f3d7b9777` on `review/intercompany-billing-phase3-2026-12-24`. Integration run [51727315764](https://github.com/ccpcerp/ccpc-frappe-deployment/actions/runs/51727315764), job159907907452, deployment ce402a97ce7b221129df0a10952f3853f5641b2d: all four previous-version rollback markers and four native upgrade markers PASS; 72 historical datasets/285 rows, 13 unique indexes, exact private pre-upgrade database/site files, named old-release material-return context, unchanged candidate and control, subsequent financial/browser/configuration regression, 77 datasets/552 rows repeat migration, 767 schema objects/23596 stored rows exact candidate recovery and all file/config markers PASS. Hosted core pins Frappe 988e54f3c4c291e2077a83809663f123731abe76, ERPNext 4048fb70e14d1843956fcdabb7c3cca75a1cbcdd. Do not repeat this same suite absent a meaningful source or test change.
+
+Important: the hosted pre-upgrade pin bf7cad04 is not established as the live DEVELOPMENT pin. Last recorded live source 8b05ebe on Dec 2, with three approved ERPNext modified files (banking/yarn.lock, item.json, item.py). Historical host/container paths must be reconfirmed. Owner confirmed separate physical DEVELOPMENT and PRODUCTION hosts Nov 25, superseding older shared-host language; this does not waive environment checks. No assumption that clean upstream hosted core equals local overlay.
+
+### Consolidated operator sequence (all live changes separately gated)
+
+| Gate | Action | Admission |
+| --- | --- | --- |
+| D0 | Read-only source/site inventory | Prepared; no operator receipt |
+| D1 | Reconcile actual app/core/overlay, every site sharing the checkout, runtime/service/queue topology, current release ancestry, pending work, patch prerequisites and effective permissions | Pending D0 |
+| D2 | Fresh private matched database, public/private files, site configuration and shared bench configuration backup, encryption key and old source/asset recovery; independently restore in controlled non-production environment | Separate approval |
+| D3 | With writes and background work held and all affected sites identified, separately approved exact candidate checkout/build and native migration, no core overwrite, no merge | Separate approval after D1/D2 |
+| D4 | Read-only migration/ledger/permission and service health; named role and controlled synthetic UI transaction UAT, PHP / moving average, stock, cross-company authority, paired invoices and correction, no duplicate business transactions | Separate approval for writes; no automatic feature enablement |
+| D5 | Reconcile and record exact release evidence, preserve rollback, approve reopening only within accepted scope | Pending |
+
+D0 script: `scripts/development/operator/ccpc_dev_phase3_readonly_preflight_20261225.sh` at commit a91673025812fb74815e37c6061c39a1810af3e3. Inspect only historical exact DEVELOPMENT host/container/compose labels, host/container app HEAD, clean/dirty indications, three known ERPNext overlay file hashes, image identity and configured site count/DB target uniqueness, maintenance/scheduler/key-presence flags. No database connection, Git fetch/checkout, backup, writes to site config, restart or migration. No configuration values or credentials printed. Not yet syntax/runtime tested on the operator host; stage via reviewed delivery process after exact-byte verification; stop on mismatch. D0 is inventory only, not proof of effective DB isolation or runtime health. Review output before issuing any additional script. Do not discard tracked or untracked work even if it blocks the candidate. No PRODUCTION operations.
+
+Rollback is pre-reopening only: do not reverse by code switch alone after migration. Hold all writes; use a matched pre-upgrade backup and exact old source/assets only under separate approval. Once business writes resume, restoring old SQL would lose new records: preserve them and plan reconciliation/forward repair, no automatic overwrite. Shared bench configuration and old-code asset rebuild not yet proven by this hosted run. Finance tax/protected reconciliation policy, actual calendar, pre-draft configuration and committed master-change concurrency require explicit acceptance or bounded disabled scope. No paid automation or self-hosted runner.
+
 ## Accepted evidence
 Hosted native run 50704688409 and regression 50704688402 on 04513d25f47c9a572bc6eb92004e589bd57cf54d passed. Native run 50699645984 passed twice. This is synthetic Frappe/ERPNext only, not CCPC application or live acceptance. PR 47 remains draft.
 
