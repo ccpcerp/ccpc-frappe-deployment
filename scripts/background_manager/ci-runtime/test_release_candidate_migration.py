@@ -26,11 +26,11 @@ PARENTS=(
     "Item","UOM","Warehouse","Department","File","User Permission",
 )
 
-def connect():
-    frappe.init(SITE,sites_path=".")
+def connect(site=SITE,database=DB):
+    frappe.init(site,sites_path=".")
     frappe.connect()
     frappe.set_user("Administrator")
-    assert frappe.db.sql("SELECT DATABASE()")[0][0]==DB
+    assert frappe.db.sql("SELECT DATABASE()")[0][0]==database and frappe.conf.db_name==database
     assert frappe.conf.pause_scheduler and frappe.conf.disable_scheduler
     assert set(frappe.get_installed_apps())=={"frappe","erpnext","ccpcerp"}
 
@@ -136,19 +136,56 @@ def migrate(path):
     frappe.db.rollback()
     print("CCPC_RELEASE_MIGRATION_SCHEMA_PASS: 13 unique indexes, new private correction schema, native Page and disabled scopes",flush=True)
 
+def rollback_smoke(path):
+    """Read-only old-version check on a separately restored pre-upgrade site."""
+    state=json.loads(path.read_text())
+    assert records(state["inventory"])==state["records"]
+    assert roles()==state["roles"] and patches()==state["patches"]
+    assert not frappe.db.table_exists("CCPC Billing Correction Request")
+    assert not frappe.db.exists("Page","ccpc-intercompany-billing")
+    assert frappe.db.count("Intercompany Material Billing Batch")==0
+    receipt=frappe.get_doc("CCPC Material Return","ci-upgrade-return-001")
+    reversal=frappe.get_doc("CCPC Material Return Reversal","ci-upgrade-reversal-001")
+    assert receipt.returned_cost_cents==reversal.reversed_cost_cents==12500
+    assert reversal.material_return==receipt.name
+    from ccpcerp.ccpc_erp.linked_return_api import get_return_context
+    from ccpcerp.ccpc_erp.phase1_release_scope import Phase1ScopeError,require_billing_disabled
+    slip=frappe.db.get_value("Stock Entry",receipt.original_issue,"withdrawal_slip")
+    assert slip
+    frappe.db.rollback()
+    frappe.set_user("ci-upgrade-return@example.invalid")
+    ctx=get_return_context(slip)
+    assert (ctx["issued_qty"],ctx["returned_qty"],ctx["remaining_qty"],ctx["unit_cost_cents"])==(3,0,3,12500)
+    assert len(ctx["records"])==1 and ctx["records"][0]["name"]==receipt.name
+    assert ctx["records"][0]["reversed"] and not ctx["records"][0]["can_reverse"]
+    frappe.db.rollback()
+    try:
+        require_billing_disabled()
+    except Phase1ScopeError:
+        pass
+    else:
+        raise AssertionError("Accepted release billing unexpectedly enabled")
+    frappe.set_user("Administrator")
+    frappe.db.rollback()
+    assert records(state["inventory"])==state["records"]
+    assert roles()==state["roles"] and patches()==state["patches"]
+    frappe.db.rollback()
+    print("CCPC_RELEASE_ROLLBACK_NATIVE_PASS: old release named return context, historical ledgers and disabled billing",flush=True)
+
+
 if __name__=="__main__":
     assert os.environ.get("GITHUB_ACTIONS")=="true"
     assert os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
     assert os.environ.get("GITHUB_REPOSITORY")=="ccpcerp/ccpc-frappe-deployment"
     assert os.environ.get("GITHUB_REF")=="refs/heads/review/production-background-processing-2026-12-11"
     mode,filename=sys.argv[1:]
-    assert mode in ("capture","migrate")
+    assert mode in ("capture","migrate","rollback")
     path=Path(filename)
     assert path.parent.resolve()==Path(os.environ["RUNNER_TEMP"]).resolve()
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip()==(OLD if mode=="capture" else NEW)
-    connect()
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip()==(NEW if mode=="migrate" else OLD)
+    connect("ci-release-rollback.localhost","ci_ccpc_release_rollback") if mode=="rollback" else connect()
     try:
-        (capture if mode=="capture" else migrate)(path)
+        {"capture":capture,"migrate":migrate,"rollback":rollback_smoke}[mode](path)
     finally:
         frappe.db.rollback()
         frappe.destroy()
