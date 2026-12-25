@@ -3513,7 +3513,11 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False,fractional=Fal
         def drift_denials(action,name):
             """No successful mutation or commit is permitted in a denial case."""
             from ccpcerp.ccpc_erp.linked_return_policy import ReturnPolicyError
+            def masters():
+                return normalize({dt:frappe.get_all(dt,fields=["*"],order_by="name") for dt in
+                    ("Item","Company","Account","Cost Center","Customer","Supplier","Party Account")})
             baseline=full()
+            master_baseline=masters()
             frappe.db.rollback()
             def set_value(dt,name,field,value):
                 frappe.db.set_value(dt,name,field,value,update_modified=False)
@@ -3554,7 +3558,7 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False,fractional=Fal
                     frappe.conf[keys[4]]=frappe.conf[keys[7]]=[[issuing,requesting]]
                     frappe.clear_cache()
                     frappe.db.rollback()
-                assert full()==baseline,label
+                assert full()==baseline and masters()==master_baseline,label
                 frappe.db.rollback()
             print("CCPC_CONFIG_DRIFT_PASS:"+action+": eight reason-specific denials and exact rollback",flush=True)
 
