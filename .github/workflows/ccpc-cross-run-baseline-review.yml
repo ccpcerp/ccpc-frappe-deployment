@@ -325,7 +325,7 @@ jobs:
           "$BENCH_DIR/env/bin/python" -m pip install --timeout 20 --retries 1 playwright==1.56.0
           "$BENCH_DIR/env/bin/python" -m playwright install chromium
 
-      - name: Verify fractional application historical physical returns and full legacy billing regression
+      - name: Verify historical physical return rejection and complete fractional application compatibility
         env:
           CCPC_CI_DB_ID: ${{ job.services.mariadb.id }}
           CCPC_BROWSER_PROBE: ${{ github.workspace }}/scripts/background_manager/ci-runtime/test_withdrawal_returns_browser.py
