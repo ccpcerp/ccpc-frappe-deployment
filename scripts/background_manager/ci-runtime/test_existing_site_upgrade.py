@@ -3628,6 +3628,88 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False,fractional=Fal
             print("CCPC_COMMITTED_PREDRAFT_PASS:"+action+":"+str(len(cases))+
                   " committed invalid master changes rejected; exact financial and master restoration",flush=True)
 
+        def concurrent_master_denials(action,name):
+            import subprocess,select,time,re
+            def masters():
+                return normalize({dt:frappe.get_all(dt,fields=["*"],order_by="name") for dt in
+                    ("Item","Company","Account","Cost Center","Customer","Supplier","Party Account")})
+            baseline=full()
+            master_baseline=masters()
+            frappe.db.rollback()
+            for dt,record in (("Item",second_recharge.name),("Account",accounts[issuing]["6050"])):
+                assert not frappe.db.get_value(dt,record,"disabled")
+                frappe.db.rollback()
+                peer=None
+                try:
+                    # A real committed competing write, not a patched DB read.
+                    frappe.db.set_value(dt,record,"disabled",1,update_modified=False)
+                    parent_connection=frappe.db.sql("SELECT CONNECTION_ID()")[0][0]
+                    args=dict(action=action,name=name,doctype=dt,record=record,checker=checker,
+                        issuing=issuing,requesting=requesting,day=str(end),clock=clock.isoformat(),
+                        config={k:frappe.conf[k] for k in (*keys,map_key)})
+                    peer=subprocess.Popen([sys.executable,"-B",str(Path(__file__).resolve().with_name("test_master_change_race_peer.py")),
+                        json.dumps(args)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                    connection=None
+                    deadline=time.monotonic()+30
+                    while time.monotonic()<deadline:
+                        if not select.select([peer.stdout],[],[],1)[0]:
+                            continue
+                        line=peer.stdout.readline()
+                        if line.startswith("CCPC_MASTER_RACE_READY:"):
+                            connection=int(line.split(":",1)[1])
+                            break
+                        if not line:
+                            break
+                    assert connection and connection!=parent_connection,"Master peer readiness missing"
+                    deadline=time.monotonic()+20
+                    observed=0
+                    while time.monotonic()<deadline:
+                        waiting=False
+                        for process in frappe.db.sql("SHOW FULL PROCESSLIST",as_dict=True):
+                            query=process.get("Info") or ""
+                            if (int(process.get("Id") or 0)==connection and ("tab"+dt) in query
+                                    and "FOR UPDATE" in query.upper() and "disabled" in query
+                                    and record in query):
+                                waiting=True
+                                break
+                        observed=observed+1 if waiting else 0
+                        if observed>=3:
+                            break
+                        assert peer.poll() is None,"Master peer exited before lock observed"
+                        time.sleep(0.15)
+                    assert observed>=3,"Expected master row lock not observed"
+                    print("CCPC_MASTER_RACE_LOCK_PASS:"+action+":"+dt,flush=True)
+                    frappe.db.commit()
+                    output,errors=peer.communicate(timeout=60)
+                    for line in output.splitlines():
+                        if re.fullmatch(r"CCPC_MASTER_RACE_(?:CONFLICT:[0-9]+|POLICY_DENIED|RETRY_DENIED)",line):
+                            print(line,flush=True)
+                    if peer.returncode:
+                        print("Master peer error classes: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",errors)[-4:]),flush=True)
+                        print("Master peer error frames: "+str(re.findall(r'File "[^"]*/([A-Za-z0-9_.-]+)", line (\d+), in ([A-Za-z0-9_<>]+)',errors)[-10:]),flush=True)
+                    assert peer.returncode==0 and "CCPC_MASTER_RACE_RETRY_DENIED" in output.splitlines()
+                    assert frappe.db.get_value(dt,record,"disabled")==1
+                    assert full()==baseline,"Competing master write changed financial records"
+                    expected=json.loads(json.dumps(master_baseline))
+                    rows=[row for row in expected[dt] if row["name"]==record]
+                    assert len(rows)==1
+                    rows[0]["disabled"]=1
+                    assert masters()==expected,"Unexpected committed master mutation"
+                    frappe.db.rollback()
+                finally:
+                    frappe.db.rollback()
+                    if peer is not None and peer.poll() is None:
+                        peer.kill()
+                        peer.communicate()
+                    frappe.set_user("Administrator")
+                    frappe.db.set_value(dt,record,"disabled",0,update_modified=False)
+                    frappe.db.commit()
+                    frappe.clear_cache()
+                assert full()==baseline and masters()==master_baseline
+                frappe.db.rollback()
+                print("CCPC_MASTER_RACE_CASE_PASS:"+action+":"+dt,flush=True)
+            print("CCPC_MASTER_RACE_PASS:"+action+":2",flush=True)
+
         name=act(maker,"prepare_batch",issuing=issuing,requesting=requesting,month=str(day))["name"]
         batch=frappe.get_doc(batch_dt,name)
         assert batch.status=="Draft" and batch.line_count==len(batch.items)==3 and batch.total_amount==total
@@ -3723,6 +3805,8 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False,fractional=Fal
                 print("CCPC_MIXED_UOM_CONFIG_DENIALS_PASS: seven invalid mappings rejected, no invoice or ledger mutation",flush=True)
             if drift and os.environ.get("CCPC_COMMITTED_PREDRAFT_REVIEW")=="1":
                 committed_predraft_denials("create_invoice_drafts",name)
+            if drift and os.environ.get("CCPC_MASTER_RACE_REVIEW")=="1":
+                concurrent_master_denials("create_invoice_drafts",name)
             pair=act(checker,"create_invoice_drafts",name=name)
             links=(("Sales Invoice",pair["sales_invoice"]),("Purchase Invoice",pair["purchase_invoice"]))
             for dt,invoice_name in links:
@@ -3739,6 +3823,8 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False,fractional=Fal
             frappe.db.rollback()
             if drift:
                 drift_denials("post_invoices",name)
+            if drift and os.environ.get("CCPC_MASTER_RACE_REVIEW")=="1":
+                concurrent_master_denials("post_invoices",name)
             assert act(checker,"post_invoices",name=name)==pair
             for dt,invoice_name in links:
                 invoice=frappe.get_doc(dt,invoice_name)
@@ -3769,6 +3855,8 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False,fractional=Fal
             act(checker,"approve_correction",name=req)
             if drift and os.environ.get("CCPC_COMMITTED_PREDRAFT_REVIEW")=="1":
                 committed_predraft_denials("create_correction_drafts",req)
+            if drift and os.environ.get("CCPC_MASTER_RACE_REVIEW")=="1":
+                concurrent_master_denials("create_correction_drafts",req)
             notes=act(checker,"create_correction_drafts",name=req,posting_date=str(end))
             note_links=(("Sales Invoice",pair["sales_invoice"],notes["credit_note"]),
                         ("Purchase Invoice",pair["purchase_invoice"],notes["debit_note"]))
@@ -3786,6 +3874,8 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False,fractional=Fal
             frappe.db.rollback()
             if drift:
                 drift_denials("post_correction",req)
+            if drift and os.environ.get("CCPC_MASTER_RACE_REVIEW")=="1":
+                concurrent_master_denials("post_correction",req)
             assert act(checker,"post_correction",name=req)==notes
             for dt,invoice_name,note_name in note_links:
                 assert frappe.db.get_value(dt,invoice_name,"outstanding_amount")==0
