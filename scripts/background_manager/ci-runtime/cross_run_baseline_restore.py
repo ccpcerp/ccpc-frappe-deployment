@@ -2682,9 +2682,10 @@ finally:
                                             denied=subprocess.run(recovery_cli+["--database="+forbidden,"-e","SELECT COUNT(*) FROM `tabUser`"],
                                                 env=recovery_env,timeout=30,capture_output=True)
                                             need(denied.returncode!=0,"Recovery credential can access another database")
-                                        recovery_site=sites/"ci-recovery.localhost"
-                                        need(not recovery_site.exists(),"Existing recovery site")
-                                        recovery_site.mkdir(mode=0o700)
+                                        site_candidate=sites/"ci-recovery.localhost"
+                                        need(not site_candidate.exists(),"Existing recovery site")
+                                        site_candidate.mkdir(mode=0o700)
+                                        recovery_site=site_candidate
                                         for rel in ("public/files","private/files","private/backups","locks","logs"):
                                             (recovery_site/rel).mkdir(parents=True,exist_ok=True)
                                         recovery_config=json.loads(original_config)
