@@ -2544,9 +2544,27 @@ finally:
                             elif os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="multi-source":
                                 upgrade_stage("multi-source",("CCPC_MULTI_SOURCE_ISSUES_PASS:","CCPC_MULTI_SOURCE_BATCH_PASS:","CCPC_MULTI_SOURCE_INVOICE_PASS:","CCPC_MULTI_SOURCE_CORRECTION_PASS:"))
                             else:
-                                upgrade_stage("billing-batch",("CCPC_BILLING_API_ACTION_PASS:prepare_batch","CCPC_MONTHLY_BILLING_DRAFT_PASS:","CCPC_MONTHLY_BILLING_CONCURRENCY_PASS:","CCPC_BATCH_RACE_LOCK_OBSERVED","CCPC_BATCH_RACE_LOSER_AND_RETRY_REJECTED"))
-                                upgrade_stage("late-issue-fixture",("CCPC_LATE_ISSUE_FIXTURE_PASS:",))
-                                upgrade_stage("billing-approval",("CCPC_BILLING_API_ACTION_PASS:approve_batch","CCPC_MONTHLY_FINANCE_APPROVAL_PASS:",))
+                                historical=os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="historical-approval"
+                                prefix=""
+                                if historical:
+                                    prior_approval_app="86462555b5e723b2ba0603c4888c429c14f1e4e4"
+                                    subprocess.run(git+["fetch","--no-tags","--depth=1","https://github.com/ccpcerp/ccpcerp.git",prior_approval_app],check=True,timeout=90)
+                                    need(subprocess.check_output(git+["rev-parse","FETCH_HEAD"],text=True).strip()==prior_approval_app,"Prior approval application pin mismatch")
+                                    need(not subprocess.check_output(git+["status","--porcelain"],text=True).strip(),"Disposable app checkout not clean")
+                                    subprocess.run(git+["switch","--detach",prior_approval_app],check=True,timeout=30)
+                                    prefix="legacy-"
+                                try:
+                                    upgrade_stage(prefix+"billing-batch",("CCPC_BILLING_API_ACTION_PASS:prepare_batch","CCPC_MONTHLY_BILLING_DRAFT_PASS:","CCPC_MONTHLY_BILLING_CONCURRENCY_PASS:","CCPC_BATCH_RACE_LOCK_OBSERVED","CCPC_BATCH_RACE_LOSER_AND_RETRY_REJECTED"))
+                                    upgrade_stage(prefix+"late-issue-fixture",("CCPC_LATE_ISSUE_FIXTURE_PASS:",))
+                                    upgrade_stage(prefix+"billing-approval",("CCPC_BILLING_API_ACTION_PASS:approve_batch","CCPC_MONTHLY_FINANCE_APPROVAL_PASS:",))
+                                    if historical:
+                                        upgrade_stage("historical-approval-capture",("CCPC_HISTORICAL_APPROVAL_CAPTURE_PASS:",))
+                                finally:
+                                    if historical:
+                                        subprocess.run(git+["switch","--detach",authority],check=True,timeout=30)
+                                if historical:
+                                    need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==authority,"Current approval application pin mismatch")
+                                    upgrade_stage("historical-approval-verify",("CCPC_HISTORICAL_APPROVAL_REVALIDATION_PASS:",))
                                 upgrade_stage("late-issue-guard",("CCPC_APPROVED_MONTH_LATE_ISSUE_PASS:",))
                                 upgrade_stage("invoice-drafts",("CCPC_BILLING_API_ACTION_PASS:create_invoice_drafts","CCPC_PAIRED_INVOICE_DRAFTS_PASS:",))
                                 upgrade_stage("invoice-posting",("CCPC_BILLING_API_ACTION_PASS:post_invoices","CCPC_PAIRED_INVOICE_POSTING_PASS:","CCPC_PAIRED_PAYMENT_LEDGER_EXACT_PASS:","CCPC_PAIRED_POSTING_CONCURRENCY_PASS:","CCPC_POST_RACE_LOCK_OBSERVED","CCPC_POST_RACE_LOSER_AND_RETRY_REJECTED"))
@@ -2554,7 +2572,7 @@ finally:
                                 upgrade_stage("correction-request",("CCPC_BILLING_API_ACTION_PASS:request_correction","CCPC_BILLING_API_ACTION_PASS:approve_correction","CCPC_BILLING_CORRECTION_APPROVAL_PASS:","CCPC_CORRECTION_REQUEST_CAUGHT_FAILURE_ROLLBACK_PASS","CCPC_CORRECTION_REQUEST_RACE_LOCK_OBSERVED","CCPC_CORRECTION_REQUEST_CONCURRENCY_PASS","CCPC_CORRECTION_REQUEST_DISTINCT_USER_PASS","CCPC_CORRECTION_APPROVAL_RACE_LOCK_OBSERVED","CCPC_CORRECTION_APPROVAL_CONCURRENCY_PASS","CCPC_CORRECTION_APPROVAL_DISTINCT_USER_PASS"))
                                 upgrade_stage("correction-drafts",("CCPC_BILLING_API_ACTION_PASS:create_correction_drafts","CCPC_PAIRED_CORRECTION_DRAFTS_PASS:",))
                                 final_review=os.environ.get("CCPC_CORRECTION_FINAL_REVIEW","correction-first")
-                                need(final_review in ("correction-first","payment-first","browser-submit"),"Unknown correction final review")
+                                need(final_review in ("correction-first","payment-first","browser-submit","historical-approval"),"Unknown correction final review")
                                 def browser_billing(phase,markers):
                                     browser=subprocess.run([str(bench/"env/bin/python"),"-B",os.environ["CCPC_BILLING_BROWSER_PROBE"],str(state_path),phase],
                                         cwd=sites,env=upgrade_child,capture_output=True,text=True,timeout=420)
@@ -2578,6 +2596,8 @@ finally:
                                     upgrade_stage("correction-posting",("CCPC_BILLING_API_ACTION_PASS:post_correction","CCPC_BILLING_API_CONTEXT_PASS:","CCPC_BILLING_FROZEN_LINES_PASS:","CCPC_BILLING_PAIR_DISCOVERY_PASS:","CCPC_PAIRED_CORRECTION_POSTING_PASS:","CCPC_CORRECTION_POSTING_RACE_LOCK_OBSERVED","CCPC_CORRECTION_POSTING_CONCURRENCY_PASS","CCPC_CORRECTION_POSTING_DISTINCT_USER_PASS","CCPC_POPULATED_CORRECTION_SCHEMA_SYNC_PASS:","CCPC_NATIVE_PAYMENT_AFTER_DRAFT_PASS:","CCPC_NATIVE_PAYMENT_SALES_RACE_LOCK_OBSERVED","CCPC_NATIVE_PAYMENT_PURCHASE_RACE_LOCK_OBSERVED","CCPC_NATIVE_PAYMENT_SALES_CONCURRENCY_PASS","CCPC_NATIVE_PAYMENT_PURCHASE_CONCURRENCY_PASS","CCPC_JOURNAL_NATIVE_PARTY_TYPES_PASS","CCPC_NATIVE_JOURNAL_AFTER_DRAFT_PASS:","CCPC_NATIVE_RECONCILIATION_GUARD_PASS:","CCPC_NATIVE_REPOST_ORIGINALS_PASS:","CCPC_NATIVE_REPOST_NOTES_PASS:","CCPC_LEGACY_PAYMENT_REPOST_ORIGINALS_PASS:","CCPC_LEGACY_PAYMENT_REPOST_NOTES_PASS:","CCPC_NATIVE_JOURNAL_SALES_RACE_LOCK_OBSERVED","CCPC_NATIVE_JOURNAL_PURCHASE_RACE_LOCK_OBSERVED","CCPC_NATIVE_JOURNAL_SALES_CONCURRENCY_PASS","CCPC_NATIVE_JOURNAL_PURCHASE_CONCURRENCY_PASS"))
                                     browser_billing("posted",("CCPC_BILLING_BROWSER_HTTP_PASS:posted:","CCPC_BILLING_BROWSER_PASS:posted:"))
                                 upgrade_stage("billing-desk",("CCPC_BILLING_DESK_PAGE_PASS:",))
+                                if historical:
+                                    upgrade_stage("historical-approval-final",("CCPC_HISTORICAL_APPROVAL_FINAL_PASS:",))
                         finally:
                             subprocess.run(git+["switch","--detach",new],check=True,timeout=30)
                         need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==new,"Accepted candidate not restored")
