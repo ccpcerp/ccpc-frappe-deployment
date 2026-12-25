@@ -2571,6 +2571,149 @@ finally:
                                 if os.environ.get("CCPC_POPULATED_MIGRATION_REVIEW")=="1":
                                     need(os.environ.get("CCPC_ORDINARY_ACCOUNTING_REVIEW")=="1","Populated migration requires ordinary accounting fixture")
                                     upgrade_stage("populated-migration",("CCPC_POPULATED_MIGRATION_BASELINE_PASS:","CCPC_POPULATED_MIGRATION_PASS:1:","CCPC_POPULATED_MIGRATION_PASS:2:","CCPC_POPULATED_MIGRATION_REPEAT_PASS:"))
+                                if os.environ.get("CCPC_POPULATED_RECOVERY_REVIEW")=="1":
+                                    need(os.environ.get("CCPC_POPULATED_MIGRATION_REVIEW")=="1","Recovery requires populated migration fixture")
+                                    failed_db="ci_ccpc_recovery_failed"
+                                    recovered_db="ci_ccpc_recovery_verified"
+                                    need(upgrade_db=="ci_ccpc_cross_run_upgrade","Unexpected recovery source")
+                                    def populated_fingerprint(database):
+                                        need(database in (upgrade_db,failed_db,recovered_db),"Unexpected fingerprint database")
+                                        inventory=[tuple(line.split("\t")) for line in sql(
+                                            "SELECT TABLE_NAME,TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA='"+database+"' ORDER BY BINARY TABLE_NAME").splitlines()]
+                                        need(len(inventory)>=737 and all(kind in ("BASE TABLE","SEQUENCE") for _,kind in inventory),"Unexpected recovery table inventory")
+                                        # No external schema objects are silently omitted from this rehearsal.
+                                        for table,field in (("ROUTINES","ROUTINE_SCHEMA"),("EVENTS","EVENT_SCHEMA"),("TRIGGERS","TRIGGER_SCHEMA")):
+                                            need(sql("SELECT COUNT(*) FROM information_schema."+table+" WHERE "+field+"='"+database+"'")=="0","Unexpected recovery "+table)
+                                        columns={}
+                                        for line in sql("SELECT TABLE_NAME,COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='"+database+"' ORDER BY BINARY TABLE_NAME,ORDINAL_POSITION").splitlines():
+                                            table,column=line.split("\t")
+                                            columns.setdefault(table,[]).append(column)
+                                        def batches(statements):
+                                            group=[]
+                                            size=0
+                                            for stmt in statements:
+                                                n=len(stmt.encode("utf-8"))+1
+                                                need(n<48000,"Oversized recovery SQL statement")
+                                                if group and size+n>48000:
+                                                    yield sql(";".join(group)+";",database)
+                                                    group=[]
+                                                    size=0
+                                                group.append(stmt)
+                                                size+=n
+                                            if group:
+                                                yield sql(";".join(group)+";",database)
+                                        ddl=["SHOW CREATE "+("SEQUENCE " if kind=="SEQUENCE" else "TABLE ")+quote(table) for table,kind in inventory]
+                                        schemas=[hashlib.sha256(chunk.encode()).hexdigest() for chunk in batches(ddl)]
+                                        queries=[]
+                                        for table,kind in inventory:
+                                            fields=columns[table]
+                                            # Binary-safe, NULL-aware representations of each stored
+                                            # value; cast numbers to strings before HEX to preserve decimals.
+                                            projection="JSON_ARRAY("+",".join("HEX(CAST("+quote(field)+" AS BINARY))" for field in fields)+")"
+                                            queries.extend(["SELECT '"+table+"','C',COUNT(*) FROM "+quote(table),
+                                                "SELECT '"+table+"','R',SHA2("+projection+",256) FROM "+quote(table)+" ORDER BY 3"])
+                                        counts={}
+                                        hashes={}
+                                        for output in batches(queries):
+                                            for line in output.splitlines():
+                                                table,kind,value=line.split("\t")
+                                                if kind=="C":
+                                                    need(table not in counts,"Duplicate table count")
+                                                    counts[table]=int(value)
+                                                    hashes[table]=hashlib.sha256()
+                                                else:
+                                                    need(kind=="R" and re.fullmatch("[0-9a-f]{64}",value) is not None,"Invalid recovery row hash")
+                                                    hashes[table].update((value+"\n").encode())
+                                        need(set(counts)=={table for table,_ in inventory},"Incomplete recovery fingerprint")
+                                        return dict(inventory=inventory,schemas=schemas,
+                                            rows={table:(counts[table],hashes[table].hexdigest()) for table in counts})
+
+                                    backup=Path(os.environ["RUNNER_TEMP"])/"ccpc-populated-recovery.sql"
+                                    original_config=upgrade_config.read_bytes()
+                                    before_recovery=populated_fingerprint(upgrade_db)
+                                    fd=os.open(backup,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+                                    recovery_site=None
+                                    recovery_identity=None
+                                    try:
+                                        with os.fdopen(fd,"wb") as stream:
+                                            dumped=subprocess.run(["mariadb-dump","--no-defaults","--protocol=tcp","--host=127.0.0.1",
+                                                "--port=3306","--user=root","--single-transaction","--quick","--hex-blob",
+                                                "--skip-lock-tables","--routines","--events","--triggers","--skip-comments","--skip-dump-date",
+                                                "--no-create-db",upgrade_db],env=env,stdout=stream,stderr=subprocess.PIPE,timeout=180)
+                                        need(dumped.returncode==0 and 0<backup.stat().st_size<=256*1024*1024,"Populated backup failed")
+                                        digest=hashlib.sha256(backup.read_bytes()).hexdigest()
+                                        need(populated_fingerprint(upgrade_db)==before_recovery,"Backup changed source database")
+                                        print("CCPC_POPULATED_BACKUP_PASS: "+str(len(before_recovery["inventory"]))+" schema objects, "+
+                                              str(sum(n for n,_ in before_recovery["rows"].values()))+" rows, private SQL backup and SHA256 verified",flush=True)
+                                        def restore_recovery(target):
+                                            need(target in (failed_db,recovered_db),"Invalid recovery target")
+                                            need(sql("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='"+target+"'")=="0","Recovery target already exists")
+                                            need(hashlib.sha256(backup.read_bytes()).hexdigest()==digest,"Recovery backup digest mismatch")
+                                            sql("CREATE DATABASE "+quote(target)+" CHARACTER SET utf8mb4 COLLATE "+collation)
+                                            created.append(target)
+                                            with backup.open("rb") as stream:
+                                                result=subprocess.run(cli+["--database="+target],stdin=stream,env=env,timeout=180,
+                                                    stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+                                            need(result.returncode==0,"Populated database restore failed")
+                                            need(populated_fingerprint(target)==before_recovery,"Restored schema, sequence or row fingerprint differs")
+                                        restore_recovery(failed_db)
+                                        print("CCPC_POPULATED_FIRST_RESTORE_PASS: complete database schema and stored rows exactly match",flush=True)
+                                        # Simulate a committed partial failure ONLY on a disposable clone.
+                                        # Do not mutate or overwrite the original populated source.
+                                        sql("UPDATE `tabCCPC Billing Correction Request` SET status='Drafted' WHERE name='ci-multi-source-correction-001'",failed_db)
+                                        need(sql("SELECT status FROM `tabCCPC Billing Correction Request` WHERE name='ci-multi-source-correction-001'",failed_db)=="Drafted","Recovery failure injection missing")
+                                        need(populated_fingerprint(failed_db)!=before_recovery,"Injected clone failure not detected")
+                                        restore_recovery(recovered_db)
+                                        need(sql("SELECT status FROM `tabCCPC Billing Correction Request` WHERE name='ci-multi-source-correction-001'",recovered_db)=="Posted","Recovered correction evidence missing")
+                                        need(sql("SELECT status FROM `tabCCPC Billing Correction Request` WHERE name='ci-multi-source-correction-001'",failed_db)=="Drafted","Failed clone overwritten")
+                                        print("CCPC_POPULATED_ROLLBACK_RESTORE_PASS: independent clean recovery after committed clone failure",flush=True)
+                                        recovery_user="ci_recover_"+secrets.token_hex(8)
+                                        recovery_password=secrets.token_hex(32)
+                                        identity_candidate="'"+recovery_user+"'@'%'"
+                                        sql("CREATE USER "+identity_candidate+" IDENTIFIED BY '"+recovery_password+"'")
+                                        recovery_identity=identity_candidate
+                                        sql("GRANT ALL PRIVILEGES ON "+quote(recovered_db)+".* TO "+recovery_identity)
+                                        recovery_cli=["mariadb","--no-defaults","--protocol=tcp","--host=127.0.0.1","--port=3306",
+                                                      "--user="+recovery_user,"--batch","--skip-column-names"]
+                                        recovery_env=dict(upgrade_child,MYSQL_PWD=recovery_password)
+                                        need(subprocess.check_output(recovery_cli+["--database="+recovered_db,"-e","SELECT DATABASE()"],
+                                            env=recovery_env,timeout=30,text=True).strip()==recovered_db,"Recovery credential cannot access its database")
+                                        for forbidden in (upgrade_db,failed_db,*DATABASES):
+                                            denied=subprocess.run(recovery_cli+["--database="+forbidden,"-e","SELECT COUNT(*) FROM `tabUser`"],
+                                                env=recovery_env,timeout=30,capture_output=True)
+                                            need(denied.returncode!=0,"Recovery credential can access another database")
+                                        recovery_site=sites/"ci-recovery.localhost"
+                                        need(not recovery_site.exists(),"Existing recovery site")
+                                        recovery_site.mkdir(mode=0o700)
+                                        for rel in ("public/files","private/files","private/backups","locks","logs"):
+                                            (recovery_site/rel).mkdir(parents=True,exist_ok=True)
+                                        recovery_config=json.loads(original_config)
+                                        recovery_config.update(db_name=recovered_db,db_user=recovery_user,db_password=recovery_password)
+                                        config_file=recovery_site/"site_config.json"
+                                        fd_config=os.open(config_file,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+                                        with os.fdopen(fd_config,"w") as stream:
+                                            json.dump(recovery_config,stream)
+                                        probe=Path(os.environ["CCPC_UPGRADE_PROBE"]).with_name("test_populated_recovery.py")
+                                        native=subprocess.run([str(bench/"env/bin/python"),"-B",str(probe)],cwd=sites,
+                                            env=upgrade_child,capture_output=True,text=True,timeout=120)
+                                        print("\n".join(line for line in native.stdout.splitlines() if line.startswith("CCPC_POPULATED_RECOVERY_")),flush=True)
+                                        if native.returncode:
+                                            print("Recovery failure classes: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",native.stderr)[-3:]),flush=True)
+                                            print("Recovery failure frames: "+str(re.findall(r'File "[^"]*/([A-Za-z0-9_.-]+)", line (\d+), in ([A-Za-z0-9_<>]+)',native.stderr)[-8:]),flush=True)
+                                        need(native.returncode==0 and any(line.startswith("CCPC_POPULATED_RECOVERY_NATIVE_PASS:") for line in native.stdout.splitlines()),"Recovered native application verification failed")
+                                        need(populated_fingerprint(recovered_db)==before_recovery,"Read-only recovery probe changed restored database")
+                                        need(populated_fingerprint(upgrade_db)==before_recovery and upgrade_config.read_bytes()==original_config,
+                                             "Recovery changed populated source or site configuration")
+                                        need(snapshot(DATABASES[1])==second,"Recovery changed independent control database")
+                                        print("CCPC_POPULATED_RECOVERY_ISOLATION_PASS: recovered application read-only, original and control unchanged, separate credential",flush=True)
+                                    finally:
+                                        try:
+                                            if recovery_identity:
+                                                sql("DROP USER "+recovery_identity)
+                                        finally:
+                                            if recovery_site is not None and (recovery_site/"site_config.json").is_file():
+                                                (recovery_site/"site_config.json").unlink()
+                                            backup.unlink()
                             elif os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="mixed-uom":
                                 upgrade_stage("mixed-uom",("CCPC_MIXED_UOM_ISSUES_PASS:","CCPC_MIXED_UOM_BATCH_PASS:","CCPC_MIXED_UOM_CONFIG_DENIALS_PASS:","CCPC_MIXED_UOM_INVOICE_PASS:","CCPC_MIXED_UOM_CORRECTION_PASS:"))
                             elif os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="mixed-source":
