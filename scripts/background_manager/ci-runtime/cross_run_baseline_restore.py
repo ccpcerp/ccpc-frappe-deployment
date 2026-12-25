@@ -2520,7 +2520,7 @@ finally:
                         # Evaluate the new intercompany authority module on the
                         # isolated upgrade database; never enable billing or
                         # cross-company issuance in the accepted release.
-                        authority="86462555b5e723b2ba0603c4888c429c14f1e4e4"
+                        authority="cf03e734be2b307249a0a15bd85a088f3d7b9777"
                         need(not subprocess.check_output(git+["status","--porcelain"],text=True).strip(),"Disposable app checkout is not clean")
                         subprocess.run(git+["fetch","--no-tags","--depth=1","https://github.com/ccpcerp/ccpcerp.git",authority],check=True,timeout=90)
                         need(subprocess.check_output(git+["rev-parse","FETCH_HEAD"],text=True).strip()==authority,"Billing authority pin mismatch")
@@ -2534,7 +2534,9 @@ finally:
                             upgrade_stage("billing-authority",("CCPC_INTERCOMPANY_AUTHORITY_PASS:",))
                             upgrade_stage("cross-company-issue",("CCPC_CROSS_COMPANY_ISSUE_PASS:",))
                             upgrade_stage("billing-source",("CCPC_BILLING_SOURCE_EVIDENCE_PASS:",))
-                            if os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="mixed-uom":
+                            if os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="fractional":
+                                upgrade_stage("fractional",("CCPC_FRACTIONAL_ISSUES_PASS:","CCPC_FRACTIONAL_SOURCE_DENIALS_PASS:","CCPC_FRACTIONAL_BATCH_PASS:","CCPC_FRACTIONAL_DIGEST_PASS:","CCPC_MIXED_UOM_CONFIG_DENIALS_PASS:","CCPC_FRACTIONAL_INVOICE_PASS:","CCPC_FRACTIONAL_CORRECTION_PASS:"))
+                            elif os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="mixed-uom":
                                 upgrade_stage("mixed-uom",("CCPC_MIXED_UOM_ISSUES_PASS:","CCPC_MIXED_UOM_BATCH_PASS:","CCPC_MIXED_UOM_CONFIG_DENIALS_PASS:","CCPC_MIXED_UOM_INVOICE_PASS:","CCPC_MIXED_UOM_CORRECTION_PASS:"))
                             elif os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="mixed-source":
                                 upgrade_stage("mixed-source",("CCPC_MIXED_SOURCE_ISSUES_PASS:","CCPC_MIXED_SOURCE_BATCH_PASS:","CCPC_MIXED_SOURCE_INVOICE_PASS:","CCPC_MIXED_SOURCE_CORRECTION_PASS:"))
