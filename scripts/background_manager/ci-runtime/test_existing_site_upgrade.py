@@ -3681,6 +3681,119 @@ def fractional_billing(state_path):
     return multi_source_billing(state_path,mixed=True,mixed_uom=True,fractional=True)
 
 
+def fractional_return_regression(state_path):
+    """Actual same-company return/reversal on the new fractional billing pin."""
+    from ccpcerp.ccpc_erp.linked_return_api import get_return_context,submit_return,submit_reversal
+    from ccpcerp.ccpc_erp.linked_return_source import read_original_issue,_integer
+    from ccpcerp.ccpc_erp.linked_return_policy import ReturnPolicyError
+    state=json.loads(state_path.read_text())
+    actor,peer=state["actors"]
+    slip=state["slip"]
+    record_dt="CCPC Material Return"
+    reversal_dt="CCPC Material Return Reversal"
+    original_return="ci-upgrade-return-001"
+    original_reversal="ci-upgrade-reversal-001"
+    new_return="ci-fractional-regression-return-001"
+    new_reversal="ci-fractional-regression-reverse-001"
+    def full():
+        data=snapshot()
+        for dt in (record_dt,reversal_dt):
+            data[dt]=frappe.get_all(dt,fields=["*"],order_by="name")
+        return normalize(data)
+    def balance(qty,returned):
+        bin=frappe.db.get_value("Bin",{"item_code":state["item"],"warehouse":state["warehouse"]},
+            ["actual_qty","valuation_rate","stock_value"],as_dict=True)
+        assert (bin.actual_qty,bin.valuation_rate,bin.stock_value)==(qty,125,qty*125)
+        item=frappe.get_doc("Withdrawal Slip",slip).items[0]
+        assert (item.issued_qty,item.returned_qty,item.net_used_qty)==(3,returned,3-returned)
+    before=full()
+    assert len(before[record_dt])==len(before[reversal_dt])==1
+    assert before[record_dt][0]["name"]==original_return and before[reversal_dt][0]["name"]==original_reversal
+    balance(17,0)
+    source=read_original_issue(slip,state["issue"],state["row"],allow_history=True)
+    assert type(source.quantity) is int and source.quantity==3 and source.cost_cents==37500
+    frappe.db.rollback()
+    def as_actor(user,operation,commit=False):
+        frappe.set_user(user)
+        try:
+            result=operation()
+            if commit:
+                frappe.db.commit()
+            return result
+        finally:
+            frappe.db.rollback()
+            frappe.set_user("Administrator")
+            frappe.db.rollback()
+    def denied(user,operation,reason):
+        try:
+            as_actor(user,operation)
+        except (frappe.ValidationError,ReturnPolicyError) as exc:
+            assert reason.lower() in str(exc).lower()
+        else:
+            raise AssertionError("Invalid physical return operation accepted")
+    ctx=as_actor(actor,lambda:get_return_context(slip))
+    assert (ctx["issued_qty"],ctx["returned_qty"],ctx["remaining_qty"],ctx["unit_cost_cents"])==(3,0,3,12500)
+    assert len(ctx["records"])==1 and ctx["records"][0]["reversed"]
+    # The physical return reader must still reject fractional quantities even
+    # when all source tracking records are altered to agree. Roll back fixture.
+    try:
+        frappe.db.set_value("Stock Entry Detail",state["row"],"transfer_qty",2.5,update_modified=False)
+        try:
+            read_original_issue(slip,state["issue"],state["row"],allow_history=True)
+        except ReturnPolicyError as exc:
+            assert "Nonintegral source quantity" in str(exc)
+        else:
+            raise AssertionError("Fractional physical return evidence accepted")
+    finally:
+        frappe.db.rollback()
+    assert full()==before
+    frappe.db.rollback()
+    result=as_actor(actor,lambda:submit_return(slip,2,new_return),commit=True)
+    assert result==dict(name=new_return,submitted=1)
+    receipt=frappe.get_doc(record_dt,new_return)
+    assert receipt.original_issue==state["issue"] and receipt.returned_qty==2 and receipt.returned_cost_cents==25000
+    assert receipt.expense_revision==state["approved"]["Expense"] and receipt.center_revision==state["approved"]["Center"]
+    balance(19,2)
+    after_return=full()
+    frappe.db.rollback()
+    ctx=as_actor(actor,lambda:get_return_context(slip))
+    assert (ctx["issued_qty"],ctx["returned_qty"],ctx["remaining_qty"],ctx["unit_cost_cents"])==(3,2,1,12500)
+    assert len(ctx["records"])==2 and sum(not row["reversed"] for row in ctx["records"])==1
+    denied(actor,lambda:submit_reversal(slip,new_return,new_reversal,"Synthetic same actor denial"),"different authorized employee")
+    denied(actor,lambda:submit_return(slip,2,"ci-fractional-regression-excess-001"),"within the unreturned")
+    assert full()==after_return
+    frappe.db.rollback()
+    print("CCPC_FRACTIONAL_RETURN_POST_PASS: two whole units returned at historical PHP250, prior reversed history retained, over-return and same-actor reversal denied",flush=True)
+    result=as_actor(peer,lambda:submit_reversal(slip,new_return,new_reversal,"Synthetic fractional billing compatibility rehearsal"),commit=True)
+    assert result==dict(name=new_reversal,submitted=1)
+    rev=frappe.get_doc(reversal_dt,new_reversal)
+    assert rev.material_return==new_return and rev.reversed_cost_cents==25000
+    balance(17,0)
+    for voucher,qty,expense in ((receipt.receipt,2,-250),(rev.compensation,-2,250)):
+        sle=frappe.get_all("Stock Ledger Entry",filters={"voucher_no":voucher,"is_cancelled":0},fields=["*"])
+        assert len(sle)==1 and sle[0].actual_qty==qty and sle[0].stock_value_difference==qty*125
+        assert sle[0].company==state["company"] and sle[0].item_code==state["item"] and sle[0].warehouse==state["warehouse"]
+        gl=frappe.get_all("GL Entry",filters={"voucher_type":"Stock Entry","voucher_no":voucher,"is_cancelled":0},fields=["*"])
+        assert gl and all(g.company==state["company"] for g in gl)
+        assert sum(_integer(g.debit,100) for g in gl)==sum(_integer(g.credit,100) for g in gl)==25000
+        assert sum(_integer(g.debit,100)-_integer(g.credit,100) for g in gl if
+            g.account==state["account"] and g.department==state["department"] and g.cost_center==state["center"])==expense*100
+    after=full()
+    for dt in ("Stock Entry","Stock Entry Detail","Stock Ledger Entry","GL Entry","Equipment Registry",
+               "CCPC Expense Mapping Revision","CCPC Center Mapping Revision","CCPC Mapping Decision Use",record_dt,reversal_dt):
+        current={row["name"]:row for row in after[dt]}
+        assert all(current.get(row["name"])==row for row in before[dt]),dt
+    assert len(after[record_dt])==len(after[reversal_dt])==2
+    frappe.db.rollback()
+    ctx=as_actor(peer,lambda:get_return_context(slip))
+    assert (ctx["issued_qty"],ctx["returned_qty"],ctx["remaining_qty"])==(3,0,3)
+    assert len(ctx["records"])==2 and all(row["reversed"] for row in ctx["records"])
+    denied(peer,lambda:submit_reversal(slip,new_return,"ci-fractional-regression-replay-001","Synthetic replay"),"already reversed")
+    assert full()==after
+    frappe.db.rollback()
+    print("CCPC_FRACTIONAL_RETURN_REVERSAL_PASS: independent native PHP250 compensation, exact SLE/GL, restored Bin, historical rows and replay protection",flush=True)
+
+
 if __name__ == "__main__":
     import subprocess
     assert os.environ.get("GITHUB_ACTIONS") == "true"
@@ -3688,12 +3801,12 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
-    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first", "billing-desk", "multi-source", "mixed-source", "mixed-uom", "fractional")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"cf03e734be2b307249a0a15bd85a088f3d7b9777","cross-company-issue":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-batch":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-approval":"cf03e734be2b307249a0a15bd85a088f3d7b9777","late-issue-fixture":"cf03e734be2b307249a0a15bd85a088f3d7b9777","late-issue-guard":"cf03e734be2b307249a0a15bd85a088f3d7b9777","invoice-drafts":"cf03e734be2b307249a0a15bd85a088f3d7b9777","invoice-posting":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-preflight":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-request":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-drafts":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-posting":"cf03e734be2b307249a0a15bd85a088f3d7b9777","payment-first":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-desk":"cf03e734be2b307249a0a15bd85a088f3d7b9777","multi-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","mixed-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","mixed-uom":"cf03e734be2b307249a0a15bd85a088f3d7b9777","fractional":"cf03e734be2b307249a0a15bd85a088f3d7b9777"}[mode])
+    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first", "billing-desk", "multi-source", "mixed-source", "mixed-uom", "fractional", "fractional-return-regression")
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"cf03e734be2b307249a0a15bd85a088f3d7b9777","cross-company-issue":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-batch":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-approval":"cf03e734be2b307249a0a15bd85a088f3d7b9777","late-issue-fixture":"cf03e734be2b307249a0a15bd85a088f3d7b9777","late-issue-guard":"cf03e734be2b307249a0a15bd85a088f3d7b9777","invoice-drafts":"cf03e734be2b307249a0a15bd85a088f3d7b9777","invoice-posting":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-preflight":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-request":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-drafts":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-posting":"cf03e734be2b307249a0a15bd85a088f3d7b9777","payment-first":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-desk":"cf03e734be2b307249a0a15bd85a088f3d7b9777","multi-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","mixed-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","mixed-uom":"cf03e734be2b307249a0a15bd85a088f3d7b9777","fractional":"cf03e734be2b307249a0a15bd85a088f3d7b9777","fractional-return-regression":"cf03e734be2b307249a0a15bd85a088f3d7b9777"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
     try:
-        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting,"correction-preflight":billing_correction_preflight,"correction-request":correction_request,"correction-drafts":correction_drafts,"correction-posting":correction_posting,"payment-first":payment_first_correction,"billing-desk":billing_desk,"multi-source":multi_source_billing,"mixed-source":mixed_source_billing,"mixed-uom":mixed_uom_billing,"fractional":fractional_billing}[mode](state_path)
+        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting,"correction-preflight":billing_correction_preflight,"correction-request":correction_request,"correction-drafts":correction_drafts,"correction-posting":correction_posting,"payment-first":payment_first_correction,"billing-desk":billing_desk,"multi-source":multi_source_billing,"mixed-source":mixed_source_billing,"mixed-uom":mixed_uom_billing,"fractional":fractional_billing,"fractional-return-regression":fractional_return_regression}[mode](state_path)
     finally:
         frappe.destroy()
