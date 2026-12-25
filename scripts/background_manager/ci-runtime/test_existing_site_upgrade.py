@@ -4213,6 +4213,155 @@ def ordinary_accounting_regression(state_path):
     print("CCPC_ORDINARY_ACCOUNTING_ISOLATION_PASS: all prior protected financial and stock evidence unchanged",flush=True)
 
 
+def populated_billing_migration(state_path):
+    """Run native migration twice on the populated, isolated candidate site."""
+    from frappe.migrate import SiteMigration
+    from ccpcerp.ccpc_erp.finance_doctype_security import PROTECTED_FINANCE_DOCTYPES
+    from ccpcerp.ccpc_erp.intercompany_billing_authority import (
+        PREPARER_ROLE,CHECKER_ROLE,require_billing_actor,
+    )
+    from ccpcerp.ccpc_erp import intercompany_billing_api as api
+    state=json.loads(state_path.read_text())
+    issuer,buyer=state["company"],"CI Synthetic Beta"
+    maker,checker="ci-billing-maker@example.invalid","ci-billing-checker@example.invalid"
+    private=("CCPC Material Return","CCPC Material Return Reversal","CCPC Billing Correction Request",
+             *PROTECTED_FINANCE_DOCTYPES)
+    parents=set(TABLES)|set(private)|{
+        "Intercompany Material Billing Batch","Intercompany Material Billing Item",
+        "Sales Invoice","Sales Invoice Item","Purchase Invoice","Purchase Invoice Item",
+        "Payment Ledger Entry","Advance Payment Ledger Entry","Payment Entry","Payment Entry Reference",
+        "Journal Entry","Journal Entry Account","Unreconcile Payment","Unreconcile Payment Entries",
+        "Repost Accounting Ledger","Repost Payment Ledger",
+        "Company","Account","Cost Center","Customer","Supplier","Party Account","Item","UOM","Warehouse","Department",
+    }
+    # Include the real native child tables from the pinned DocType metadata.
+    # No invented names or omission of tax, advance, accounting or repost rows.
+    tables=set(parents)
+    for dt in sorted(parents):
+        assert frappe.db.table_exists(dt),dt
+        for field in frappe.get_meta(dt).fields:
+            if field.fieldtype in ("Table","Table MultiSelect") and field.options:
+                assert frappe.db.table_exists(field.options),dt+":"+field.options
+                tables.add(field.options)
+    tables=tuple(sorted(tables))
+    def full():
+        return normalize({dt:frappe.get_all(dt,fields=["*"],order_by="name") for dt in tables})
+    def patch_logs():
+        return normalize(frappe.get_all("Patch Log",fields=["*"],order_by="name"))
+    def authority_snapshot():
+        return normalize({
+            "roles":frappe.get_all("Has Role",filters={"parenttype":"User","role":["in",
+                [PREPARER_ROLE,CHECKER_ROLE,"Stockroom Personnel"]]},fields=["parent","role"],order_by="parent asc,role asc"),
+            "company_grants":frappe.get_all("User Permission",filters={"allow":"Company"},
+                fields=["user","allow","for_value","apply_to_all_doctypes","applicable_for"],order_by="user asc,for_value asc,name asc"),
+        })
+    def schema_and_access():
+        assert set(frappe.get_installed_apps())=={"frappe","erpnext","ccpcerp"}
+        assert frappe.conf.pause_scheduler and frappe.conf.disable_scheduler
+        assert not any(v for k,v in frappe.conf.items() if k.startswith("ccpc_intercompany_") and "_review_" in k)
+        assert not frappe.conf.get("ccpc_intercompany_recharge_review_item")
+        assert not frappe.conf.get("ccpc_intercompany_recharge_review_items_by_uom")
+        expected_indexes={
+            "CCPC Material Return":("request_id","receipt"),
+            "CCPC Material Return Reversal":("request_id","material_return","compensation"),
+            "Intercompany Material Billing Batch":("review_scope_key",),
+            "Intercompany Material Billing Item":("stock_entry_detail",),
+            "CCPC Billing Correction Request":("request_id","billing_batch","sales_invoice","purchase_invoice","credit_note","debit_note"),
+        }
+        for dt,fields in expected_indexes.items():
+            rows=frappe.db.sql("SHOW INDEX FROM "+chr(96)+"tab"+dt+chr(96),as_dict=True)
+            for field in fields:
+                names={r.Key_name for r in rows if r.Column_name==field and int(r.Non_unique)==0
+                    and int(r.Seq_in_index)==1 and r.Sub_part is None}
+                assert any(sum(r.Key_name==key for r in rows)==1 for key in names),dt+":"+field
+        for dt in private:
+            assert not frappe.get_meta(dt).permissions,dt
+            assert not frappe.db.count("Custom DocPerm",{"parent":dt}),dt
+        page=frappe.get_doc("Page","ccpc-intercompany-billing")
+        assert page.standard=="Yes" and {row.role for row in page.roles}=={PREPARER_ROLE,CHECKER_ROLE}
+        page.load_assets()
+        assert "ccpcerp.ccpc_erp.intercompany_billing_api." in page.script
+        assert "ccpcBillingColumns" in page.script
+        try:
+            for actor,role,api_role in ((maker,PREPARER_ROLE,"preparer"),(checker,CHECKER_ROLE,"checker")):
+                frappe.set_user(actor)
+                assert require_billing_actor(role,issuer,buyer)==actor
+                assert frappe.get_doc("Page",page.name).is_permitted()
+                assert api.list_billing_pairs(api_role)==[]
+                try:
+                    api.get_billing_context(issuer,buyer,str(batch.billing_month),api_role)
+                except frappe.PermissionError as exc:
+                    assert "interface review is disabled" in str(exc)
+                else:
+                    raise AssertionError("Migration enabled billing scope")
+                frappe.db.rollback()
+            frappe.set_user("ci-billing-only_issuer@example.invalid")
+            try:
+                require_billing_actor(PREPARER_ROLE,issuer,buyer)
+            except frappe.PermissionError as exc:
+                assert "permissions for a required Company" in str(exc)
+            else:
+                raise AssertionError("Migration widened Company authority")
+            frappe.db.rollback()
+            frappe.set_user("ci-billing-system_manager@example.invalid")
+            assert not frappe.get_doc("Page",page.name).is_permitted()
+        finally:
+            frappe.db.rollback()
+            frappe.set_user("Administrator")
+            frappe.db.rollback()
+    batch=frappe.get_doc("Intercompany Material Billing Batch",frappe.db.get_value(
+        "Intercompany Material Billing Batch",{"issuing_company":issuer,"requesting_company":buyer},"name"))
+    assert batch.status=="Invoiced" and batch.total_amount==575 and len(batch.items)==3
+    correction=frappe.get_doc("CCPC Billing Correction Request","ci-multi-source-correction-001")
+    assert correction.status=="Posted" and correction.amount_cents==57500
+    assert len(batch.review_approval_digest)==64 and len(correction.approval_digest)==64
+    for dt,original,note in (("Sales Invoice",batch.sales_invoice,correction.credit_note),
+                             ("Purchase Invoice",batch.purchase_invoice,correction.debit_note)):
+        assert frappe.db.get_value(dt,original,"outstanding_amount")==0
+        assert frappe.db.get_value(dt,note,"docstatus")==1
+        ordinary=frappe.get_all(dt,filters={"docstatus":1,"name":["not in",[original,note]]},
+            fields=["name","outstanding_amount","grand_total"])
+        assert len(ordinary)==2 and all(row.outstanding_amount==125 and row.grand_total==250 for row in ordinary)
+    assert frappe.db.count("CCPC Material Return")==frappe.db.count("CCPC Material Return Reversal")==2
+    assert frappe.db.count("Unreconcile Payment",{"docstatus":1})==4
+    assert frappe.db.count("Repost Accounting Ledger",{"docstatus":1,"status":"Completed"})==2
+    assert frappe.db.count("Repost Payment Ledger",{"docstatus":1,"repost_status":"Completed"})==4
+    schema_and_access()
+    before=full()
+    rights=authority_snapshot()
+    logs=patch_logs()
+    config_path=Path(SITE)/"site_config.json"
+    original_config=config_path.read_bytes()
+    row_count=sum(len(rows) for rows in before.values())
+    frappe.db.rollback()
+    print("CCPC_POPULATED_MIGRATION_BASELINE_PASS: "+str(len(tables))+" datasets and "+str(row_count)+" rows",flush=True)
+    for attempt in (1,2):
+        # Native migration runs all apps, patches, fixtures, jobs and hooks.
+        # Only asynchronous search indexing is skipped, as in the prior
+        # accepted hosted migration. Never skip a failed patch.
+        SiteMigration(skip_failing=False,skip_search_index=True,skip_fixtures=False).run(None)
+        connect()
+        assert config_path.read_bytes()==original_config
+        after=full()
+        for dt in tables:
+            assert after[dt]==before[dt],"Native migration altered protected dataset: "+dt
+        assert authority_snapshot()==rights
+        current=patch_logs()
+        by_name={row["name"]:row for row in current}
+        assert all(by_name.get(row["name"])==row for row in logs)
+        old_names={row["name"] for row in logs}
+        assert not any(row.get("skipped") for row in current if row["name"] not in old_names)
+        if attempt==2:
+            assert current==logs,"Repeat migration added Patch Log rows"
+        logs=current
+        frappe.db.rollback()
+        schema_and_access()
+        assert full()==before
+        frappe.db.rollback()
+        print("CCPC_POPULATED_MIGRATION_PASS:"+str(attempt)+": exact protected records, 13 unique indexes, native Page/authority and configuration preserved",flush=True)
+    print("CCPC_POPULATED_MIGRATION_REPEAT_PASS: two complete native migrations, no business or approval changes",flush=True)
+
+
 if __name__ == "__main__":
     import subprocess
     assert os.environ.get("GITHUB_ACTIONS") == "true"
@@ -4220,12 +4369,12 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
-    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first", "billing-desk", "multi-source", "mixed-source", "mixed-uom", "fractional", "fractional-return-regression", "legacy-billing-batch", "legacy-late-issue-fixture", "legacy-billing-approval", "historical-approval-capture", "historical-approval-verify", "historical-approval-final", "ordinary-accounting", "configuration-drift")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"cf03e734be2b307249a0a15bd85a088f3d7b9777","cross-company-issue":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-batch":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-approval":"cf03e734be2b307249a0a15bd85a088f3d7b9777","late-issue-fixture":"cf03e734be2b307249a0a15bd85a088f3d7b9777","late-issue-guard":"cf03e734be2b307249a0a15bd85a088f3d7b9777","invoice-drafts":"cf03e734be2b307249a0a15bd85a088f3d7b9777","invoice-posting":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-preflight":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-request":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-drafts":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-posting":"cf03e734be2b307249a0a15bd85a088f3d7b9777","payment-first":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-desk":"cf03e734be2b307249a0a15bd85a088f3d7b9777","multi-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","mixed-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","mixed-uom":"cf03e734be2b307249a0a15bd85a088f3d7b9777","fractional":"cf03e734be2b307249a0a15bd85a088f3d7b9777","fractional-return-regression":"cf03e734be2b307249a0a15bd85a088f3d7b9777","legacy-billing-batch":"86462555b5e723b2ba0603c4888c429c14f1e4e4","legacy-late-issue-fixture":"86462555b5e723b2ba0603c4888c429c14f1e4e4","legacy-billing-approval":"86462555b5e723b2ba0603c4888c429c14f1e4e4","historical-approval-capture":"86462555b5e723b2ba0603c4888c429c14f1e4e4","historical-approval-verify":"cf03e734be2b307249a0a15bd85a088f3d7b9777","historical-approval-final":"cf03e734be2b307249a0a15bd85a088f3d7b9777","ordinary-accounting":"cf03e734be2b307249a0a15bd85a088f3d7b9777","configuration-drift":"cf03e734be2b307249a0a15bd85a088f3d7b9777"}[mode])
+    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first", "billing-desk", "multi-source", "mixed-source", "mixed-uom", "fractional", "fractional-return-regression", "legacy-billing-batch", "legacy-late-issue-fixture", "legacy-billing-approval", "historical-approval-capture", "historical-approval-verify", "historical-approval-final", "ordinary-accounting", "configuration-drift", "populated-migration")
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"cf03e734be2b307249a0a15bd85a088f3d7b9777","cross-company-issue":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-batch":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-approval":"cf03e734be2b307249a0a15bd85a088f3d7b9777","late-issue-fixture":"cf03e734be2b307249a0a15bd85a088f3d7b9777","late-issue-guard":"cf03e734be2b307249a0a15bd85a088f3d7b9777","invoice-drafts":"cf03e734be2b307249a0a15bd85a088f3d7b9777","invoice-posting":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-preflight":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-request":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-drafts":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-posting":"cf03e734be2b307249a0a15bd85a088f3d7b9777","payment-first":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-desk":"cf03e734be2b307249a0a15bd85a088f3d7b9777","multi-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","mixed-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","mixed-uom":"cf03e734be2b307249a0a15bd85a088f3d7b9777","fractional":"cf03e734be2b307249a0a15bd85a088f3d7b9777","fractional-return-regression":"cf03e734be2b307249a0a15bd85a088f3d7b9777","legacy-billing-batch":"86462555b5e723b2ba0603c4888c429c14f1e4e4","legacy-late-issue-fixture":"86462555b5e723b2ba0603c4888c429c14f1e4e4","legacy-billing-approval":"86462555b5e723b2ba0603c4888c429c14f1e4e4","historical-approval-capture":"86462555b5e723b2ba0603c4888c429c14f1e4e4","historical-approval-verify":"cf03e734be2b307249a0a15bd85a088f3d7b9777","historical-approval-final":"cf03e734be2b307249a0a15bd85a088f3d7b9777","ordinary-accounting":"cf03e734be2b307249a0a15bd85a088f3d7b9777","configuration-drift":"cf03e734be2b307249a0a15bd85a088f3d7b9777","populated-migration":"cf03e734be2b307249a0a15bd85a088f3d7b9777"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
     try:
-        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting,"correction-preflight":billing_correction_preflight,"correction-request":correction_request,"correction-drafts":correction_drafts,"correction-posting":correction_posting,"payment-first":payment_first_correction,"billing-desk":billing_desk,"multi-source":multi_source_billing,"mixed-source":mixed_source_billing,"mixed-uom":mixed_uom_billing,"fractional":fractional_billing,"fractional-return-regression":fractional_return_regression,"legacy-billing-batch":billing_batch,"legacy-late-issue-fixture":prepare_late_issue_fixture,"legacy-billing-approval":billing_approval,"historical-approval-capture":capture_historical_approval,"historical-approval-verify":verify_historical_approval,"historical-approval-final":verify_historical_approval_final,"ordinary-accounting":ordinary_accounting_regression,"configuration-drift":configuration_drift_billing}[mode](state_path)
+        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting,"correction-preflight":billing_correction_preflight,"correction-request":correction_request,"correction-drafts":correction_drafts,"correction-posting":correction_posting,"payment-first":payment_first_correction,"billing-desk":billing_desk,"multi-source":multi_source_billing,"mixed-source":mixed_source_billing,"mixed-uom":mixed_uom_billing,"fractional":fractional_billing,"fractional-return-regression":fractional_return_regression,"legacy-billing-batch":billing_batch,"legacy-late-issue-fixture":prepare_late_issue_fixture,"legacy-billing-approval":billing_approval,"historical-approval-capture":capture_historical_approval,"historical-approval-verify":verify_historical_approval,"historical-approval-final":verify_historical_approval_final,"ordinary-accounting":ordinary_accounting_regression,"configuration-drift":configuration_drift_billing,"populated-migration":populated_billing_migration}[mode](state_path)
     finally:
         frappe.destroy()
