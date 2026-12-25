@@ -3266,7 +3266,7 @@ def billing_desk(state_path):
     print("CCPC_BILLING_DESK_PAGE_PASS: native Page synchronization, loaded assets, maker/checker role access, unrelated role denied, financial evidence unchanged",flush=True)
 
 
-def multi_source_billing(state_path,*,mixed=False,mixed_uom=False,fractional=False):
+def multi_source_billing(state_path,*,mixed=False,mixed_uom=False,fractional=False,drift=False):
     """Terminal three-withdrawal native lifecycle; previous single-source modes retained."""
     from datetime import datetime,timedelta
     from contextlib import ExitStack
@@ -3298,6 +3298,7 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False,fractional=Fal
     assert not any(frappe.conf.get(key) for key in (*keys,item_key,map_key,api.UI_KEY))
     assert not mixed_uom or mixed
     assert not fractional or mixed_uom
+    assert not drift or fractional
     existing=frappe.get_all("Withdrawal Slip",filters={"company":issuing,"requesting_company":requesting,
         "status":"Fully Issued"},pluck="name")
     assert len(existing)==1 and not frappe.db.count(batch_dt)
@@ -3470,6 +3471,15 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False,fractional=Fal
                 stock_uom=second_uom,is_stock_item=0,is_fixed_asset=0,is_purchase_item=1,is_sales_item=1)).insert()
             recharge_by_uom[second_uom]=second_recharge.name
             frappe.db.commit()
+        if drift:
+            alternate=frappe.get_doc(dict(doctype="Item",item_code="CI-MATERIAL-RECHARGE-KG-ALTERNATE",
+                item_name="Synthetic alternate Kg recharge",item_group=original.item_group,stock_uom=second_uom,
+                is_stock_item=0,is_fixed_asset=0,is_purchase_item=1,is_sales_item=1)).insert().name
+            center=frappe.get_doc("Cost Center",frappe.db.get_value("Company",requesting,"cost_center"))
+            alternate_center=frappe.get_doc(dict(doctype="Cost Center",cost_center_name="CI Alternate Billing Center",
+                company=requesting,parent_cost_center=center.parent_cost_center,is_group=0)).insert().name
+            assert alternate_center!=center.name
+            frappe.db.commit()
         # Native mapper rights for correction drafts, matching accepted fixture.
         role="CCPC CI Billing Master Read Only"
         for dt in ("Sales Invoice","Purchase Invoice"):
@@ -3500,6 +3510,54 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False,fractional=Fal
                 frappe.db.rollback()
                 frappe.set_user("Administrator")
                 frappe.db.rollback()
+        def drift_denials(action,name):
+            """No successful mutation or commit is permitted in a denial case."""
+            from ccpcerp.ccpc_erp.linked_return_policy import ReturnPolicyError
+            baseline=full()
+            frappe.db.rollback()
+            def set_value(dt,name,field,value):
+                frappe.db.set_value(dt,name,field,value,update_modified=False)
+                frappe.clear_document_cache(dt,name)
+            def change_mapping():
+                frappe.conf[map_key]={**recharge_by_uom,second_uom:alternate}
+            def remove_mapping():
+                frappe.conf[map_key]={original.stock_uom:recharge.name}
+            def revoke_scope():
+                frappe.conf[keys[4 if action=="post_invoices" else 7]]=[[requesting,issuing]]
+            customer_account=frappe.db.get_value("Party Account",{"parent":customer,"parenttype":"Customer",
+                "company":issuing},"name")
+            assert customer_account
+            cases=(
+                ("alternate-recharge",change_mapping,"row mismatch: recharge_item"),
+                ("missing-uom",remove_mapping,"every source UOM"),
+                ("disabled-recharge",lambda:set_value("Item",second_recharge.name,"disabled",1),"enabled non-stock"),
+                ("disabled-income-account",lambda:set_value("Account",accounts[issuing]["6050"],"disabled",1),"enabled PHP ledger"),
+                ("changed-cost-center",lambda:set_value("Company",requesting,"cost_center",alternate_center),"row mismatch: cost_center"),
+                ("disabled-party",lambda:set_value("Customer",customer,"disabled",1),"Exactly one enabled internal invoice party required"),
+                ("changed-party-account",lambda:set_value("Party Account",customer_account,"account",accounts[issuing]["2121"]),"Internal party account mismatch"),
+                ("reversed-posting-scope",revoke_scope,"posting review is disabled"),
+            )
+            for label,mutate,reason in cases:
+                try:
+                    mutate()
+                    frappe.set_user(checker)
+                    try:
+                        billing_interface_call(issuing,requesting,action,name=name)
+                    except (frappe.ValidationError,frappe.PermissionError,ReturnPolicyError) as exc:
+                        assert reason.lower() in str(exc).lower(),label
+                    else:
+                        raise AssertionError("Configuration drift accepted: "+label)
+                finally:
+                    frappe.db.rollback()
+                    frappe.set_user("Administrator")
+                    frappe.conf[map_key]=recharge_by_uom.copy()
+                    frappe.conf[keys[4]]=frappe.conf[keys[7]]=[[issuing,requesting]]
+                    frappe.clear_cache()
+                    frappe.db.rollback()
+                assert full()==baseline,label
+                frappe.db.rollback()
+            print("CCPC_CONFIG_DRIFT_PASS:"+action+": eight reason-specific denials and exact rollback",flush=True)
+
         name=act(maker,"prepare_batch",issuing=issuing,requesting=requesting,month=str(day))["name"]
         batch=frappe.get_doc(batch_dt,name)
         assert batch.status=="Draft" and batch.line_count==len(batch.items)==3 and batch.total_amount==total
@@ -3607,6 +3665,8 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False,fractional=Fal
                     assert row.description==drafts._description(source) and row.item_code==recharge_by_uom[source.stock_uom]
                     assert row.uom==source.stock_uom and row.conversion_factor==1
             frappe.db.rollback()
+            if drift:
+                drift_denials("post_invoices",name)
             assert act(checker,"post_invoices",name=name)==pair
             for dt,invoice_name in links:
                 invoice=frappe.get_doc(dt,invoice_name)
@@ -3650,6 +3710,8 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False,fractional=Fal
                 if dt=="Purchase Invoice":
                     assert [row.department for row in note.items]==[row.requesting_department for row in batch.items]
             frappe.db.rollback()
+            if drift:
+                drift_denials("post_correction",req)
             assert act(checker,"post_correction",name=req)==notes
             for dt,invoice_name,note_name in note_links:
                 assert frappe.db.get_value(dt,invoice_name,"outstanding_amount")==0
@@ -3690,6 +3752,10 @@ def mixed_uom_billing(state_path):
 
 def fractional_billing(state_path):
     return multi_source_billing(state_path,mixed=True,mixed_uom=True,fractional=True)
+
+
+def configuration_drift_billing(state_path):
+    return multi_source_billing(state_path,mixed=True,mixed_uom=True,fractional=True,drift=True)
 
 
 def fractional_return_regression(state_path):
@@ -4150,12 +4216,12 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
-    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first", "billing-desk", "multi-source", "mixed-source", "mixed-uom", "fractional", "fractional-return-regression", "legacy-billing-batch", "legacy-late-issue-fixture", "legacy-billing-approval", "historical-approval-capture", "historical-approval-verify", "historical-approval-final", "ordinary-accounting")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"cf03e734be2b307249a0a15bd85a088f3d7b9777","cross-company-issue":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-batch":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-approval":"cf03e734be2b307249a0a15bd85a088f3d7b9777","late-issue-fixture":"cf03e734be2b307249a0a15bd85a088f3d7b9777","late-issue-guard":"cf03e734be2b307249a0a15bd85a088f3d7b9777","invoice-drafts":"cf03e734be2b307249a0a15bd85a088f3d7b9777","invoice-posting":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-preflight":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-request":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-drafts":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-posting":"cf03e734be2b307249a0a15bd85a088f3d7b9777","payment-first":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-desk":"cf03e734be2b307249a0a15bd85a088f3d7b9777","multi-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","mixed-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","mixed-uom":"cf03e734be2b307249a0a15bd85a088f3d7b9777","fractional":"cf03e734be2b307249a0a15bd85a088f3d7b9777","fractional-return-regression":"cf03e734be2b307249a0a15bd85a088f3d7b9777","legacy-billing-batch":"86462555b5e723b2ba0603c4888c429c14f1e4e4","legacy-late-issue-fixture":"86462555b5e723b2ba0603c4888c429c14f1e4e4","legacy-billing-approval":"86462555b5e723b2ba0603c4888c429c14f1e4e4","historical-approval-capture":"86462555b5e723b2ba0603c4888c429c14f1e4e4","historical-approval-verify":"cf03e734be2b307249a0a15bd85a088f3d7b9777","historical-approval-final":"cf03e734be2b307249a0a15bd85a088f3d7b9777","ordinary-accounting":"cf03e734be2b307249a0a15bd85a088f3d7b9777"}[mode])
+    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first", "billing-desk", "multi-source", "mixed-source", "mixed-uom", "fractional", "fractional-return-regression", "legacy-billing-batch", "legacy-late-issue-fixture", "legacy-billing-approval", "historical-approval-capture", "historical-approval-verify", "historical-approval-final", "ordinary-accounting", "configuration-drift")
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"cf03e734be2b307249a0a15bd85a088f3d7b9777","cross-company-issue":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-batch":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-approval":"cf03e734be2b307249a0a15bd85a088f3d7b9777","late-issue-fixture":"cf03e734be2b307249a0a15bd85a088f3d7b9777","late-issue-guard":"cf03e734be2b307249a0a15bd85a088f3d7b9777","invoice-drafts":"cf03e734be2b307249a0a15bd85a088f3d7b9777","invoice-posting":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-preflight":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-request":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-drafts":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-posting":"cf03e734be2b307249a0a15bd85a088f3d7b9777","payment-first":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-desk":"cf03e734be2b307249a0a15bd85a088f3d7b9777","multi-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","mixed-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","mixed-uom":"cf03e734be2b307249a0a15bd85a088f3d7b9777","fractional":"cf03e734be2b307249a0a15bd85a088f3d7b9777","fractional-return-regression":"cf03e734be2b307249a0a15bd85a088f3d7b9777","legacy-billing-batch":"86462555b5e723b2ba0603c4888c429c14f1e4e4","legacy-late-issue-fixture":"86462555b5e723b2ba0603c4888c429c14f1e4e4","legacy-billing-approval":"86462555b5e723b2ba0603c4888c429c14f1e4e4","historical-approval-capture":"86462555b5e723b2ba0603c4888c429c14f1e4e4","historical-approval-verify":"cf03e734be2b307249a0a15bd85a088f3d7b9777","historical-approval-final":"cf03e734be2b307249a0a15bd85a088f3d7b9777","ordinary-accounting":"cf03e734be2b307249a0a15bd85a088f3d7b9777","configuration-drift":"cf03e734be2b307249a0a15bd85a088f3d7b9777"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
     try:
-        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting,"correction-preflight":billing_correction_preflight,"correction-request":correction_request,"correction-drafts":correction_drafts,"correction-posting":correction_posting,"payment-first":payment_first_correction,"billing-desk":billing_desk,"multi-source":multi_source_billing,"mixed-source":mixed_source_billing,"mixed-uom":mixed_uom_billing,"fractional":fractional_billing,"fractional-return-regression":fractional_return_regression,"legacy-billing-batch":billing_batch,"legacy-late-issue-fixture":prepare_late_issue_fixture,"legacy-billing-approval":billing_approval,"historical-approval-capture":capture_historical_approval,"historical-approval-verify":verify_historical_approval,"historical-approval-final":verify_historical_approval_final,"ordinary-accounting":ordinary_accounting_regression}[mode](state_path)
+        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting,"correction-preflight":billing_correction_preflight,"correction-request":correction_request,"correction-drafts":correction_drafts,"correction-posting":correction_posting,"payment-first":payment_first_correction,"billing-desk":billing_desk,"multi-source":multi_source_billing,"mixed-source":mixed_source_billing,"mixed-uom":mixed_uom_billing,"fractional":fractional_billing,"fractional-return-regression":fractional_return_regression,"legacy-billing-batch":billing_batch,"legacy-late-issue-fixture":prepare_late_issue_fixture,"legacy-billing-approval":billing_approval,"historical-approval-capture":capture_historical_approval,"historical-approval-verify":verify_historical_approval,"historical-approval-final":verify_historical_approval_final,"ordinary-accounting":ordinary_accounting_regression,"configuration-drift":configuration_drift_billing}[mode](state_path)
     finally:
         frappe.destroy()
