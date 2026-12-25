@@ -1,4 +1,4 @@
-"""Read-only native application verification of the restored hosted database."""
+"""Hosted attachment seeding and read-only verification of the restored database."""
 import os
 from pathlib import Path
 import subprocess
@@ -28,14 +28,21 @@ if __name__=="__main__":
         if seed:
             assert frappe.db.sql("SELECT DATABASE()")[0][0]=="ci_ccpc_cross_run_upgrade"
             assert frappe.conf.pause_scheduler and frappe.conf.disable_scheduler
-            from frappe.utils.file_manager import save_file
             batch_name=frappe.db.get_value("Intercompany Material Billing Batch",{"status":"Invoiced"},"name")
             assert batch_name
             for name,payload,private in ATTACHMENTS:
                 assert not frappe.db.exists("File",{"file_name":name})
-                doc=save_file(name,payload,"Intercompany Material Billing Batch",batch_name,is_private=private)
-                assert doc.is_private==private
+                folder=Path(frappe.get_site_path("private" if private else "public","files"))
+                assert folder.is_dir() and not (folder/name).exists()
+                # Use the native File controller once; the legacy helper prewrites
+                # a blob and then runs File.before_insert (which also saves it).
+                doc=frappe.get_doc(dict(doctype="File",file_name=name,content=payload,
+                    attached_to_doctype="Intercompany Material Billing Batch",attached_to_name=batch_name,
+                    is_private=private)).insert()
+                assert doc.is_private==private and doc.file_name==name
                 assert doc.file_url==("/private/files/" if private else "/files/")+name
+                assert (folder/name).read_bytes()==payload
+                assert doc.get_content(encodings=[])==payload
             frappe.db.commit()
             print("CCPC_POPULATED_FILES_SEED_PASS: two native synthetic attachments committed",flush=True)
             sys.exit(0)
@@ -69,8 +76,8 @@ if __name__=="__main__":
                 doc=frappe.get_doc("File",rows[0])
                 assert doc.is_private==private and doc.attached_to_doctype==batch.doctype and doc.attached_to_name==batch.name
                 assert doc.file_url==("/private/files/" if private else "/files/")+name
-                content=doc.get_content()
-                assert (content.encode() if isinstance(content,str) else content)==payload
+                assert doc.get_content(encodings=[])==payload
+                assert Path(doc.get_full_path()).read_bytes()==payload
             print("CCPC_POPULATED_RECOVERY_FILES_NATIVE_PASS: restored public/private attachment records and content",flush=True)
         page=frappe.get_doc("Page","ccpc-intercompany-billing")
         assert {row.role for row in page.roles}=={"CCPC Billing Preparer","Finance Controller"}
