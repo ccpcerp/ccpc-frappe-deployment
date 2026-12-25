@@ -8,6 +8,8 @@ import frappe
 SITE="ci-recovery.localhost"
 DB="ci_ccpc_recovery_verified"
 PIN="cf03e734be2b307249a0a15bd85a088f3d7b9777"
+ATTACHMENTS=(("ccpc-recovery-public.txt", b"CCPC synthetic public recovery attachment\n", 0),
+             ("ccpc-recovery-private.bin", b"CCPC synthetic private recovery attachment\x00\xff", 1))
 
 if __name__=="__main__":
     assert os.environ.get("GITHUB_ACTIONS")=="true"
@@ -15,11 +17,28 @@ if __name__=="__main__":
     assert os.environ.get("GITHUB_REPOSITORY")=="ccpcerp/ccpc-frappe-deployment"
     assert os.environ.get("GITHUB_REF")=="refs/heads/review/production-background-processing-2026-12-11"
     assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip()==PIN
-    assert len(sys.argv)==1
-    frappe.init(SITE,sites_path=".")
+    seed=sys.argv[1:]==["seed-files"]
+    assert len(sys.argv)==1 or seed
+    files_review=os.environ.get("CCPC_POPULATED_FILES_REVIEW")=="1"
+    assert not seed or files_review
+    frappe.init("ci-upgrade.localhost" if seed else SITE,sites_path=".")
     frappe.connect()
     try:
         frappe.set_user("Administrator")
+        if seed:
+            assert frappe.db.sql("SELECT DATABASE()")[0][0]=="ci_ccpc_cross_run_upgrade"
+            assert frappe.conf.pause_scheduler and frappe.conf.disable_scheduler
+            from frappe.utils.file_manager import save_file
+            batch_name=frappe.db.get_value("Intercompany Material Billing Batch",{"status":"Invoiced"},"name")
+            assert batch_name
+            for name,payload,private in ATTACHMENTS:
+                assert not frappe.db.exists("File",{"file_name":name})
+                doc=save_file(name,payload,"Intercompany Material Billing Batch",batch_name,is_private=private)
+                assert doc.is_private==private
+                assert doc.file_url==("/private/files/" if private else "/files/")+name
+            frappe.db.commit()
+            print("CCPC_POPULATED_FILES_SEED_PASS: two native synthetic attachments committed",flush=True)
+            sys.exit(0)
         assert frappe.db.sql("SELECT DATABASE()")[0][0]==DB
         assert frappe.conf.db_name==DB and frappe.conf.pause_scheduler and frappe.conf.disable_scheduler
         assert set(frappe.get_installed_apps())=={"frappe","erpnext","ccpcerp"}
@@ -43,6 +62,16 @@ if __name__=="__main__":
         assert frappe.db.count("Unreconcile Payment",{"docstatus":1})==4
         assert frappe.db.count("Repost Accounting Ledger",{"docstatus":1,"status":"Completed"})==2
         assert frappe.db.count("Repost Payment Ledger",{"docstatus":1,"repost_status":"Completed"})==4
+        if files_review:
+            for name,payload,private in ATTACHMENTS:
+                rows=frappe.get_all("File",filters={"file_name":name},pluck="name")
+                assert len(rows)==1
+                doc=frappe.get_doc("File",rows[0])
+                assert doc.is_private==private and doc.attached_to_doctype==batch.doctype and doc.attached_to_name==batch.name
+                assert doc.file_url==("/private/files/" if private else "/files/")+name
+                content=doc.get_content()
+                assert (content.encode() if isinstance(content,str) else content)==payload
+            print("CCPC_POPULATED_RECOVERY_FILES_NATIVE_PASS: restored public/private attachment records and content",flush=True)
         page=frappe.get_doc("Page","ccpc-intercompany-billing")
         assert {row.role for row in page.roles}=={"CCPC Billing Preparer","Finance Controller"}
         page.load_assets()
