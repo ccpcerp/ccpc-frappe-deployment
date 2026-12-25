@@ -3734,14 +3734,18 @@ def fractional_return_regression(state_path):
     ctx=as_actor(actor,lambda:get_return_context(slip))
     assert (ctx["issued_qty"],ctx["returned_qty"],ctx["remaining_qty"],ctx["unit_cost_cents"])==(3,0,3,12500)
     assert len(ctx["records"])==1 and ctx["records"][0]["reversed"]
-    # The physical return reader must still reject fractional quantities even
-    # when all source tracking records are altered to agree. Roll back fixture.
+    # The physical return reader must reject a fractional transfer quantity
+    # before checking the remaining source tracking. Roll back the fixture.
     try:
         frappe.db.set_value("Stock Entry Detail",state["row"],"transfer_qty",2.5,update_modified=False)
         try:
             read_original_issue(slip,state["issue"],state["row"],allow_history=True)
         except ReturnPolicyError as exc:
-            assert "Nonintegral source quantity" in str(exc)
+            # _integer wraps its nonintegral ReturnPolicyError (a ValueError).
+            # Verify both the public exception and its specific underlying cause.
+            assert str(exc)=="Invalid source quantity or cost."
+            assert isinstance(exc.__cause__,ReturnPolicyError)
+            assert str(exc.__cause__)=="Nonintegral source quantity or cent amount."
         else:
             raise AssertionError("Fractional physical return evidence accepted")
     finally:
