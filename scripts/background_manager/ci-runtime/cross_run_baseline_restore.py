@@ -11,6 +11,8 @@ import re
 import subprocess
 import sys
 import time
+import tarfile
+import tempfile
 
 MAX_BYTES = 64 * 1024 * 1024
 FILES = ("schema.sql", "reference.sql", "global-defaults.sql",
@@ -2628,13 +2630,66 @@ finally:
                                         return dict(inventory=inventory,schemas=schemas,
                                             rows={table:(counts[table],hashes[table].hexdigest()) for table in counts})
 
+                                    files_review=os.environ.get("CCPC_POPULATED_FILES_REVIEW")=="1"
+                                    probe=Path(os.environ["CCPC_UPGRADE_PROBE"]).with_name("test_populated_recovery.py")
+                                    if files_review:
+                                        seeded=subprocess.run([str(bench/"env/bin/python"),"-B",str(probe),"seed-files"],cwd=sites,
+                                            env=upgrade_child,capture_output=True,text=True,timeout=120)
+                                        need(seeded.returncode==0 and "CCPC_POPULATED_FILES_SEED_PASS:" in seeded.stdout,
+                                             "Native recovery attachment seed failed")
+                                        print("CCPC_POPULATED_FILES_SEED_PASS: two native synthetic attachments committed",flush=True)
+                                    def site_file_inventory(root):
+                                        entries={}
+                                        for rel in ("site_config.json","public/files","private/files"):
+                                            start=root/rel
+                                            need(start.exists() and not start.is_symlink(),"Missing or linked site backup path")
+                                            for path in [start,*sorted(start.rglob("*"))] if start.is_dir() else [start]:
+                                                need(not path.is_symlink() and (path.is_dir() or path.is_file()),"Unsupported site backup entry")
+                                                key=path.relative_to(root).as_posix()
+                                                need(key not in entries,"Duplicate site backup entry")
+                                                if path.is_dir():
+                                                    entries[key]=("dir",0,"")
+                                                else:
+                                                    need(path.stat().st_size<=64*1024*1024,"Oversized site backup file")
+                                                    entries[key]=("file",path.stat().st_size,hashlib.sha256(path.read_bytes()).hexdigest())
+                                        return entries
                                     backup=Path(os.environ["RUNNER_TEMP"])/"ccpc-populated-recovery.sql"
                                     original_config=upgrade_config.read_bytes()
                                     before_recovery=populated_fingerprint(upgrade_db)
                                     fd=os.open(backup,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
                                     recovery_site=None
                                     recovery_identity=None
+                                    files_temp=None
                                     try:
+                                        if files_review:
+                                            source_files=site_file_inventory(upgrade_site)
+                                            need(sum(n for _,n,_ in source_files.values())<=128*1024*1024,"Oversized site backup")
+                                            files_temp=tempfile.TemporaryDirectory(prefix="ccpc-site-recovery-",dir=os.environ["RUNNER_TEMP"])
+                                            archive=Path(files_temp.name)/"site.tar"
+                                            fd_archive=os.open(archive,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+                                            with os.fdopen(fd_archive,"wb") as stream, tarfile.open(fileobj=stream,mode="w") as tar:
+                                                for rel in source_files:
+                                                    tar.add(upgrade_site/rel,arcname=rel,recursive=False)
+                                            archive_digest=hashlib.sha256(archive.read_bytes()).hexdigest()
+                                            need(site_file_inventory(upgrade_site)==source_files,"File backup changed source")
+                                            def restore_site_files(target):
+                                                need(target.is_dir() and not target.is_symlink() and not any(target.iterdir()),"Site recovery target not empty")
+                                                need(hashlib.sha256(archive.read_bytes()).hexdigest()==archive_digest,"Site archive digest mismatch")
+                                                with tarfile.open(archive,"r") as tar:
+                                                    members=tar.getmembers()
+                                                    need(len(members)==len(source_files) and {m.name for m in members}==set(source_files),"Site archive inventory differs")
+                                                    for member in members:
+                                                        kind,size,_=source_files[member.name]
+                                                        need((member.isdir() if kind=="dir" else member.isfile() and member.size==size),"Invalid site archive member")
+                                                    tar.extractall(target,filter="data")
+                                                need(site_file_inventory(target)==source_files,"Restored site files differ")
+                                            failed_files=Path(files_temp.name)/"failed-site"
+                                            failed_files.mkdir(mode=0o700)
+                                            restore_site_files(failed_files)
+                                            (failed_files/"private/files/ccpc-recovery-private.bin").unlink()
+                                            (failed_files/"site_config.json").write_bytes(b"{}")
+                                            need(site_file_inventory(failed_files)!=source_files,"Site failure injection not detected")
+                                            print("CCPC_POPULATED_FILES_BACKUP_PASS: complete public/private file trees and site configuration archived and verified",flush=True)
                                         with os.fdopen(fd,"wb") as stream:
                                             dumped=subprocess.run(["mariadb-dump","--no-defaults","--protocol=tcp","--host=127.0.0.1",
                                                 "--port=3306","--user=root","--single-transaction","--quick","--hex-blob",
@@ -2686,15 +2741,21 @@ finally:
                                         need(not site_candidate.exists(),"Existing recovery site")
                                         site_candidate.mkdir(mode=0o700)
                                         recovery_site=site_candidate
+                                        if files_review:
+                                            restore_site_files(recovery_site)
+                                            need((recovery_site/"site_config.json").read_bytes()==original_config,"Restored site config differs")
+                                            need(not (failed_files/"private/files/ccpc-recovery-private.bin").exists() and
+                                                 (failed_files/"site_config.json").read_bytes()==b"{}","Failed file clone overwritten")
+                                            print("CCPC_POPULATED_FILES_RESTORE_PASS: independent exact file and config restore after clone corruption",flush=True)
                                         for rel in ("public/files","private/files","private/backups","locks","logs"):
                                             (recovery_site/rel).mkdir(parents=True,exist_ok=True)
                                         recovery_config=json.loads(original_config)
                                         recovery_config.update(db_name=recovered_db,db_user=recovery_user,db_password=recovery_password)
                                         config_file=recovery_site/"site_config.json"
-                                        fd_config=os.open(config_file,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+                                        fd_config=os.open(config_file,os.O_WRONLY|os.O_NOFOLLOW|(os.O_TRUNC if files_review else os.O_CREAT|os.O_EXCL),0o600)
+                                        os.fchmod(fd_config,0o600)
                                         with os.fdopen(fd_config,"w") as stream:
                                             json.dump(recovery_config,stream)
-                                        probe=Path(os.environ["CCPC_UPGRADE_PROBE"]).with_name("test_populated_recovery.py")
                                         native=subprocess.run([str(bench/"env/bin/python"),"-B",str(probe)],cwd=sites,
                                             env=upgrade_child,capture_output=True,text=True,timeout=120)
                                         print("\n".join(line for line in native.stdout.splitlines() if line.startswith("CCPC_POPULATED_RECOVERY_")),flush=True)
@@ -2702,6 +2763,14 @@ finally:
                                             print("Recovery failure classes: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",native.stderr)[-3:]),flush=True)
                                             print("Recovery failure frames: "+str(re.findall(r'File "[^"]*/([A-Za-z0-9_.-]+)", line (\d+), in ([A-Za-z0-9_<>]+)',native.stderr)[-8:]),flush=True)
                                         need(native.returncode==0 and any(line.startswith("CCPC_POPULATED_RECOVERY_NATIVE_PASS:") for line in native.stdout.splitlines()),"Recovered native application verification failed")
+                                        if files_review:
+                                            need(any(line.startswith("CCPC_POPULATED_RECOVERY_FILES_NATIVE_PASS:") for line in native.stdout.splitlines()),"Native restored attachment verification missing")
+                                            restored_files=site_file_inventory(recovery_site)
+                                            need({k:v for k,v in restored_files.items() if k!="site_config.json"}==
+                                                 {k:v for k,v in source_files.items() if k!="site_config.json"},"Restored attachments changed")
+                                            need(json.loads(config_file.read_bytes())==recovery_config,"Recovered config binding changed")
+                                            need(site_file_inventory(upgrade_site)==source_files,"Recovery changed source files")
+                                            print("CCPC_POPULATED_FILES_ISOLATION_PASS: restored files exact, source unchanged, config rebound only to independent credentials",flush=True)
                                         need(populated_fingerprint(recovered_db)==before_recovery,"Read-only recovery probe changed restored database")
                                         need(populated_fingerprint(upgrade_db)==before_recovery and upgrade_config.read_bytes()==original_config,
                                              "Recovery changed populated source or site configuration")
@@ -2715,6 +2784,8 @@ finally:
                                             if recovery_site is not None and (recovery_site/"site_config.json").is_file():
                                                 (recovery_site/"site_config.json").unlink()
                                             backup.unlink()
+                                            if files_temp is not None:
+                                                files_temp.cleanup()
                             elif os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="mixed-uom":
                                 upgrade_stage("mixed-uom",("CCPC_MIXED_UOM_ISSUES_PASS:","CCPC_MIXED_UOM_BATCH_PASS:","CCPC_MIXED_UOM_CONFIG_DENIALS_PASS:","CCPC_MIXED_UOM_INVOICE_PASS:","CCPC_MIXED_UOM_CORRECTION_PASS:"))
                             elif os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="mixed-source":
