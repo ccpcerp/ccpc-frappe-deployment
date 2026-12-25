@@ -3914,6 +3914,235 @@ def verify_historical_approval_final(state_path):
     print("CCPC_HISTORICAL_APPROVAL_FINAL_PASS: original Finance approval and source evidence unchanged through native posting and correction",flush=True)
 
 
+def ordinary_accounting_regression(state_path):
+    """Native ordinary accounting alongside committed protected fractional billing."""
+    from unittest.mock import patch
+    from frappe.utils import getdate
+    from frappe.utils.background_jobs import execute_job
+    from erpnext.setup.setup_wizard.operations.install_fixtures import get_preset_records
+    from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+    from erpnext.accounts.doctype.repost_accounting_ledger import repost_accounting_ledger as accounting
+    from erpnext.accounts.doctype.repost_payment_ledger import repost_payment_ledger as payments
+    from ccpcerp.ccpc_erp.intercompany_payment_guard import _protected_links
+    from ccpcerp.ccpc_erp.intercompany_repost_guard import _PAYMENT_REPOST_METHOD
+    state=json.loads(state_path.read_text())
+    issuer,buyer=state["company"],"CI Synthetic Beta"
+    batch=frappe.get_doc("Intercompany Material Billing Batch",frappe.db.get_value(
+        "Intercompany Material Billing Batch",{"issuing_company":issuer,"requesting_company":buyer},"name"))
+    assert batch.status=="Invoiced" and batch.total_amount==575
+    correction=frappe.get_doc("CCPC Billing Correction Request","ci-multi-source-correction-001")
+    assert correction.status=="Posted" and correction.amount_cents==57500
+    day=getdate(batch.period_end)
+    cash=native_correction_cash_accounts((issuer,buyer))
+    for row in get_preset_records("Philippines"):
+        if row.get("doctype")=="Party Type" and row.get("party_type") in ("Customer","Supplier"):
+            if not frappe.db.exists("Party Type",row["party_type"]):
+                frappe.get_doc(row).insert()
+    for party,kind in (("Customer","Receivable"),("Supplier","Payable")):
+        assert frappe.db.get_value("Party Type",party,"account_type")==kind
+    settings=frappe.get_single("Accounts Settings")
+    for kind in ("Sales Invoice","Purchase Invoice","Payment Entry","Journal Entry"):
+        if not any(row.document_type==kind for row in settings.repost_allowed_types):
+            settings.append("repost_allowed_types",dict(document_type=kind))
+    settings.save()
+    frappe.db.commit()
+    frappe.clear_cache()
+    tables=("Intercompany Material Billing Batch","Intercompany Material Billing Item",
+        "CCPC Billing Correction Request","CCPC Material Return","CCPC Material Return Reversal",
+        "Stock Entry","Stock Entry Detail","Stock Ledger Entry","Bin","Withdrawal Slip","Withdrawal Slip Item",
+        "Sales Invoice","Sales Invoice Item","Purchase Invoice","Purchase Invoice Item",
+        "GL Entry","Payment Ledger Entry","Advance Payment Ledger Entry","Payment Entry","Payment Entry Reference",
+        "Journal Entry","Journal Entry Account")
+    def full():
+        return normalize({dt:frappe.get_all(dt,fields=["*"],order_by="name") for dt in tables})
+    before=full()
+    frappe.db.rollback()
+    # Separate ordinary non-stock item and external parties, not protected
+    # recharge masters or internal intercompany party identities.
+    stock=frappe.get_doc("Item",state["item"])
+    item=frappe.get_doc(dict(doctype="Item",item_code="CI-ORDINARY-ACCOUNTING-SERVICE",
+        item_name="Synthetic ordinary service",item_group=stock.item_group,stock_uom=stock.stock_uom,
+        is_stock_item=0,is_sales_item=1,is_purchase_item=1)).insert()
+    def account(company,label,root,kind):
+        parent=frappe.db.get_value("Account",{"company":company,"root_type":root,"is_group":1,"disabled":0},"name")
+        assert parent
+        return frappe.get_doc(dict(doctype="Account",company=company,account_name=label,parent_account=parent,
+            account_type=kind,account_currency="PHP",is_group=0)).insert().name
+    ordinary={}
+    for sales,company in ((True,issuer),(False,buyer)):
+        party_dt="Customer" if sales else "Supplier"
+        party_account=account(company,"CI Ordinary Receivable" if sales else "CI Ordinary Payable",
+                              "Asset" if sales else "Liability","Receivable" if sales else "Payable")
+        nominal=account(company,"CI Ordinary Service Income" if sales else "CI Ordinary Service Expense",
+                        "Income" if sales else "Expense","")
+        group=frappe.db.get_value(party_dt+" Group",{"is_group":0},"name")
+        values=dict(doctype=party_dt,accounts=[dict(company=company,account=party_account)])
+        values[party_dt.lower()+"_name"]="CI Ordinary External "+party_dt
+        values[party_dt.lower()+"_group"]=group
+        if sales:
+            values.update(customer_type="Company",territory="Philippines",is_internal_customer=0)
+        else:
+            values.update(supplier_type="Company",is_internal_supplier=0)
+        party=frappe.get_doc(values).insert()
+        assert not party.get("is_internal_customer") and not party.get("is_internal_supplier")
+        ordinary[sales]=(company,party.name,party_account,nominal)
+    frappe.db.commit()
+    def outstanding(invoice,amount):
+        assert frappe.db.get_value(invoice.doctype,invoice.name,"outstanding_amount")==amount
+    def active_allocation(invoice,kind,name,amount):
+        rows=frappe.get_all("Payment Ledger Entry",filters={"voucher_type":kind,"voucher_no":name,
+            "against_voucher_type":invoice.doctype,"against_voucher_no":invoice.name,"delinked":0},
+            fields=["amount","amount_in_account_currency"])
+        assert sum(row.amount for row in rows)==sum(row.amount_in_account_currency for row in rows)==-amount
+    def invariant():
+        current=full()
+        for dt in tables:
+            if dt in ("Intercompany Material Billing Batch","Intercompany Material Billing Item",
+                      "CCPC Billing Correction Request","CCPC Material Return","CCPC Material Return Reversal",
+                      "Stock Entry","Stock Entry Detail","Stock Ledger Entry","Bin","Withdrawal Slip","Withdrawal Slip Item"):
+                assert current[dt]==before[dt],dt
+            else:
+                rows={row["name"]:row for row in current[dt]}
+                assert all(rows.get(row["name"])==row for row in before[dt]),dt
+    def make_invoice(sales):
+        company,party,party_account,nominal=ordinary[sales]
+        center=frappe.db.get_value("Company",company,"cost_center")
+        row=dict(item_code=item.name,qty=2,rate=125,uom=item.stock_uom,conversion_factor=1,cost_center=center)
+        row["income_account" if sales else "expense_account"]=nominal
+        if not sales:
+            row["department"]=batch.items[0].requesting_department
+        values=dict(doctype="Sales Invoice" if sales else "Purchase Invoice",company=company,
+            posting_date=day,currency="PHP",update_stock=0,ignore_pricing_rule=1,taxes=[],items=[row])
+        values["customer" if sales else "supplier"]=party
+        values["debit_to" if sales else "credit_to"]=party_account
+        doc=frappe.get_doc(values).insert()
+        doc.submit()
+        assert doc.docstatus==1 and doc.grand_total==250 and not doc.update_stock
+        assert not any(_protected_links(doc.doctype,doc.name))
+        outstanding(doc,250)
+        return doc
+    targets={issuer:[],buyer:[]}
+    for sales in (True,False):
+        for kind in ("Payment Entry","Journal Entry"):
+            invoice=make_invoice(sales)
+            bank=cash[invoice.company]
+            direct=(native_correction_payment(invoice,125,bank) if kind=="Payment Entry"
+                    else native_correction_journal(invoice,125,bank))
+            active_allocation(invoice,kind,direct,125)
+            frappe.get_doc(kind,direct).cancel()
+            outstanding(invoice,250)
+            active_allocation(invoice,kind,direct,0)
+            print("CCPC_ORDINARY_DIRECT_PASS:"+invoice.doctype+":"+kind,flush=True)
+            if kind=="Payment Entry":
+                pe=get_payment_entry(invoice.doctype,invoice.name,party_amount=125,bank_account=bank,reference_date=day)
+                pe.posting_date=day
+                pe.reference_date=day
+                pe.reference_no="CI-ORDINARY-ADVANCE"
+                pe.set("references",[])
+                pe.insert()
+                pe.submit()
+                assert pe.unallocated_amount==125
+                name=pe.name
+            else:
+                name=native_correction_journal(invoice,125,bank,unallocated=True)
+            outstanding(invoice,250)
+            recon=frappe.get_doc(dict(doctype="Payment Reconciliation",company=invoice.company,
+                party_type="Customer" if sales else "Supplier",party=invoice.customer if sales else invoice.supplier,
+                receivable_payable_account=invoice.debit_to if sales else invoice.credit_to,
+                payment_name=name,invoice_name=invoice.name,payment_limit=50,invoice_limit=50))
+            recon.get_unreconciled_entries()
+            pay=next(row for row in recon.payments if row.reference_type==kind and row.reference_name==name)
+            inv=next(row for row in recon.invoices if row.invoice_type==invoice.doctype and row.invoice_number==invoice.name)
+            assert pay.amount==125 and inv.outstanding_amount==250
+            recon.allocate_entries(dict(payments=[pay.as_dict()],invoices=[inv.as_dict()]))
+            assert len(recon.allocation)==1 and recon.allocation[0].allocated_amount==125
+            try:
+                recon.reconcile()
+            finally:
+                frappe.flags.ignore_party_validation=False
+            outstanding(invoice,125)
+            active_allocation(invoice,kind,name,125)
+            unrecon=frappe.get_doc(dict(doctype="Unreconcile Payment",company=invoice.company,
+                voucher_type=kind,voucher_no=name))
+            unrecon.add_references()
+            assert len(unrecon.allocations)==1 and unrecon.allocations[0].reference_name==invoice.name
+            unrecon.insert()
+            unrecon.submit()
+            assert unrecon.docstatus==1 and frappe.db.get_value("Unreconcile Payment Entries",unrecon.allocations[0].name,"unlinked")
+            outstanding(invoice,250)
+            active_allocation(invoice,kind,name,0)
+            frappe.get_doc(kind,name).cancel()
+            outstanding(invoice,250)
+            print("CCPC_ORDINARY_RECONCILIATION_PASS:"+invoice.doctype+":"+kind,flush=True)
+            linked=(native_correction_payment(invoice,125,bank) if kind=="Payment Entry"
+                    else native_correction_journal(invoice,125,bank))
+            targets[invoice.company].extend([(invoice.doctype,invoice.name),(kind,linked)])
+            frappe.db.commit()
+            invariant()
+            frappe.db.rollback()
+    # Compare active ledger economics, not row IDs that native repost replaces.
+    def semantics(vouchers):
+        data={}
+        for dt,name in vouchers:
+            gl=frappe.get_all("GL Entry",filters={"voucher_type":dt,"voucher_no":name,"is_cancelled":0},
+                fields=["account","company","party_type","party","cost_center","department","debit","credit",
+                        "debit_in_account_currency","credit_in_account_currency","account_currency"])
+            ple=frappe.get_all("Payment Ledger Entry",filters={"voucher_type":dt,"voucher_no":name,"delinked":0},
+                fields=["company","account","party_type","party","against_voucher_type","against_voucher_no",
+                        "amount","amount_in_account_currency","account_currency"])
+            assert gl
+            data[(dt,name)]=(sorted(tuple(str(v) for v in row.values()) for row in gl),
+                             sorted(tuple(str(v) for v in row.values()) for row in ple))
+        return data
+    for company,vouchers in targets.items():
+        economic=semantics(vouchers)
+        rows=[dict(voucher_type=dt,voucher_no=name) for dt,name in vouchers]
+        # Only asynchronous queue scheduling is intercepted in hosted CI.
+        # The native submit hooks, worker, and ledger operations all execute.
+        repost=frappe.get_doc(dict(doctype="Repost Accounting Ledger",company=company,
+            delete_cancelled_entries=1,vouchers=rows)).insert()
+        with patch.object(accounting,"_enqueue_repost") as queued:
+            repost.submit()
+            queued.assert_called_once_with(repost.name)
+        try:
+            accounting.repost(repost.name,commit=False)
+        finally:
+            frappe.flags.through_repost_accounting_ledger=False
+        repost.reload()
+        assert repost.status=="Completed" and all(row.status=="Reposted" for row in repost.vouchers)
+        assert semantics(vouchers)==economic
+        frappe.db.commit()
+        invariant()
+        frappe.db.rollback()
+        for dispatch in ("job","endpoint"):
+            repost=frappe.get_doc(dict(doctype="Repost Payment Ledger",company=company,posting_date=day,
+                add_manually=1,repost_vouchers=[dict(voucher_type=dt,voucher_no=name) for dt,name in vouchers])).insert()
+            with patch.object(payments,"execute_repost_payment_ledger") as queued:
+                repost.submit()
+                queued.assert_called_once_with(repost.name)
+            frappe.db.commit()
+            if dispatch=="job":
+                execute_job(site=SITE,method=_PAYMENT_REPOST_METHOD,event=None,job_name="ci-ordinary-repost",
+                    kwargs={"docname":repost.name},user="Administrator",is_async=False)
+            else:
+                endpoint=frappe.override_whitelisted_method(_PAYMENT_REPOST_METHOD)
+                assert endpoint=="ccpcerp.ccpc_erp.intercompany_repost_guard.start_payment_ledger_repost"
+                frappe.call(endpoint,docname=repost.name)
+                frappe.db.commit()
+            assert frappe.db.get_value(repost.doctype,repost.name,"repost_status")=="Completed"
+            assert semantics(vouchers)==economic
+            invariant()
+            frappe.db.rollback()
+        for dt,name in vouchers:
+            if dt in ("Sales Invoice","Purchase Invoice"):
+                assert frappe.db.get_value(dt,name,"outstanding_amount")==125
+        print("CCPC_ORDINARY_REPOST_PASS:"+("sales" if company==issuer else "purchase")+
+              ": native accounting worker and payment job/endpoint exact active ledgers",flush=True)
+    invariant()
+    frappe.db.rollback()
+    print("CCPC_ORDINARY_ACCOUNTING_ISOLATION_PASS: all prior protected financial and stock evidence unchanged",flush=True)
+
+
 if __name__ == "__main__":
     import subprocess
     assert os.environ.get("GITHUB_ACTIONS") == "true"
@@ -3921,12 +4150,12 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
-    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first", "billing-desk", "multi-source", "mixed-source", "mixed-uom", "fractional", "fractional-return-regression", "legacy-billing-batch", "legacy-late-issue-fixture", "legacy-billing-approval", "historical-approval-capture", "historical-approval-verify", "historical-approval-final")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"cf03e734be2b307249a0a15bd85a088f3d7b9777","cross-company-issue":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-batch":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-approval":"cf03e734be2b307249a0a15bd85a088f3d7b9777","late-issue-fixture":"cf03e734be2b307249a0a15bd85a088f3d7b9777","late-issue-guard":"cf03e734be2b307249a0a15bd85a088f3d7b9777","invoice-drafts":"cf03e734be2b307249a0a15bd85a088f3d7b9777","invoice-posting":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-preflight":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-request":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-drafts":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-posting":"cf03e734be2b307249a0a15bd85a088f3d7b9777","payment-first":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-desk":"cf03e734be2b307249a0a15bd85a088f3d7b9777","multi-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","mixed-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","mixed-uom":"cf03e734be2b307249a0a15bd85a088f3d7b9777","fractional":"cf03e734be2b307249a0a15bd85a088f3d7b9777","fractional-return-regression":"cf03e734be2b307249a0a15bd85a088f3d7b9777","legacy-billing-batch":"86462555b5e723b2ba0603c4888c429c14f1e4e4","legacy-late-issue-fixture":"86462555b5e723b2ba0603c4888c429c14f1e4e4","legacy-billing-approval":"86462555b5e723b2ba0603c4888c429c14f1e4e4","historical-approval-capture":"86462555b5e723b2ba0603c4888c429c14f1e4e4","historical-approval-verify":"cf03e734be2b307249a0a15bd85a088f3d7b9777","historical-approval-final":"cf03e734be2b307249a0a15bd85a088f3d7b9777"}[mode])
+    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first", "billing-desk", "multi-source", "mixed-source", "mixed-uom", "fractional", "fractional-return-regression", "legacy-billing-batch", "legacy-late-issue-fixture", "legacy-billing-approval", "historical-approval-capture", "historical-approval-verify", "historical-approval-final", "ordinary-accounting")
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"cf03e734be2b307249a0a15bd85a088f3d7b9777","cross-company-issue":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-batch":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-approval":"cf03e734be2b307249a0a15bd85a088f3d7b9777","late-issue-fixture":"cf03e734be2b307249a0a15bd85a088f3d7b9777","late-issue-guard":"cf03e734be2b307249a0a15bd85a088f3d7b9777","invoice-drafts":"cf03e734be2b307249a0a15bd85a088f3d7b9777","invoice-posting":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-preflight":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-request":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-drafts":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-posting":"cf03e734be2b307249a0a15bd85a088f3d7b9777","payment-first":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-desk":"cf03e734be2b307249a0a15bd85a088f3d7b9777","multi-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","mixed-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","mixed-uom":"cf03e734be2b307249a0a15bd85a088f3d7b9777","fractional":"cf03e734be2b307249a0a15bd85a088f3d7b9777","fractional-return-regression":"cf03e734be2b307249a0a15bd85a088f3d7b9777","legacy-billing-batch":"86462555b5e723b2ba0603c4888c429c14f1e4e4","legacy-late-issue-fixture":"86462555b5e723b2ba0603c4888c429c14f1e4e4","legacy-billing-approval":"86462555b5e723b2ba0603c4888c429c14f1e4e4","historical-approval-capture":"86462555b5e723b2ba0603c4888c429c14f1e4e4","historical-approval-verify":"cf03e734be2b307249a0a15bd85a088f3d7b9777","historical-approval-final":"cf03e734be2b307249a0a15bd85a088f3d7b9777","ordinary-accounting":"cf03e734be2b307249a0a15bd85a088f3d7b9777"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
     try:
-        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting,"correction-preflight":billing_correction_preflight,"correction-request":correction_request,"correction-drafts":correction_drafts,"correction-posting":correction_posting,"payment-first":payment_first_correction,"billing-desk":billing_desk,"multi-source":multi_source_billing,"mixed-source":mixed_source_billing,"mixed-uom":mixed_uom_billing,"fractional":fractional_billing,"fractional-return-regression":fractional_return_regression,"legacy-billing-batch":billing_batch,"legacy-late-issue-fixture":prepare_late_issue_fixture,"legacy-billing-approval":billing_approval,"historical-approval-capture":capture_historical_approval,"historical-approval-verify":verify_historical_approval,"historical-approval-final":verify_historical_approval_final}[mode](state_path)
+        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting,"correction-preflight":billing_correction_preflight,"correction-request":correction_request,"correction-drafts":correction_drafts,"correction-posting":correction_posting,"payment-first":payment_first_correction,"billing-desk":billing_desk,"multi-source":multi_source_billing,"mixed-source":mixed_source_billing,"mixed-uom":mixed_uom_billing,"fractional":fractional_billing,"fractional-return-regression":fractional_return_regression,"legacy-billing-batch":billing_batch,"legacy-late-issue-fixture":prepare_late_issue_fixture,"legacy-billing-approval":billing_approval,"historical-approval-capture":capture_historical_approval,"historical-approval-verify":verify_historical_approval,"historical-approval-final":verify_historical_approval_final,"ordinary-accounting":ordinary_accounting_regression}[mode](state_path)
     finally:
         frappe.destroy()
