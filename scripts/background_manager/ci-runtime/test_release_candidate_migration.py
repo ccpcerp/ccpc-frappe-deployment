@@ -3,6 +3,7 @@
 Capture existing populated records on accepted source, then run actual
 native SiteMigration on candidate and compare every pre-existing column.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -77,7 +78,7 @@ def capture(path):
     inventory={dt:fields(dt) for dt in table_inventory()}
     before=records(inventory)
     payload=dict(inventory=inventory,records=before,roles=roles(),patches=patches(),
-        config=(Path(SITE)/"site_config.json").read_bytes().hex())
+        config=hashlib.sha256((Path(SITE)/"site_config.json").read_bytes()).hexdigest())
     frappe.db.rollback()
     fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
     with os.fdopen(fd,"w") as out:
@@ -95,7 +96,7 @@ def migrate(path):
     frappe.db.rollback()
     SiteMigration(skip_failing=False,skip_search_index=True,skip_fixtures=False).run(None)
     connect()
-    assert (Path(SITE)/"site_config.json").read_bytes().hex()==state["config"]
+    assert hashlib.sha256((Path(SITE)/"site_config.json").read_bytes()).hexdigest()==state["config"]
     after=records(state["inventory"])
     for dt,rows in state["records"].items():
         assert after[dt]==rows,"Native upgrade altered pre-existing dataset: "+dt
