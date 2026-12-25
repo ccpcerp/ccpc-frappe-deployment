@@ -2535,7 +2535,23 @@ finally:
                             upgrade_stage("billing-authority",("CCPC_PHYSICAL_RETURN_HISTORY_CARRY_FORWARD_PASS:","CCPC_INTERCOMPANY_AUTHORITY_PASS:",))
                             upgrade_stage("cross-company-issue",("CCPC_CROSS_COMPANY_ISSUE_PASS:",))
                             upgrade_stage("billing-source",("CCPC_BILLING_SOURCE_EVIDENCE_PASS:",))
-                            if os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="fractional":
+                            if os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="full-browser":
+                                probe=Path(os.environ["CCPC_BILLING_BROWSER_PROBE"]).with_name("test_intercompany_full_browser.py")
+                                subprocess.run([str(bench/"env/bin/python"),"-m","py_compile",str(probe)],check=True,timeout=30)
+                                browser=subprocess.run([str(bench/"env/bin/python"),"-B",str(probe),str(state_path)],
+                                    cwd=sites,env=upgrade_child,capture_output=True,text=True,timeout=600)
+                                print("\n".join(line for line in browser.stdout.splitlines() if line.startswith("CCPC_BILLING_FULL_BROWSER_")),flush=True)
+                                if browser.returncode:
+                                    print("Full browser failure classes: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",browser.stderr)[-3:]),flush=True)
+                                    print("Full browser failure frames: "+str(re.findall(r'File "[^"]*/([A-Za-z0-9_.-]+)", line (\d+), in ([A-Za-z0-9_<>]+)',browser.stderr)[-8:]),flush=True)
+                                actions=("prepare_batch","approve_batch","create_invoice_drafts","post_invoices",
+                                         "request_correction","approve_correction","create_correction_drafts","post_correction")
+                                need(browser.returncode==0 and all("CCPC_BILLING_FULL_BROWSER_ACTION_PASS:"+a in browser.stdout.splitlines() for a in actions)
+                                     and "CCPC_BILLING_FULL_BROWSER_CONFIG_RESTORED" in browser.stdout.splitlines()
+                                     and any(line.startswith("CCPC_BILLING_FULL_BROWSER_LEDGER_PASS:") for line in browser.stdout.splitlines()),
+                                     "Complete native browser lifecycle failed")
+                                upgrade_stage("billing-desk",("CCPC_BILLING_DESK_PAGE_PASS:",))
+                            elif os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="fractional":
                                 upgrade_stage("fractional",("CCPC_FRACTIONAL_ISSUES_PASS:","CCPC_FRACTIONAL_SOURCE_DENIALS_PASS:","CCPC_FRACTIONAL_BATCH_PASS:","CCPC_FRACTIONAL_DIGEST_PASS:","CCPC_MIXED_UOM_CONFIG_DENIALS_PASS:","CCPC_FRACTIONAL_INVOICE_PASS:","CCPC_FRACTIONAL_CORRECTION_PASS:"))
                             elif os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="mixed-uom":
                                 upgrade_stage("mixed-uom",("CCPC_MIXED_UOM_ISSUES_PASS:","CCPC_MIXED_UOM_BATCH_PASS:","CCPC_MIXED_UOM_CONFIG_DENIALS_PASS:","CCPC_MIXED_UOM_INVOICE_PASS:","CCPC_MIXED_UOM_CORRECTION_PASS:"))
