@@ -3255,7 +3255,7 @@ def billing_desk(state_path):
     print("CCPC_BILLING_DESK_PAGE_PASS: native Page synchronization, loaded assets, maker/checker role access, unrelated role denied, financial evidence unchanged",flush=True)
 
 
-def multi_source_billing(state_path,*,mixed=False,mixed_uom=False):
+def multi_source_billing(state_path,*,mixed=False,mixed_uom=False,fractional=False):
     """Terminal three-withdrawal native lifecycle; previous single-source modes retained."""
     from datetime import datetime,timedelta
     from contextlib import ExitStack
@@ -3270,7 +3270,7 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False):
     from ccpcerp.ccpc_erp import intercompany_correction_request as requests
     from ccpcerp.ccpc_erp import intercompany_correction_drafts as corrections
     from ccpcerp.ccpc_erp import intercompany_correction_posting as posting
-    from ccpcerp.ccpc_erp.linked_return_source import _integer
+    from ccpcerp.ccpc_erp.linked_return_source import _integer,_billing_quantity,_billing_quantity_token
     state=json.loads(state_path.read_text())
     issuing,requesting=state["company"],"CI Synthetic Beta"
     issuer,preparer="ci-issuer@example.invalid","ci-preparer@example.invalid"
@@ -3286,6 +3286,7 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False):
     map_key="ccpc_intercompany_recharge_review_items_by_uom"
     assert not any(frappe.conf.get(key) for key in (*keys,item_key,map_key,api.UI_KEY))
     assert not mixed_uom or mixed
+    assert not fractional or mixed_uom
     existing=frappe.get_all("Withdrawal Slip",filters={"company":issuing,"requesting_company":requesting,
         "status":"Fully Issued"},pluck="name")
     assert len(existing)==1 and not frappe.db.count(batch_dt)
@@ -3297,9 +3298,9 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False):
     clock=datetime.combine(end+timedelta(days=1),datetime.min.time()).replace(hour=13)
     expected={first_voucher.items[0].name:(first.name,first_voucher.name,2,25000)}
     expected_dimensions={first_voucher.items[0].name:(state["item"],first.department,12500)}
-    total_cents=61500 if mixed else 75000
+    total_cents=57500 if fractional else (61500 if mixed else 75000)
     total=total_cents/100
-    marker="CCPC_MIXED_UOM" if mixed_uom else ("CCPC_MIXED_SOURCE" if mixed else "CCPC_MULTI_SOURCE")
+    marker="CCPC_FRACTIONAL" if fractional else ("CCPC_MIXED_UOM" if mixed_uom else ("CCPC_MIXED_SOURCE" if mixed else "CCPC_MULTI_SOURCE"))
     def full():
         data=snapshot()
         for dt in (batch_dt,item_dt,"Sales Invoice","Sales Invoice Item","Purchase Invoice",
@@ -3317,7 +3318,9 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False):
                 second_uom="Kg"
                 assert second_uom!=original_item.stock_uom
                 if not frappe.db.exists("UOM",second_uom):
-                    frappe.get_doc(dict(doctype="UOM",uom_name=second_uom)).insert()
+                    frappe.get_doc(dict(doctype="UOM",uom_name=second_uom,must_be_whole_number=0)).insert()
+                if fractional:
+                    assert not frappe.db.get_value("UOM",second_uom,"must_be_whole_number")
             second=frappe.get_doc(dict(doctype="Item",item_code="CI-MIXED-MATERIAL-002",
                 item_name="Synthetic second material",item_group=original_item.item_group,
                 stock_uom=second_uom,is_stock_item=1,valuation_method="Moving Average")).insert()
@@ -3340,7 +3343,7 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False):
             assert (balance.actual_qty,balance.valuation_rate,balance.stock_value)==(20,80,1600)
             frappe.db.commit()
         for qty,item_code,buyer_department,rate_cents in ((1,state["item"],first.department,12500),
-                (3,material,second_department,8000 if mixed else 12500)):
+                (2.5 if fractional else 3,material,second_department,8000 if mixed else 12500)):
             frappe.set_user(preparer)
             slip=frappe.get_doc(dict(doctype="Withdrawal Slip",requestor="Synthetic multi-source requester",
                 company=issuing,requesting_company=requesting,department=buyer_department,
@@ -3382,13 +3385,72 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False):
         if mixed:
             second_balance=frappe.db.get_value("Bin",{"item_code":material,"warehouse":state["warehouse"]},
                 ["actual_qty","valuation_rate","stock_value"],as_dict=True)
-            assert (second_balance.actual_qty,second_balance.valuation_rate,second_balance.stock_value)==(17,80,1360)
+            assert (second_balance.actual_qty,second_balance.valuation_rate,second_balance.stock_value)==((17.5,80,1400) if fractional else (17,80,1360))
         assert len(expected)==3 and sum(v[3] for v in expected.values())==total_cents
         frappe.db.rollback()
-        print(marker+"_ISSUES_PASS: three posted withdrawals, six units, exact stock issue cost PHP"+str(total),flush=True)
+        print(marker+"_ISSUES_PASS: three posted withdrawals, exact stock issue cost PHP"+str(total),flush=True)
         frappe.reload_doc("ccpc_erp","doctype","ccpc_billing_correction_request",force=True)
         frappe.db.commit()
         frappe.clear_cache()
+        if fractional:
+            from ccpcerp.ccpc_erp.intercompany_billing_source import read_billing_source
+            from ccpcerp.ccpc_erp.linked_return_policy import ReturnPolicyError,allocate_return
+            from ccpcerp.ccpc_erp.intercompany_batch_prepare import _rows
+            import hashlib
+            row_id=next(row_id for row_id,dims in expected_dimensions.items() if dims[0]==material)
+            slip_name,voucher_name,qty,cents=expected[row_id]
+            assert qty==2.5 and cents==20000
+            child=frappe.db.get_value("Stock Entry Detail",row_id,"withdrawal_slip_item")
+            sle=frappe.db.get_value("Stock Ledger Entry",{"voucher_no":voucher_name,"is_cancelled":0},"name")
+            gl=frappe.get_all("GL Entry",filters={"voucher_type":"Stock Entry","voucher_no":voucher_name,"is_cancelled":0},
+                fields=["name","debit","credit"])
+            assert child and sle and len(gl)==2
+            args=(slip_name,voucher_name,row_id,issuing,requesting,day,end)
+            def read():
+                frappe.set_user(maker)
+                return read_billing_source(*args)
+            baseline=full()
+            frappe.db.rollback()
+            source=read()
+            assert source.quantity==_billing_quantity("2.5") and source.cost_cents==20000 and source.unit_cost_cents==8000
+            frappe.db.rollback()
+            frappe.set_user("Administrator")
+            frappe.db.rollback()
+            def subcent():
+                frappe.db.set_value("Stock Ledger Entry",sle,"stock_value_difference",-199.99,update_modified=False)
+                for row in gl:
+                    frappe.db.set_value("GL Entry",row.name,{"debit":199.99 if row.debit else 0,
+                        "credit":199.99 if row.credit else 0},update_modified=False)
+            cases=(
+                (lambda:frappe.db.set_value("UOM",second_uom,"must_be_whole_number",1,update_modified=False),"not permitted by the source UOM"),
+                (lambda:frappe.db.set_value("Stock Entry Detail",row_id,"transfer_qty",2.5001,update_modified=False),"exact to three decimal places"),
+                (lambda:frappe.db.set_value("Withdrawal Slip Item",child,"issued_qty",2,update_modified=False),"Original issue tracking mismatch"),
+                (lambda:frappe.db.set_value("Withdrawal Slip Item",child,{"returned_qty":0.5,"net_used_qty":2},update_modified=False),"without recorded returns"),
+                (subcent,"cost per stock unit must be exact in cents"),
+            )
+            for mutate,reason in cases:
+                try:
+                    mutate()
+                    try:
+                        read()
+                    except ReturnPolicyError as exc:
+                        assert reason in str(exc)
+                    else:
+                        raise AssertionError("Invalid fractional source accepted")
+                finally:
+                    frappe.db.rollback()
+                    frappe.set_user("Administrator")
+                    frappe.db.rollback()
+                assert full()==baseline
+                frappe.db.rollback()
+            try:
+                allocate_return(issued_qty=2.5,issue_cost_cents=20000,returned_qty=0,returned_cost_cents=0,requested_qty=1)
+            except ReturnPolicyError as exc:
+                assert "Whole units" in str(exc)
+            else:
+                raise AssertionError("Physical return policy unexpectedly accepts fractions")
+            assert _billing_quantity_token("2.500")=="2.5" and _billing_quantity_token("2.000")==2
+            print("CCPC_FRACTIONAL_SOURCE_DENIALS_PASS: five invalid source cases, legacy physical return scope unchanged",flush=True)
         original,recharge,perpetual,accounts,customer,supplier=setup_billing_invoice_masters(state,issuing,requesting,checker)
         recharge_by_uom={original.stock_uom:recharge.name}
         if mixed_uom:
@@ -3430,7 +3492,7 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False):
         name=act(maker,"prepare_batch",issuing=issuing,requesting=requesting,month=str(day))["name"]
         batch=frappe.get_doc(batch_dt,name)
         assert batch.status=="Draft" and batch.line_count==len(batch.items)==3 and batch.total_amount==total
-        assert {row.stock_entry_detail:(row.withdrawal_slip,row.stock_entry,_integer(row.quantity),
+        assert {row.stock_entry_detail:(row.withdrawal_slip,row.stock_entry,_billing_quantity(row.quantity),
                 _integer(row.frozen_basic_amount,100)) for row in batch.items}==expected
         assert {row.stock_entry_detail:(row.item_code,row.requesting_department,_integer(row.frozen_basic_rate,100)) for row in batch.items}==expected_dimensions
         expected_uoms={row_id:frappe.db.get_value("Item",dims[0],"stock_uom") for row_id,dims in expected_dimensions.items()}
@@ -3442,10 +3504,12 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False):
             context=billing_interface_call(issuing,requesting,"get_billing_context",issuing=issuing,
                 requesting=requesting,month=str(day),actor_role="checker")
             assert context["batch"]["total_cents"]==total_cents and len(context["lines"])==3
-            assert {row["stock_entry_detail"]:(row["withdrawal_slip"],row["stock_entry"],row["quantity"],
+            assert {row["stock_entry_detail"]:(row["withdrawal_slip"],row["stock_entry"],_billing_quantity(row["quantity"]),
                 row["amount_cents"]) for row in context["lines"]}==expected
             assert {row["stock_entry_detail"]:(row["item_code"],row["requesting_department"],row["unit_cost_cents"]) for row in context["lines"]}==expected_dimensions
             assert {row["stock_entry_detail"]:row["stock_uom"] for row in context["lines"]}==expected_uoms
+            if fractional:
+                assert [row["quantity"] for row in context["lines"] if row["stock_uom"]==second_uom]==["2.5"]
         finally:
             frappe.db.rollback()
             frappe.set_user("Administrator")
@@ -3464,6 +3528,30 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False):
             act(checker,"approve_batch",name=name)
             batch.reload()
             assert batch.status=="Approved" and batch.approved_by==checker and batch.review_approval_digest
+            if fractional:
+                # Independent reproduction of the accepted legacy whole-quantity
+                # digest from actual frozen whole-unit rows in this batch.
+                from ccpcerp.ccpc_erp.intercompany_batch_prepare import _rows
+                frappe.set_user(checker)
+                try:
+                    rows=_rows(issuing,requesting,getdate(batch.period_start),end,claimed_batch=name)
+                    whole=[row for row in rows if _billing_quantity(row["quantity"])==int(row["quantity"])]
+                    assert len(whole)==2
+                    cents=sum(_integer(row["frozen_basic_amount"],100) for row in whole)
+                    numeric={"quantity":1,"frozen_basic_rate":100,"frozen_basic_amount":100,
+                             "valuation_rate_snapshot":100,"amount_snapshot":100}
+                    payload={"batch":name,"scope":batch.review_scope_key,"maker":batch.owner,"checker":checker,
+                             "approved_on":str(batch.approved_on),"total_cents":cents,
+                             "rows":[{field:(_integer(value,numeric[field]) if field in numeric else str(value or ""))
+                                      for field,value in row.items()} for row in whole]}
+                    legacy=hashlib.sha256(json.dumps(payload,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode("utf-8")).hexdigest()
+                    assert approval.approval_digest(name,batch.review_scope_key,batch.owner,checker,batch.approved_on,cents,whole)==legacy
+                    assert approval.approval_digest(name,batch.review_scope_key,batch.owner,checker,batch.approved_on,total_cents,rows)==batch.review_approval_digest
+                finally:
+                    frappe.db.rollback()
+                    frappe.set_user("Administrator")
+                    frappe.db.rollback()
+                print("CCPC_FRACTIONAL_DIGEST_PASS: exact fractional digest and independent legacy whole-unit digest",flush=True)
             if mixed_uom:
                 approved=full()
                 frappe.db.rollback()
@@ -3527,7 +3615,7 @@ def multi_source_billing(state_path,*,mixed=False,mixed_uom=False):
                         expected_department[dep]=expected_department.get(dep,0)+_integer(source.frozen_basic_amount,100)
                     assert by_department==expected_department
                     if mixed:
-                        assert by_department=={first.department:37500,second_department:24000}
+                        assert by_department=={first.department:37500,second_department:20000 if fractional else 24000}
             invoiced=full()
             for dt in ("Stock Ledger Entry","Bin",item_dt):
                 assert invoiced[dt]==frozen[dt],dt
@@ -3589,6 +3677,10 @@ def mixed_uom_billing(state_path):
     return multi_source_billing(state_path,mixed=True,mixed_uom=True)
 
 
+def fractional_billing(state_path):
+    return multi_source_billing(state_path,mixed=True,mixed_uom=True,fractional=True)
+
+
 if __name__ == "__main__":
     import subprocess
     assert os.environ.get("GITHUB_ACTIONS") == "true"
@@ -3596,12 +3688,12 @@ if __name__ == "__main__":
     assert os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
     assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
     mode, filename = sys.argv[1:]
-    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first", "billing-desk", "multi-source", "mixed-source", "mixed-uom")
-    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"86462555b5e723b2ba0603c4888c429c14f1e4e4","cross-company-issue":"86462555b5e723b2ba0603c4888c429c14f1e4e4","billing-source":"86462555b5e723b2ba0603c4888c429c14f1e4e4","billing-batch":"86462555b5e723b2ba0603c4888c429c14f1e4e4","billing-approval":"86462555b5e723b2ba0603c4888c429c14f1e4e4","late-issue-fixture":"86462555b5e723b2ba0603c4888c429c14f1e4e4","late-issue-guard":"86462555b5e723b2ba0603c4888c429c14f1e4e4","invoice-drafts":"86462555b5e723b2ba0603c4888c429c14f1e4e4","invoice-posting":"86462555b5e723b2ba0603c4888c429c14f1e4e4","correction-preflight":"86462555b5e723b2ba0603c4888c429c14f1e4e4","correction-request":"86462555b5e723b2ba0603c4888c429c14f1e4e4","correction-drafts":"86462555b5e723b2ba0603c4888c429c14f1e4e4","correction-posting":"86462555b5e723b2ba0603c4888c429c14f1e4e4","payment-first":"86462555b5e723b2ba0603c4888c429c14f1e4e4","billing-desk":"86462555b5e723b2ba0603c4888c429c14f1e4e4","multi-source":"86462555b5e723b2ba0603c4888c429c14f1e4e4","mixed-source":"86462555b5e723b2ba0603c4888c429c14f1e4e4","mixed-uom":"86462555b5e723b2ba0603c4888c429c14f1e4e4"}[mode])
+    assert mode in ("seed", "upgrade", "billing-authority", "cross-company-issue", "billing-source", "billing-batch", "billing-approval", "late-issue-fixture", "late-issue-guard", "invoice-drafts", "invoice-posting", "correction-preflight", "correction-request", "correction-drafts", "correction-posting", "payment-first", "billing-desk", "multi-source", "mixed-source", "mixed-uom", "fractional")
+    assert subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip() == ({"seed":OLD,"upgrade":NEW,"billing-authority":"cf03e734be2b307249a0a15bd85a088f3d7b9777","cross-company-issue":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-batch":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-approval":"cf03e734be2b307249a0a15bd85a088f3d7b9777","late-issue-fixture":"cf03e734be2b307249a0a15bd85a088f3d7b9777","late-issue-guard":"cf03e734be2b307249a0a15bd85a088f3d7b9777","invoice-drafts":"cf03e734be2b307249a0a15bd85a088f3d7b9777","invoice-posting":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-preflight":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-request":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-drafts":"cf03e734be2b307249a0a15bd85a088f3d7b9777","correction-posting":"cf03e734be2b307249a0a15bd85a088f3d7b9777","payment-first":"cf03e734be2b307249a0a15bd85a088f3d7b9777","billing-desk":"cf03e734be2b307249a0a15bd85a088f3d7b9777","multi-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","mixed-source":"cf03e734be2b307249a0a15bd85a088f3d7b9777","mixed-uom":"cf03e734be2b307249a0a15bd85a088f3d7b9777","fractional":"cf03e734be2b307249a0a15bd85a088f3d7b9777"}[mode])
     state_path = Path(filename)
     assert state_path.parent.resolve() == Path(os.environ["RUNNER_TEMP"]).resolve()
     connect()
     try:
-        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting,"correction-preflight":billing_correction_preflight,"correction-request":correction_request,"correction-drafts":correction_drafts,"correction-posting":correction_posting,"payment-first":payment_first_correction,"billing-desk":billing_desk,"multi-source":multi_source_billing,"mixed-source":mixed_source_billing,"mixed-uom":mixed_uom_billing}[mode](state_path)
+        {"seed":seed,"upgrade":upgrade,"billing-authority":billing_authority,"cross-company-issue":cross_company_issue,"billing-source":billing_source,"billing-batch":billing_batch,"billing-approval":billing_approval,"late-issue-fixture":prepare_late_issue_fixture,"late-issue-guard":late_issue_guard,"invoice-drafts":paired_invoice_drafts,"invoice-posting":paired_invoice_posting,"correction-preflight":billing_correction_preflight,"correction-request":correction_request,"correction-drafts":correction_drafts,"correction-posting":correction_posting,"payment-first":payment_first_correction,"billing-desk":billing_desk,"multi-source":multi_source_billing,"mixed-source":mixed_source_billing,"mixed-uom":mixed_uom_billing,"fractional":fractional_billing}[mode](state_path)
     finally:
         frappe.destroy()
