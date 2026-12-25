@@ -2596,6 +2596,66 @@ finally:
                         release_review=os.environ.get("CCPC_RELEASE_MIGRATION_REVIEW")=="1"
                         rollback_review=os.environ.get("CCPC_RELEASE_ROLLBACK_REVIEW")=="1"
                         need(not rollback_review or release_review,"Rollback requires actual release migration")
+                        bench_review=os.environ.get("CCPC_SHARED_BENCH_RECOVERY_REVIEW")=="1"
+                        need(not bench_review or rollback_review,"Shared Bench recovery requires old-version rollback")
+                        def private_write(path,payload):
+                            fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+                            with os.fdopen(fd,"wb") as stream:
+                                stream.write(payload)
+                        def shared_inventory(directory):
+                            result={}
+                            for rel in ("common_site_config.json","apps.txt"):
+                                path=directory/rel
+                                need(path.is_file() and not path.is_symlink() and 0<path.stat().st_size<=1024*1024,
+                                     "Missing or unsupported shared Bench file")
+                                result[rel]=hashlib.sha256(path.read_bytes()).hexdigest()
+                            return result
+                        def shared_capture(root):
+                            baseline=shared_inventory(sites)
+                            config=json.loads((sites/"common_site_config.json").read_bytes())
+                            need(not any(config.get(k) for k in ("db_name","db_user","db_password","encryption_key","extra_config","db_socket")),
+                                 "Unexpected shared Bench identity or config hook")
+                            need(config.get("redis_cache")=="redis://127.0.0.1:13000" and
+                                 config.get("redis_queue")==config.get("redis_socketio")=="redis://127.0.0.1:11000",
+                                 "Unexpected hosted shared Redis endpoints")
+                            need(set((sites/"apps.txt").read_text().split())=={"frappe","erpnext","ccpcerp"},
+                                 "Unexpected shared app list")
+                            backup=root/"shared-bench"
+                            backup.mkdir(mode=0o700)
+                            for rel in baseline:
+                                private_write(backup/rel,(sites/rel).read_bytes())
+                            need(shared_inventory(backup)==shared_inventory(sites)==baseline,"Shared backup digest mismatch")
+                            print("CCPC_RELEASE_SHARED_BENCH_BACKUP_PASS: original common config and installed app inventory",flush=True)
+                            return baseline
+                        def shared_restore(root,baseline):
+                            backup=root/"shared-bench"
+                            need(shared_inventory(backup)==baseline==shared_inventory(sites),"Shared backup or source changed")
+                            # Corrupt a disposable separate copy only, never the source.
+                            failed=root/"failed-shared-bench"
+                            failed.mkdir(mode=0o700)
+                            for rel in baseline:
+                                private_write(failed/rel,(backup/rel).read_bytes())
+                            (failed/"common_site_config.json").write_text("{}")
+                            (failed/"apps.txt").write_text("frappe\n")
+                            need(shared_inventory(failed)!=baseline,"Simulated shared configuration corruption not detected")
+                            isolated=root/"restored-bench"/"sites"
+                            isolated.mkdir(parents=True,mode=0o700)
+                            (isolated.parent/"logs").mkdir(mode=0o700)
+                            for rel in baseline:
+                                private_write(isolated/rel,(backup/rel).read_bytes())
+                            need(shared_inventory(isolated)==baseline,"Shared Bench restore not exact")
+                            common=isolated/"common_site_config.json"
+                            original=json.loads(common.read_bytes())
+                            rebound=dict(original,redis_cache="redis://127.0.0.1:13001",
+                                         redis_queue="redis://127.0.0.1:11001",redis_socketio="redis://127.0.0.1:11001")
+                            fd=os.open(common,os.O_WRONLY|os.O_TRUNC|os.O_NOFOLLOW)
+                            with os.fdopen(fd,"w") as stream:
+                                json.dump(rebound,stream)
+                            need({k:v for k,v in rebound.items() if k not in ("redis_cache","redis_queue","redis_socketio")}==
+                                 {k:v for k,v in original.items() if k not in ("redis_cache","redis_queue","redis_socketio")},
+                                 "Unexpected shared config rebind")
+                            print("CCPC_RELEASE_SHARED_BENCH_RESTORE_PASS: exact common files before isolated Redis rebind",flush=True)
+                            return isolated,shared_inventory(isolated)
                         rollback_temp=None
                         rollback_db="ci_ccpc_release_rollback"
                         def rollback_capture(root):
@@ -2630,7 +2690,8 @@ finally:
                             need(hashlib.sha256(dump.read_bytes()).hexdigest()==dump_digest and
                                  hashlib.sha256(archive.read_bytes()).hexdigest()==archive_digest,"Pre-upgrade backup digest mismatch")
                             need(sql("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='"+rollback_db+"'")=="0","Rollback DB exists")
-                            rollback_site=sites/"ci-release-rollback.localhost"
+                            restored_sites,restored_shared=(shared_restore(root,shared_baseline) if bench_review else (sites,None))
+                            rollback_site=restored_sites/"ci-release-rollback.localhost"
                             need(not rollback_site.exists(),"Rollback site exists")
                             sql("CREATE DATABASE "+quote(rollback_db)+" CHARACTER SET utf8mb4 COLLATE "+collation)
                             created.append(rollback_db)
@@ -2676,7 +2737,8 @@ finally:
                                 need(not subprocess.check_output(git+["status","--porcelain"],text=True).strip(),"Disposable app checkout not clean")
                                 try:
                                     subprocess.run(git+["switch","--detach",new],check=True,timeout=30)
-                                    release_stage("rollback",("CCPC_RELEASE_ROLLBACK_NATIVE_PASS:",))
+                                    release_stage("rollback",("CCPC_RELEASE_ROLLBACK_NATIVE_PASS:",)+
+                                        (("CCPC_RELEASE_SHARED_BENCH_NATIVE_PASS:",) if bench_review else ()),cwd=restored_sites)
                                 finally:
                                     subprocess.run(git+["switch","--detach",authority],check=True,timeout=30)
                                 need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==authority,"Candidate source not restored")
@@ -2687,6 +2749,10 @@ finally:
                                      json.loads(config.read_bytes())==rebound,"Old-code smoke changed restored files or config")
                                 need(populated_fingerprint(upgrade_db)==candidate and site_file_inventory(upgrade_site)==candidate_files and
                                      snapshot(DATABASES[1])==second,"Rollback changed candidate or independent control")
+                                if bench_review:
+                                    need(shared_inventory(sites)==shared_baseline and shared_inventory(restored_sites)==restored_shared,
+                                         "Native recovery changed original or restored shared Bench config")
+                                    print("CCPC_RELEASE_SHARED_BENCH_ISOLATION_PASS: source unchanged, restored common files and native Redis isolated",flush=True)
                                 print("CCPC_RELEASE_ROLLBACK_ISOLATION_PASS: old version verified; candidate database and source retained; control unchanged",flush=True)
                             finally:
                                 try:
@@ -2697,10 +2763,10 @@ finally:
                                         config.unlink()
 
                         release_state=Path(os.environ["RUNNER_TEMP"])/"ccpc-release-migration-state.json"
-                        def release_stage(mode,markers):
+                        def release_stage(mode,markers,cwd=sites):
                             probe=Path(os.environ["CCPC_UPGRADE_PROBE"]).with_name("test_release_candidate_migration.py")
                             stage=subprocess.run([str(bench/"env/bin/python"),"-B",str(probe),mode,str(release_state)],
-                                cwd=sites,env=upgrade_child,capture_output=True,text=True,timeout=600)
+                                cwd=cwd,env=upgrade_child,capture_output=True,text=True,timeout=600)
                             print("\n".join(line for line in stage.stdout.splitlines() if line.startswith("CCPC_RELEASE_")),flush=True)
                             if stage.returncode:
                                 print("Release migration failure classes: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",stage.stderr)[-3:]),flush=True)
@@ -2715,6 +2781,8 @@ finally:
                                 if rollback_review:
                                     rollback_temp=tempfile.TemporaryDirectory(prefix="ccpc-release-rollback-",dir=os.environ["RUNNER_TEMP"])
                                     rollback_receipt=rollback_capture(Path(rollback_temp.name))
+                                    if bench_review:
+                                        shared_baseline=shared_capture(Path(rollback_temp.name))
                             subprocess.run(git+["switch","--detach",authority],check=True,timeout=30)
                             if release_review:
                                 try:
