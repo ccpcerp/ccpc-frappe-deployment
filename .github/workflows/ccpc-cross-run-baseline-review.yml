@@ -21,6 +21,7 @@ jobs:
       CCPC_RUNTIME_PROBE: '1'
       CCPC_CORRECTION_FINAL_REVIEW: configuration-drift
       CCPC_ORDINARY_ACCOUNTING_REVIEW: '1'
+      CCPC_POPULATED_MIGRATION_REVIEW: '1'
       CCPC_SITE_INSTALL_PROBE: '1'
       BENCH_DIR: ${{ github.workspace }}/../ccpc-cross-run-bench
       CCPC_EXPECTED_COLLATION: utf8mb4_unicode_ci
@@ -326,7 +327,7 @@ jobs:
           "$BENCH_DIR/env/bin/python" -m pip install --timeout 20 --retries 1 playwright==1.56.0
           "$BENCH_DIR/env/bin/python" -m playwright install chromium
 
-      - name: Verify configuration drift denial and restored native billing lifecycle
+      - name: Verify repeated native migration on populated fractional and ordinary accounting database
         env:
           CCPC_CI_DB_ID: ${{ job.services.mariadb.id }}
           CCPC_BROWSER_PROBE: ${{ github.workspace }}/scripts/background_manager/ci-runtime/test_withdrawal_returns_browser.py
