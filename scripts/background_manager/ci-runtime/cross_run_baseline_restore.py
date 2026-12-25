@@ -180,6 +180,40 @@ finally:
                 need(result.returncode==0 and "CCPC_CROSS_RUNTIME_PASS" in result.stdout.splitlines(),"Native runtime probe failed")
                 need(sql("SELECT COUNT(*) FROM "+quote("tabUser"),DATABASES[1])=="0","Second database mutated")
                 print("PASS: actual cross-run Frappe accounts, HTTP authentication, Redis and executed background job; second database unchanged",flush=True)
+                if os.environ.get("CCPC_HISTORICAL_DEV_REVIEW") == "1":
+                    # Targeted additional coverage only: reuse reconstructed seed,
+                    # independent control, and native runtime initialization.
+                    git=["git","-C",str(bench/"apps/ccpcerp")]
+                    accepted="bf7cad04de0d21703fa2d92108604a2a12b02672"
+                    need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==accepted,
+                         "Unexpected initial application pin")
+                    need(not subprocess.check_output(git+["status","--porcelain"],text=True).strip(),"Disposable app checkout not clean")
+                    state_path=Path(os.environ["RUNNER_TEMP"])/"ccpc-historical-dev-upgrade.json"
+                    need(not state_path.exists(),"Existing historical review state")
+                    probe=Path(os.environ["CCPC_UPGRADE_PROBE"]).with_name("test_historical_dev_upgrade.py")
+                    review_env=dict(child)
+                    review_env.pop("CI_DB_ROOT_PASSWORD",None)
+                    try:
+                        for mode,pin,markers in (
+                            ("seed","8b05ebe6d71e57eea7e4c401b93dc9ab57e417e2",("CCPC_HISTORICAL_DEV_BASELINE_PASS:",)),
+                            ("migrate","cf03e734be2b307249a0a15bd85a088f3d7b9777",("CCPC_HISTORICAL_DEV_MIGRATION_PASS:1:","CCPC_HISTORICAL_DEV_MIGRATION_PASS:2:","CCPC_HISTORICAL_DEV_DIRECT_PASS:"))):
+                            subprocess.run(git+["fetch","--no-tags","--depth=1","https://github.com/ccpcerp/ccpcerp.git",pin],check=True,timeout=90)
+                            need(subprocess.check_output(git+["rev-parse","FETCH_HEAD"],text=True).strip()==pin,"Historical review pin mismatch")
+                            subprocess.run(git+["switch","--detach",pin],check=True,timeout=30)
+                            result=subprocess.run([str(bench/"env/bin/python"),"-B",str(probe),mode,str(state_path)],
+                                cwd=sites,env=review_env,capture_output=True,text=True,timeout=600)
+                            print("\n".join(line for line in result.stdout.splitlines() if line.startswith("CCPC_HISTORICAL_DEV_")),flush=True)
+                            if result.returncode:
+                                print("Historical upgrade error classes: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",result.stderr)[-4:]),flush=True)
+                                print("Historical upgrade error frames: "+str(re.findall(r'File "[^"]*/([A-Za-z0-9_.-]+)", line (\d+), in ([A-Za-z0-9_<>]+)',result.stderr)[-10:]),flush=True)
+                            need(result.returncode==0 and all(any(line.startswith(m) for line in result.stdout.splitlines()) for m in markers),
+                                 "Historical DEVELOPMENT upgrade stage failed: "+mode)
+                            need(snapshot(DATABASES[1])==second,"Historical upgrade changed independent control")
+                        print("CCPC_HISTORICAL_DEV_ISOLATION_PASS: independent control unchanged",flush=True)
+                    finally:
+                        subprocess.run(git+["switch","--detach",accepted],check=True,timeout=30)
+                        state_path.unlink(missing_ok=True)
+                    return
                 if os.environ.get("CCPC_SITE_INSTALL_PROBE") == "1":
                     need(subprocess.check_output(["git","-C",str(bench/"apps/ccpcerp"),"rev-parse","HEAD"],text=True).strip()=="bf7cad04de0d21703fa2d92108604a2a12b02672","CCPC pin mismatch")
                     install_probe="""import frappe,sys
