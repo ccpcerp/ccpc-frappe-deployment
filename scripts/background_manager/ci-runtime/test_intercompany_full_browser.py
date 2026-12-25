@@ -331,7 +331,7 @@ try:
     print("CCPC_BILLING_FULL_BROWSER_LEDGER_PASS: exact original and reversing GL/PLE, zero balances, unchanged stock and duplicate denial",flush=True)
 except Exception as exc:
     frames=traceback.extract_tb(exc.__traceback__)[-5:]
-    print("CCPC_BILLING_BROWSER_FAILED:":"+stage+":"+type(exc).__name__+":"+
+    print("CCPC_BILLING_FULL_BROWSER_FAILED:"+stage+":"+type(exc).__name__+":"+
           ",".join(Path(f.filename).name+":"+str(f.lineno)+":"+f.name for f in frames),flush=True)
     raise SystemExit(1) from None
 finally:
