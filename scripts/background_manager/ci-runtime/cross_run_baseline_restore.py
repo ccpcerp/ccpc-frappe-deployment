@@ -2553,6 +2553,18 @@ finally:
                                 upgrade_stage("billing-desk",("CCPC_BILLING_DESK_PAGE_PASS:",))
                             elif os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="fractional":
                                 upgrade_stage("fractional",("CCPC_FRACTIONAL_ISSUES_PASS:","CCPC_FRACTIONAL_SOURCE_DENIALS_PASS:","CCPC_FRACTIONAL_BATCH_PASS:","CCPC_FRACTIONAL_DIGEST_PASS:","CCPC_MIXED_UOM_CONFIG_DENIALS_PASS:","CCPC_FRACTIONAL_INVOICE_PASS:","CCPC_FRACTIONAL_CORRECTION_PASS:"))
+                                upgrade_stage("billing-desk",("CCPC_BILLING_DESK_PAGE_PASS:",))
+                                browser=subprocess.run([str(bench/"env/bin/python"),"-B",os.environ["CCPC_BILLING_BROWSER_PROBE"],str(state_path),"fractional-posted"],
+                                    cwd=sites,env=upgrade_child,capture_output=True,text=True,timeout=420)
+                                print("\n".join(line for line in browser.stdout.splitlines() if line.startswith(("CCPC_BILLING_BROWSER_","CCPC_BILLING_FRACTIONAL_BROWSER_"))),flush=True)
+                                if browser.returncode:
+                                    print("Fractional browser failure classes: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",browser.stderr)[-3:]),flush=True)
+                                    print("Fractional browser failure frames: "+str(re.findall(r'File "[^"]*/([A-Za-z0-9_.-]+)", line (\d+), in ([A-Za-z0-9_<>]+)',browser.stderr)[-8:]),flush=True)
+                                markers=("CCPC_BILLING_FRACTIONAL_BROWSER_TABLE_PASS:1440:","CCPC_BILLING_FRACTIONAL_BROWSER_TABLE_PASS:390:",
+                                         "CCPC_BILLING_BROWSER_HTTP_PASS:fractional-posted:","CCPC_BILLING_BROWSER_PASS:fractional-posted:",
+                                         "CCPC_BILLING_BROWSER_CONFIG_RESTORED:fractional-posted")
+                                need(browser.returncode==0 and all(any(line.startswith(m) for line in browser.stdout.splitlines()) for m in markers),
+                                     "Fractional browser evidence rehearsal failed")
                             elif os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="mixed-uom":
                                 upgrade_stage("mixed-uom",("CCPC_MIXED_UOM_ISSUES_PASS:","CCPC_MIXED_UOM_BATCH_PASS:","CCPC_MIXED_UOM_CONFIG_DENIALS_PASS:","CCPC_MIXED_UOM_INVOICE_PASS:","CCPC_MIXED_UOM_CORRECTION_PASS:"))
                             elif os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="mixed-source":
