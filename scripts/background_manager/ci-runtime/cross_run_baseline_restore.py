@@ -2527,7 +2527,7 @@ finally:
                         subprocess.run(git+["fetch","--no-tags","--depth=1","https://github.com/ccpcerp/ccpcerp.git",authority],check=True,timeout=90)
                         need(subprocess.check_output(git+["rev-parse","FETCH_HEAD"],text=True).strip()==authority,"Billing authority pin mismatch")
                         def populated_fingerprint(database):
-                            need(database in (upgrade_db,"ci_ccpc_recovery_failed","ci_ccpc_recovery_verified","ci_ccpc_release_rollback"),"Unexpected fingerprint database")
+                            need(database in (upgrade_db,"ci_ccpc_recovery_failed","ci_ccpc_recovery_verified","ci_ccpc_release_rollback","ci_ccpc_release_browser"),"Unexpected fingerprint database")
                             inventory=[tuple(line.split("\t")) for line in sql(
                                 "SELECT TABLE_NAME,TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA='"+database+"' ORDER BY BINARY TABLE_NAME").splitlines()]
                             need(len(inventory)>=737 and all(kind in ("BASE TABLE","SEQUENCE") for _,kind in inventory),"Unexpected recovery table inventory")
@@ -2656,6 +2656,98 @@ finally:
                                  "Unexpected shared config rebind")
                             print("CCPC_RELEASE_SHARED_BENCH_RESTORE_PASS: exact common files before isolated Redis rebind",flush=True)
                             return isolated,shared_inventory(isolated)
+                        old_asset_review=os.environ.get("CCPC_OLD_ASSET_RECOVERY_REVIEW")=="1"
+                        need(not old_asset_review or bench_review,"Old asset review requires shared Bench recovery")
+                        def old_browser_review(root,restored_sites,baseline,rebound):
+                            browser_db="ci_ccpc_release_browser"
+                            browser_site=restored_sites/"ci-release-browser.localhost"
+                            need(not browser_site.exists() and sql("SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='"+browser_db+"'")=="0",
+                                 "Browser recovery target exists")
+                            need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==new,"Old asset source mismatch")
+                            # Force native compilation of the exact old source; do not
+                            # use remotely downloaded/cached asset archives. This is
+                            # the disposable runner Bench, not an actual live Bench.
+                            import shutil
+                            compiler=shutil.which("bench")
+                            need(compiler is not None,"Bench executable missing")
+                            assets=sites/"assets"
+                            manifest=assets/"assets.json"
+                            need(manifest.is_file() and not manifest.is_symlink(),"Initial asset manifest missing")
+                            saved=root/"old-initial-assets.json"
+                            manifest.rename(saved)
+                            build=subprocess.run([compiler,"build","--production","--force"],cwd=bench,
+                                env=upgrade_child,capture_output=True,text=True,timeout=720)
+                            if build.returncode:
+                                print("Old asset build exit code: "+str(build.returncode),flush=True)
+                            need(build.returncode==0 and manifest.is_file() and manifest.stat().st_size>0,"Old asset rebuild failed")
+                            need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==new and
+                                 not subprocess.check_output(git+["status","--porcelain"],text=True).strip(),"Old asset build changed app source")
+                            target=restored_sites/"assets"
+                            need(not target.exists(),"Restored asset path exists")
+                            target.mkdir(mode=0o700)
+                            for name in ("frappe","erpnext","ccpcerp"):
+                                public=assets/name
+                                need(public.is_dir() and public.resolve()==(bench/"apps"/name/name/"public").resolve(),
+                                     "Unexpected native app asset link")
+                                # Native static directories are from the same pinned
+                                # old source; use a separate manifest and explicit links.
+                                (target/name).symlink_to(public.resolve(),target_is_directory=True)
+                            for rel in ("assets.json","assets-rtl.json"):
+                                source=assets/rel
+                                if source.is_file():
+                                    need(not source.is_symlink(),"Unexpected asset manifest symlink")
+                                    private_write(target/rel,source.read_bytes())
+                            built=json.loads((target/"assets.json").read_bytes())
+                            for key in ("desk.bundle.js","desk.bundle.css"):
+                                value=built[key]
+                                need(isinstance(value,str) and value.startswith("/assets/") and
+                                     ".." not in Path(value).parts and (restored_sites/value.lstrip("/")).is_file(),"Rebuilt Desk bundle missing")
+                            print("CCPC_RELEASE_OLD_ASSET_BUILD_PASS: forced native old-source production build and restored asset manifest",flush=True)
+                            sql("CREATE DATABASE "+quote(browser_db)+" CHARACTER SET utf8mb4 COLLATE "+collation)
+                            created.append(browser_db)
+                            with (root/"release.sql").open("rb") as stream:
+                                result=subprocess.run(cli+["--database="+browser_db],stdin=stream,env=env,timeout=180,
+                                    stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+                            need(result.returncode==0 and populated_fingerprint(browser_db)==baseline,"Browser clone pre-upgrade restore differs")
+                            browser_site.mkdir(mode=0o700)
+                            config=browser_site/"site_config.json"
+                            identity=None
+                            try:
+                                # Copy exact pre-upgrade site files to a new browser
+                                # clone; only its auth/setup/session state may change.
+                                for rel in ("public/files","private/files"):
+                                    shutil.copytree(restored_sites/"ci-release-rollback.localhost"/rel,browser_site/rel)
+                                for rel in ("private/backups","locks","logs"):
+                                    (browser_site/rel).mkdir(parents=True,exist_ok=True)
+                                user="ci_browser_"+secrets.token_hex(8)
+                                password=secrets.token_hex(32)
+                                candidate_identity="'"+user+"'@'%'"
+                                sql("CREATE USER "+candidate_identity+" IDENTIFIED BY '"+password+"'")
+                                identity=candidate_identity
+                                sql("GRANT ALL PRIVILEGES ON "+quote(browser_db)+".* TO "+identity)
+                                private_write(config,json.dumps(dict(rebound,db_name=browser_db,db_user=user,db_password=password)).encode())
+                                browser_before=site_file_inventory(browser_site)
+                                probe=Path(os.environ["CCPC_UPGRADE_PROBE"]).with_name("test_release_rollback_browser.py")
+                                stage=subprocess.run([str(bench/"env/bin/python"),"-B",str(probe),str(release_state)],
+                                    cwd=restored_sites,env=upgrade_child,capture_output=True,text=True,timeout=420)
+                                lines=stage.stdout.splitlines()
+                                print("\n".join(line for line in lines if line.startswith("CCPC_RELEASE_OLD_ASSET_")),flush=True)
+                                if stage.returncode:
+                                    print("Old browser error classes: "+str(re.findall(r"(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)):",stage.stderr)[-4:]),flush=True)
+                                    print("Old browser error frames: "+str(re.findall(r'File "[^"]*/([A-Za-z0-9_.-]+)", line (\d+), in ([A-Za-z0-9_<>]+)',stage.stderr)[-10:]),flush=True)
+                                need(stage.returncode==0 and all(any(line.startswith(m) for line in lines) for m in
+                                     ("CCPC_RELEASE_OLD_ASSET_HTTP_PASS:","CCPC_RELEASE_OLD_ASSET_BROWSER_PASS:","CCPC_RELEASE_OLD_ASSET_PROTECTED_PASS:")),
+                                     "Old release browser smoke failed")
+                                need(site_file_inventory(browser_site)==browser_before,"Browser smoke changed protected site files or config")
+                                print("CCPC_RELEASE_OLD_ASSET_CLONE_PASS: browser session isolated from exact rollback database",flush=True)
+                            finally:
+                                try:
+                                    if identity:
+                                        sql("DROP USER "+identity)
+                                finally:
+                                    if config.is_file() and not config.is_symlink():
+                                        config.unlink()
+
                         rollback_temp=None
                         rollback_db="ci_ccpc_release_rollback"
                         def rollback_capture(root):
@@ -2739,6 +2831,9 @@ finally:
                                     subprocess.run(git+["switch","--detach",new],check=True,timeout=30)
                                     release_stage("rollback",("CCPC_RELEASE_ROLLBACK_NATIVE_PASS:",)+
                                         (("CCPC_RELEASE_SHARED_BENCH_NATIVE_PASS:",) if bench_review else ()),cwd=restored_sites)
+                                    if old_asset_review:
+                                        need(populated_fingerprint(rollback_db)==baseline,"Exact rollback DB changed before browser")
+                                        old_browser_review(root,restored_sites,baseline,rebound)
                                 finally:
                                     subprocess.run(git+["switch","--detach",authority],check=True,timeout=30)
                                 need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==authority,"Candidate source not restored")
