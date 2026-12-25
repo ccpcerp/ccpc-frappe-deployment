@@ -24,6 +24,7 @@ jobs:
       CCPC_POPULATED_MIGRATION_REVIEW: '1'
       CCPC_POPULATED_RECOVERY_REVIEW: '1'
       CCPC_POPULATED_FILES_REVIEW: '1'
+      CCPC_RELEASE_MIGRATION_REVIEW: '1'
       CCPC_SITE_INSTALL_PROBE: '1'
       BENCH_DIR: ${{ github.workspace }}/../ccpc-cross-run-bench
       CCPC_EXPECTED_COLLATION: utf8mb4_unicode_ci
@@ -329,7 +330,7 @@ jobs:
           "$BENCH_DIR/env/bin/python" -m pip install --timeout 20 --retries 1 playwright==1.56.0
           "$BENCH_DIR/env/bin/python" -m playwright install chromium
 
-      - name: Verify populated recovery using native File insertion and exact binary attachments
+      - name: Verify accepted-release native upgrade, billing regression and populated recovery
         env:
           CCPC_CI_DB_ID: ${{ job.services.mariadb.id }}
           CCPC_BROWSER_PROBE: ${{ github.workspace }}/scripts/background_manager/ci-runtime/test_withdrawal_returns_browser.py
