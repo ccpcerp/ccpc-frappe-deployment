@@ -2565,6 +2565,8 @@ finally:
                                          "CCPC_BILLING_BROWSER_CONFIG_RESTORED:fractional-posted")
                                 need(browser.returncode==0 and all(any(line.startswith(m) for line in browser.stdout.splitlines()) for m in markers),
                                      "Fractional browser evidence rehearsal failed")
+                                if os.environ.get("CCPC_ORDINARY_ACCOUNTING_REVIEW")=="1":
+                                    upgrade_stage("ordinary-accounting",("CCPC_ORDINARY_DIRECT_PASS:Sales Invoice:Payment Entry","CCPC_ORDINARY_RECONCILIATION_PASS:Sales Invoice:Payment Entry","CCPC_ORDINARY_DIRECT_PASS:Sales Invoice:Journal Entry","CCPC_ORDINARY_RECONCILIATION_PASS:Sales Invoice:Journal Entry","CCPC_ORDINARY_DIRECT_PASS:Purchase Invoice:Payment Entry","CCPC_ORDINARY_RECONCILIATION_PASS:Purchase Invoice:Payment Entry","CCPC_ORDINARY_DIRECT_PASS:Purchase Invoice:Journal Entry","CCPC_ORDINARY_RECONCILIATION_PASS:Purchase Invoice:Journal Entry","CCPC_ORDINARY_REPOST_PASS:sales:","CCPC_ORDINARY_REPOST_PASS:purchase:","CCPC_ORDINARY_ACCOUNTING_ISOLATION_PASS:"))
                             elif os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="mixed-uom":
                                 upgrade_stage("mixed-uom",("CCPC_MIXED_UOM_ISSUES_PASS:","CCPC_MIXED_UOM_BATCH_PASS:","CCPC_MIXED_UOM_CONFIG_DENIALS_PASS:","CCPC_MIXED_UOM_INVOICE_PASS:","CCPC_MIXED_UOM_CORRECTION_PASS:"))
                             elif os.environ.get("CCPC_CORRECTION_FINAL_REVIEW")=="mixed-source":
