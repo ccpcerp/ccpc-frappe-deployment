@@ -2531,6 +2531,7 @@ finally:
                             desk_test=subprocess.run(["node",str(desk_dir/"test_ccpc_intercompany_billing.js")],check=True,capture_output=True,text=True,timeout=30)
                             need("CCPC_BILLING_DESK_ACTION_MATRIX_PASS:" in desk_test.stdout and "CCPC_BILLING_DESK_FROZEN_COLUMNS_PASS:" in desk_test.stdout,"Desk action or source column matrix missing")
                             print(desk_test.stdout.strip(),flush=True)
+                            upgrade_stage("fractional-return-regression",("CCPC_FRACTIONAL_RETURN_POST_PASS:","CCPC_FRACTIONAL_RETURN_REVERSAL_PASS:"))
                             upgrade_stage("billing-authority",("CCPC_INTERCOMPANY_AUTHORITY_PASS:",))
                             upgrade_stage("cross-company-issue",("CCPC_CROSS_COMPANY_ISSUE_PASS:",))
                             upgrade_stage("billing-source",("CCPC_BILLING_SOURCE_EVIDENCE_PASS:",))
