@@ -1,3 +1,7 @@
+## 2026-12-26 — Isolated rehearsal shutdown complete
+
+Owner confirms all four lab containers stopped; Frappe exit 137 (forced termination, not graceful), Redis pair and MariaDB exit 0. Retain storage and receipts. Next read-only actual DEVELOPMENT scheduled task inventory and third-site exclusion review before continuous scheduler admission. No unrestricted dispatch yet, no financial posting or PRODUCTION action.
+
 ## 2026-12-26 — Rehearsal scheduler flags restored FULL PASS
 
 Owner confirms exact original stopped flags restored on both isolated sites, 82 active tasks each. Bounded periodic acceptance complete; continuous daemon admission pending. Next stop isolated lab containers gracefully (retain all storage), then review actual DEVELOPMENT task inventory and explicitly exclude inaccessible third site before continuous scheduler admission. No financial posting, candidate change or PRODUCTION action.
