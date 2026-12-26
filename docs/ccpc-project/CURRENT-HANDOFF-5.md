@@ -1,3 +1,7 @@
+## 2026-12-26 — Rehearsal scheduler flags restored FULL PASS
+
+Owner confirms exact original stopped flags restored on both isolated sites, 82 active tasks each. Bounded periodic acceptance complete; continuous daemon admission pending. Next stop isolated lab containers gracefully (retain all storage), then review actual DEVELOPMENT task inventory and explicitly exclude inaccessible third site before continuous scheduler admission. No financial posting, candidate change or PRODUCTION action.
+
 ## 2026-12-26 — Bounded native automatic periodic execution FULL PASS
 
 Owner receipt confirms native scheduler lock and five-second bounded tick, native enqueue_events due selection, worker completion, new Complete log, updated last_execution and zero pending invitations on both isolated sites. 2/2 PASS. This is bounded periodic dispatch, not continuous unattended scheduler daemon acceptance. Next restore exact saved rehearsal stopped flags under native scheduler lock, checking lab identity and task inventory; no unrestricted scheduler launch. Actual DEVELOPMENT scheduler admission remains pending, third site excluded. No financial posting, application change or PRODUCTION action.
