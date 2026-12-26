@@ -1,3 +1,7 @@
+## 2026-12-26 — Isolated bounded scheduler task set PASS
+
+Owner confirms original scheduler flags saved privately and both lab sites restricted to one native invitation maintenance task each. Next start one lab worker, verify registration, then bounded native periodic due selection for named sites only, verify durable completion and restore original flags after stopping test dispatch. No actual DEVELOPMENT scheduler activation or PRODUCTION action.
+
 ## 2026-12-26 — Isolated scheduler inventory PASS
 
 Both lab sites authenticated to isolated DB, scheduler enabled, 82 active tasks each, selected daily maintenance invitation task enabled with logging and zero pending invitations. Redis clear across three queues, zero workers. Next bounded native due-selection test on lab only, preserve task flags and exclude third site. No actual DEVELOPMENT scheduler launch or PRODUCTION action.
