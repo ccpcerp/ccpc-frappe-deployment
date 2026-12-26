@@ -1,0 +1,24 @@
+name: CCPC public fixture producer
+on:
+  push:
+    branches: [review/production-background-processing-2026-12-11]
+    paths: [.github/workflows/ccpc-public-fixture-producer.yml]
+permissions: {}
+jobs:
+  produce:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Generate public constant fixture only
+        run: |
+          mkdir -m 700 public-fixture
+          printf '%s\n' 'CCPC public provenance test fixture v1; no database content' > public-fixture/fixture.txt
+          sha256sum public-fixture/fixture.txt
+      - name: Upload harmless public fixture
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ccpc-public-provenance-fixture-v1
+          path: public-fixture/fixture.txt
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: false

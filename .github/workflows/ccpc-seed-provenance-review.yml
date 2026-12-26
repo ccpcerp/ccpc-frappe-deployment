@@ -1,0 +1,52 @@
+name: CCPC seed provenance review
+on:
+  push:
+    branches: [review/production-background-processing-2026-12-11]
+    paths: [.github/workflows/ccpc-seed-provenance-review.yml]
+permissions:
+  actions: read
+jobs:
+  verify-producer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify independent prior producer metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os, json, urllib.request
+          expected = dict(id=50774123722, workflow_id=449807150,
+                          head_sha='ec3cc7c9bca939180b1721ff90e343e0dd93ac90',
+                          head_branch='review/production-background-processing-2026-12-11',
+                          event='push', status='completed', conclusion='success', run_attempt=1)
+          repo = 'ccpcerp/ccpc-frappe-deployment'
+          request = urllib.request.Request(
+              'https://api.github.com/repos/'+repo+'/actions/runs/'+str(expected['id']),
+              headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],
+                       'Accept':'application/vnd.github+json',
+                       'X-GitHub-Api-Version':'2022-11-28'})
+          with urllib.request.urlopen(request, timeout=30) as response:
+              actual = json.load(response)
+          def verify(record):
+              if any(record.get(k)!=v for k,v in expected.items()):
+                  raise ValueError('Producer metadata mismatch')
+              if any(record.get(k,{}).get('full_name')!=repo for k in ('repository','head_repository')):
+                  raise ValueError('Producer repository mismatch')
+          verify(actual)
+          for key in expected:
+              try:
+                  verify(dict(actual, **{key:None}))
+              except ValueError:
+                  pass
+              else:
+                  raise RuntimeError('Invalid producer metadata accepted')
+          for key in ('repository','head_repository'):
+              try:
+                  verify(dict(actual, **{key:{'full_name':'invalid/fixture'}}))
+              except ValueError:
+                  pass
+              else:
+                  raise RuntimeError('Invalid repository accepted')
+          print('PASS: independent GitHub API producer metadata and negative checks; no artifact access')
+          PY

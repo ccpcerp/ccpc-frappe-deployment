@@ -1,0 +1,357 @@
+name: CCPC cross-run ERPNext baseline review
+on:
+  workflow_call:
+    inputs:
+      same_run_fallback:
+        type: boolean
+        default: false
+  push:
+    branches: [review/production-background-processing-2026-12-11]
+    paths: [.github/workflows/ccpc-cross-run-baseline-review.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  restore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      CI_DB_ROOT_PASSWORD: ci-cross-run-${{ github.run_id }}-${{ github.run_attempt }}
+      CCPC_EXPECTED_PRODUCER_SHA: a3333c56af587243cf60740536739e88faf4c401
+      CCPC_RUNTIME_PROBE: '1'
+      # This push review targets the earlier historical source gap only.
+      # Same-run fallback callers retain the accepted full regression path.
+      CCPC_HISTORICAL_DEV_REVIEW: ${{ github.event_name == 'push' && !inputs.same_run_fallback && '1' || '0' }}
+      CCPC_CORRECTION_FINAL_REVIEW: configuration-drift
+      CCPC_ORDINARY_ACCOUNTING_REVIEW: '1'
+      CCPC_POPULATED_MIGRATION_REVIEW: '1'
+      CCPC_POPULATED_RECOVERY_REVIEW: '1'
+      CCPC_POPULATED_FILES_REVIEW: '1'
+      CCPC_RELEASE_MIGRATION_REVIEW: '1'
+      CCPC_RELEASE_ROLLBACK_REVIEW: '1'
+      CCPC_COMMITTED_PREDRAFT_REVIEW: '1'
+      CCPC_MASTER_RACE_REVIEW: '1'
+      CCPC_SHARED_BENCH_RECOVERY_REVIEW: '1'
+      CCPC_OLD_ASSET_RECOVERY_REVIEW: '1'
+      CCPC_SITE_INSTALL_PROBE: '1'
+      BENCH_DIR: ${{ github.workspace }}/../ccpc-cross-run-bench
+      CCPC_EXPECTED_COLLATION: utf8mb4_unicode_ci
+    services:
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_ROOT_PASSWORD: ci-cross-run-${{ github.run_id }}-${{ github.run_attempt }}
+        ports:
+          - "127.0.0.1:3306:3306"
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+      redis-cache:
+        image: redis:7-alpine
+        ports: ["127.0.0.1:13000:6379"]
+      redis-queue:
+        image: redis:7-alpine
+        ports: ["127.0.0.1:11000:6379"]
+      rollback-redis-cache:
+        image: redis:7-alpine
+        ports: ["127.0.0.1:13001:6379"]
+      rollback-redis-queue:
+        image: redis:7-alpine
+        ports: ["127.0.0.1:11001:6379"]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Retrieve exact successful producer artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CCPC_SAME_RUN_FALLBACK: ${{ inputs.same_run_fallback || false }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,io,zipfile
+          from pathlib import Path
+          repo='ccpcerp/ccpc-frappe-deployment'
+          base='https://api.github.com/repos/'+repo+'/actions/'
+          sha=os.environ['CCPC_EXPECTED_PRODUCER_SHA']
+          def request(path):
+              return urllib.request.Request(base+path,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'})
+          def meta(path):
+              with urllib.request.urlopen(request(path),timeout=30) as r:
+                  return json.load(r)
+          import re,datetime
+          same_run=os.environ['CCPC_SAME_RUN_FALLBACK']=='true'
+          producer_path='.github/workflows/ccpc-native-background-review.yml'
+          if same_run:
+              producer_path='.github/workflows/ccpc-baseline-fallback-review.yml'
+              sha=os.environ['GITHUB_SHA']
+              if os.environ['GITHUB_WORKFLOW_REF']!=repo+'/'+producer_path+'@refs/heads/review/production-background-processing-2026-12-11' or os.environ['GITHUB_RUN_ATTEMPT']!='1' or os.environ['GITHUB_EVENT_NAME']!='push':
+                  raise ValueError('Unexpected same-run caller context')
+              candidates=[meta('runs/'+os.environ['GITHUB_RUN_ID'])]
+          else:
+              candidates=meta('workflows/ccpc-native-background-review.yml/runs?branch=review%2Fproduction-background-processing-2026-12-11&status=success&per_page=100')['workflow_runs']
+          approved_fallback_sha='3b24c3e4a3c6bdd75d9c40ae32bb8af57bb4bfd7'
+          if not same_run:
+              candidates=meta('workflows/ccpc-baseline-fallback-review.yml/runs?branch=review%2Fproduction-background-processing-2026-12-11&status=success&per_page=100')['workflow_runs']+candidates
+          def source_tree(commit):
+              if not re.fullmatch(r'[0-9a-f]{40}',commit or ''):
+                  raise ValueError('Invalid source commit')
+              req=urllib.request.Request('https://api.github.com/repos/'+repo+'/git/trees/'+commit+'?recursive=1',headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'})
+              with urllib.request.urlopen(req,timeout=30) as response:
+                  tree=json.load(response)
+              if tree.get('truncated') is not False:
+                  raise ValueError('Incomplete source tree')
+              return {i['path']:(i['mode'],i['type'],i['sha']) for i in tree['tree'] if i['type']!='tree' and i['path']!='docs/ccpc-project/CURRENT-HANDOFF-5.md' and i['path']!='docs/ccpc-project/BASELINE-RENEWAL-TRIGGER.md'}
+          current_tree=None
+          def compatible(commit):
+              global current_tree
+              if current_tree is None:
+                  current_tree=source_tree(os.environ['GITHUB_SHA'])
+              return source_tree(commit)==current_tree
+          selected=None
+          for candidate in candidates:
+              candidate_sha=candidate.get('head_sha')
+              prior_fallback=not same_run and candidate.get('path')=='.github/workflows/ccpc-baseline-fallback-review.yml'
+              if prior_fallback and candidate_sha!=approved_fallback_sha and not compatible(candidate_sha):
+                  continue
+              if (candidate_sha!=sha and not prior_fallback) or candidate.get('run_attempt')!=1 or candidate.get('event') not in ('push','workflow_dispatch'):
+                  continue
+              artifacts=meta('runs/'+str(candidate['id'])+'/artifacts?per_page=100')['artifacts']
+              for item in artifacts:
+                  if item.get('name')!='ccpc-public-synthetic-erpnext-baseline-v1' or item.get('expired') is not False:
+                      continue
+                  if datetime.datetime.fromisoformat(item['expires_at'].replace('Z','+00:00'))<=datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(hours=1):
+                      continue
+                  if not re.fullmatch(r'sha256:[0-9a-f]{64}',item.get('digest') or '') or not 0<item.get('size_in_bytes',0)<=16*1024*1024:
+                      raise ValueError('Invalid artifact metadata')
+                  if prior_fallback:
+                      sha=candidate_sha
+                      producer_path='.github/workflows/ccpc-baseline-fallback-review.yml'
+                  selected=(candidate['id'],item['id'],item['digest'][7:],item['size_in_bytes'],candidate['event'])
+                  break
+              if selected:
+                  break
+          if not selected:
+              raise ValueError('No compatible unexpired baseline; approved producer refresh required')
+          run_id,artifact_id,digest,size,event=selected
+          print('Selected compatible baseline run',run_id,'artifact',artifact_id)
+          run=meta('runs/'+str(run_id))
+          expected=dict(id=run_id,head_sha=sha,head_branch='review/production-background-processing-2026-12-11',event=event,run_attempt=1,path=producer_path)
+          if same_run:
+              if run_id!=int(os.environ['GITHUB_RUN_ID']) or run.get('status')!='in_progress' or run.get('conclusion') is not None:
+                  raise ValueError('Unexpected current run state')
+              # Caller dependency requires successful regeneration; independently verify its job.
+              jobs=meta('runs/'+str(run_id)+'/jobs?per_page=100')['jobs']
+              producers=[j for j in jobs if j.get('name')=='regenerate / native']
+              if len(producers)!=1 or producers[0].get('status')!='completed' or producers[0].get('conclusion')!='success':
+                  raise ValueError('Same-run producer job not successful')
+          else:
+              expected.update(status='completed',conclusion='success')
+          if not same_run and producer_path.endswith('ccpc-baseline-fallback-review.yml'):
+              jobs=meta('runs/'+str(run_id)+'/jobs?per_page=100')['jobs']
+              for name in ('regenerate / native','consume / restore'):
+                  matches=[j for j in jobs if j.get('name')==name and j.get('status')=='completed' and j.get('conclusion')=='success']
+                  if len(matches)!=1:
+                      raise ValueError('Prior fallback job not successful: '+name)
+          if any(run.get(k)!=v for k,v in expected.items()) or any(run.get(k,{}).get('full_name')!=repo for k in ('repository','head_repository')):
+              raise ValueError('Producer mismatch')
+          a=meta('artifacts/'+str(artifact_id))
+          if any(a.get(k)!=v for k,v in dict(id=artifact_id,name='ccpc-public-synthetic-erpnext-baseline-v1',expired=False,size_in_bytes=size,digest='sha256:'+digest).items()):
+              raise ValueError('Artifact mismatch')
+          w=a.get('workflow_run')
+          if not isinstance(w,dict) or any(w.get(k)!=v for k,v in dict(id=run_id,head_sha=sha,repository_id=1313391713,head_repository_id=1313391713).items()):
+              raise ValueError('Artifact producer mismatch')
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):
+                  return None
+          try:
+              urllib.request.build_opener(NoRedirect()).open(request('artifacts/'+str(artifact_id)+'/zip'),timeout=30)
+          except urllib.error.HTTPError as e:
+              if e.code!=302:
+                  raise
+              location=e.headers['Location']
+          else:
+              raise ValueError('Expected redirect')
+          if not location.startswith('https://'):
+              raise ValueError('Invalid redirect')
+          with urllib.request.urlopen(location,timeout=60) as r:
+              archive=r.read(size+1)
+          if len(archive)!=size or hashlib.sha256(archive).hexdigest()!=digest:
+              raise ValueError('Archive mismatch')
+          expected_names={'schema.sql','reference.sql','global-defaults.sql','selected-singles.sql','selected-page-report-roles.sql','manifest.json','sequences.json'}
+          root=Path(os.environ['RUNNER_TEMP'])/'ccpc-cross-run-package'
+          root.mkdir(mode=0o700)
+          with zipfile.ZipFile(io.BytesIO(archive)) as z:
+              if set(z.namelist())!=expected_names or len(z.namelist())!=7 or any(not 0<i.file_size<=64*1024*1024 for i in z.infolist()):
+                  raise ValueError('Unexpected archive inventory')
+              for name in expected_names:
+                  with (root/name).open('xb') as out:
+                      out.write(z.read(name))
+                  (root/name).chmod(0o600)
+          manifest=(root/'manifest.json').read_bytes()
+          context=json.loads(manifest)['producer']
+          if context!={'GITHUB_REPOSITORY':repo,'GITHUB_SHA':sha,'GITHUB_RUN_ID':str(run_id),'GITHUB_RUN_ATTEMPT':'1','GITHUB_WORKFLOW_REF':repo+'/'+producer_path+'@refs/heads/review/production-background-processing-2026-12-11','GITHUB_EVENT_NAME':event}:
+              raise ValueError('Manifest producer mismatch')
+          # Manifest anchor derives from GitHub API archive digest from approved producer.
+          with open(os.environ['GITHUB_ENV'],'a') as f:
+              f.write('CCPC_EXPECTED_MANIFEST_SHA256='+hashlib.sha256(manifest).hexdigest()+'\n')
+              f.write('CCPC_EXPECTED_PRODUCER_SHA='+sha+'\n')
+          print('PASS: exact full ERPNext archive, producer and manifest context verified; same-run fallback:',same_run)
+          PY
+      - name: Provision Frappe v16-compatible disposable runner
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Setup Node.js 24 for Frappe build dependencies
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Check installed runner prerequisites and install missing packages
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=()
+          for pkg in cron mariadb-client libmariadb-dev libmariadb-dev-compat pkg-config; do
+            if ! dpkg-query -W -f='${Status}\n' "$pkg" 2>/dev/null | grep -qx 'install ok installed'; then
+              missing+=("$pkg")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            printf 'Missing package: %s\n' "${missing[@]}"
+            echo "::group::Refresh APT indexes (bounded)"
+            sudo timeout --kill-after=15s 180s apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=30 -o APT::Update::Error-Mode=any update
+            echo "::endgroup::"
+            echo "::group::Install missing APT packages (bounded)"
+            sudo timeout --kill-after=15s 240s env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=30 install -y --no-install-recommends "${missing[@]}"
+            echo "::endgroup::"
+          else
+            echo "PASS: all required APT packages already installed"
+          fi
+          command -v mariadb
+          command -v pkg-config
+
+      - name: Verify Yarn and install bench CLI
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v yarn >/dev/null; then
+            timeout --kill-after=15s 120s npm install -g yarn@1.22.22 --fetch-retries=1 --fetch-timeout=30000
+          fi
+          yarn --version
+          timeout --kill-after=15s 180s python -m pip install --timeout 20 --retries 1 frappe-bench==5.31.1
+          bench --version
+
+      - name: Verify disposable MariaDB connectivity and collation
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          MYSQL_PWD="$CI_DB_ROOT_PASSWORD" timeout --kill-after=5s 30s mariadb --connect-timeout=10 --host=127.0.0.1 --user=root \
+            -e "SET GLOBAL character_set_server = 'utf8mb4'; SET GLOBAL collation_server = 'utf8mb4_unicode_ci'; SELECT VERSION();"
+
+      - name: Prepare clean pre-pinned source repositories before Bench or Yarn
+        shell: bash
+        run: |
+          set -euo pipefail
+          SOURCE_ROOT="$RUNNER_TEMP/ccpc-background-pinned-sources"
+          test ! -e "$SOURCE_ROOT"
+          mkdir -m 700 "$SOURCE_ROOT"
+
+          prepare_pin() {
+            local app="$1" remote="$2" sha="$3" ref="$4" source="$5"
+            local dir="$SOURCE_ROOT/$app"
+            git init --quiet "$dir"
+            git -C "$dir" remote add origin "$remote"
+            git -C "$dir" fetch --quiet --no-tags --depth=1 "$source" "$sha"
+            test "$(git -C "$dir" rev-parse FETCH_HEAD)" = "$sha"
+            git -C "$dir" switch --quiet --create "$ref" FETCH_HEAD
+            test "$(git -C "$dir" rev-parse HEAD)" = "$sha"
+            test -z "$(git -C "$dir" status --porcelain)"
+            test "$(git ls-remote --heads "file://$dir" "$ref" | cut -f1)" = "$sha"
+            echo "PASS: clean pre-pinned $app $sha ($ref)"
+          }
+
+          # These branch names exist only in disposable runner-local repositories.
+          prepare_pin frappe https://github.com/frappe/frappe.git 988e54f3c4c291e2077a83809663f123731abe76 version-16 https://github.com/frappe/frappe.git
+          prepare_pin erpnext https://github.com/frappe/erpnext.git 4048fb70e14d1843956fcdabb7c3cca75a1cbcdd version-16 https://github.com/frappe/erpnext.git
+
+      - name: Initialize Bench directly from exact pre-pinned source repositories
+        shell: bash
+        run: |
+          set -euo pipefail
+          SOURCE_ROOT="$RUNNER_TEMP/ccpc-background-pinned-sources"
+          test ! -e "$BENCH_DIR"
+          test "$(git -C "$SOURCE_ROOT/frappe" rev-parse HEAD)" = "988e54f3c4c291e2077a83809663f123731abe76"
+          test "$(git -C "$SOURCE_ROOT/erpnext" rev-parse HEAD)" = "4048fb70e14d1843956fcdabb7c3cca75a1cbcdd"
+
+          # Bench install_app can run Yarn even with --skip-assets.
+          # Clone the exact named local branch from the start; never switch
+          # an installed app's revision after Yarn has modified lockfiles.
+          bench init --frappe-path "file://$SOURCE_ROOT/frappe" --frappe-branch version-16 \
+            --skip-assets --skip-redis-config-generation --no-backups \
+            --python "$(command -v python)" "$BENCH_DIR"
+          cd "$BENCH_DIR"
+          test "$(git -C apps/frappe rev-parse HEAD)" = "988e54f3c4c291e2077a83809663f123731abe76"
+          bench set-config -g redis_cache redis://127.0.0.1:13000
+          bench set-config -g redis_queue redis://127.0.0.1:11000
+          bench set-config -g redis_socketio redis://127.0.0.1:11000
+          bench get-app --skip-assets --branch version-16 erpnext "file://$SOURCE_ROOT/erpnext"
+          test "$(git -C apps/erpnext rev-parse HEAD)" = "4048fb70e14d1843956fcdabb7c3cca75a1cbcdd"
+          bench setup requirements --dev
+          test "$(git -C apps/frappe rev-parse HEAD)" = "988e54f3c4c291e2077a83809663f123731abe76"
+          test "$(git -C apps/erpnext rev-parse HEAD)" = "4048fb70e14d1843956fcdabb7c3cca75a1cbcdd"
+          echo "PASS: both apps installed from exact pre-pinned source; no post-install checkout"
+
+      - name: Prepare exact CCPC application candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/ccpc-background-pinned-sources/ccpcerp"
+          git init --quiet "$dir"
+          git -C "$dir" fetch --quiet --no-tags --depth=1 https://github.com/ccpcerp/ccpcerp.git bf7cad04de0d21703fa2d92108604a2a12b02672
+          git -C "$dir" switch --quiet --create ci-candidate FETCH_HEAD
+          test "$(git -C "$dir" rev-parse HEAD)" = bf7cad04de0d21703fa2d92108604a2a12b02672
+          cd "$BENCH_DIR"
+          bench get-app --skip-assets --branch ci-candidate ccpcerp "file://$dir"
+          test "$(git -C apps/ccpcerp rev-parse HEAD)" = bf7cad04de0d21703fa2d92108604a2a12b02672
+          echo "PASS: exact CCPC application source installed in disposable Bench"
+
+      - name: Verify Withdrawal Slip return dialog JavaScript
+        if: env.CCPC_HISTORICAL_DEV_REVIEW != '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          script="$BENCH_DIR/apps/ccpcerp/ccpcerp/ccpc_erp/doctype/withdrawal_slip/withdrawal_slip.js"
+          node --check "$script"
+          node scripts/background_manager/ci-runtime/test_withdrawal_return_dialogs.cjs "$script"
+
+      - name: Compile real Frappe, ERPNext and CCPC Desk assets
+        if: env.CCPC_HISTORICAL_DEV_REVIEW != '1'
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$BENCH_DIR"
+          bench build --production
+          test -s sites/assets/assets.json
+
+      - name: Install bounded Chromium browser test dependencies
+        if: env.CCPC_HISTORICAL_DEV_REVIEW != '1'
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$BENCH_DIR/env/bin/python" -m pip install --timeout 20 --retries 1 playwright==1.56.0
+          "$BENCH_DIR/env/bin/python" -m playwright install chromium
+
+      - name: Verify selected historical direct upgrade or full native regression
+        env:
+          CCPC_CI_DB_ID: ${{ job.services.mariadb.id }}
+          CCPC_BROWSER_PROBE: ${{ github.workspace }}/scripts/background_manager/ci-runtime/test_withdrawal_returns_browser.py
+          CCPC_BILLING_BROWSER_PROBE: ${{ github.workspace }}/scripts/background_manager/ci-runtime/test_intercompany_billing_browser.py
+          CCPC_UPGRADE_PROBE: ${{ github.workspace }}/scripts/background_manager/ci-runtime/test_existing_site_upgrade.py
+        run: |
+          python3 -I -B scripts/background_manager/ci-runtime/cross_run_baseline_restore.py "$RUNNER_TEMP/ccpc-cross-run-package"

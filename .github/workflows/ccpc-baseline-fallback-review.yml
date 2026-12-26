@@ -1,0 +1,89 @@
+name: CCPC baseline fallback review
+on:
+  push:
+    branches: [review/production-background-processing-2026-12-11]
+    paths: [.github/workflows/ccpc-baseline-fallback-review.yml, docs/ccpc-project/BASELINE-RENEWAL-TRIGGER.md]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  discover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      available: ${{ steps.route.outputs.available }}
+    steps:
+      - name: Discover compatible baseline
+        id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CCPC_FORCE_MISSING_REHEARSAL: ${{ contains(github.event.head_commit.message, '[ccpc-force-miss]') }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,datetime,re
+          repo='ccpcerp/ccpc-frappe-deployment'
+          sha='a3333c56af587243cf60740536739e88faf4c401'
+          def meta(path):
+              req=urllib.request.Request('https://api.github.com/repos/'+repo+'/actions/'+path,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'})
+              with urllib.request.urlopen(req,timeout=30) as response:
+                  return json.load(response)
+          runs=meta('workflows/ccpc-native-background-review.yml/runs?head_sha='+sha+'&branch=review%2Fproduction-background-processing-2026-12-11&status=success&per_page=100')['workflow_runs']
+          fallback_sha='3b24c3e4a3c6bdd75d9c40ae32bb8af57bb4bfd7'
+          runs=meta('workflows/ccpc-baseline-fallback-review.yml/runs?branch=review%2Fproduction-background-processing-2026-12-11&status=success&per_page=100')['workflow_runs']+runs
+          def source_tree(commit):
+              if not re.fullmatch(r'[0-9a-f]{40}',commit or ''):
+                  raise ValueError('Invalid source commit')
+              req=urllib.request.Request('https://api.github.com/repos/'+repo+'/git/trees/'+commit+'?recursive=1',headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'})
+              with urllib.request.urlopen(req,timeout=30) as response:
+                  tree=json.load(response)
+              if tree.get('truncated') is not False:
+                  raise ValueError('Incomplete source tree')
+              return {i['path']:(i['mode'],i['type'],i['sha']) for i in tree['tree'] if i['type']!='tree' and i['path']!='docs/ccpc-project/CURRENT-HANDOFF-5.md' and i['path']!='docs/ccpc-project/BASELINE-RENEWAL-TRIGGER.md'}
+          current_tree=None
+          def compatible(commit):
+              global current_tree
+              if current_tree is None:
+                  current_tree=source_tree(os.environ['GITHUB_SHA'])
+              return source_tree(commit)==current_tree
+          # Real immutable trees: documentation-only change must match; workflow change must not.
+          if source_tree('bc2f44423c74c93d276a8295c7731b15e1fe71e3')!=source_tree('b4d4a9d2c65a1b978e4534f19fdb915a3879c1a1'):
+              raise ValueError('Documentation-only compatibility regression')
+          if compatible('bc2f44423c74c93d276a8295c7731b15e1fe71e3'):
+              raise ValueError('Incompatible workflow change accepted')
+          print('PASS: real source tree accepts documentation-only change and rejects changed workflow')
+          found=False
+          for run in runs:
+              prior_fallback=run.get('path')=='.github/workflows/ccpc-baseline-fallback-review.yml'
+              if prior_fallback and run.get('head_sha')!=fallback_sha and not compatible(run.get('head_sha')):
+                  continue
+              if (run.get('head_sha')!=sha and not prior_fallback) or run.get('event') not in ('push','workflow_dispatch') or run.get('run_attempt')!=1 or run.get('conclusion')!='success' or run.get('head_branch')!='review/production-background-processing-2026-12-11':
+                  continue
+              if any(run.get(k,{}).get('full_name')!=repo for k in ('repository','head_repository')):
+                  continue
+              if prior_fallback:
+                  if run.get('path')!='.github/workflows/ccpc-baseline-fallback-review.yml':
+                      continue
+                  jobs=meta('runs/'+str(run['id'])+'/jobs?per_page=100')['jobs']
+                  if any(sum(j.get('name')==name and j.get('status')=='completed' and j.get('conclusion')=='success' for j in jobs)!=1 for name in ('regenerate / native','consume / restore')):
+                      continue
+              for a in meta('runs/'+str(run['id'])+'/artifacts?per_page=100')['artifacts']:
+                  if a.get('name')=='ccpc-public-synthetic-erpnext-baseline-v1' and a.get('expired') is False and re.fullmatch(r'sha256:[0-9a-f]{64}',a.get('digest') or '') and 0<a.get('size_in_bytes',0)<=16*1024*1024 and datetime.datetime.fromisoformat(a['expires_at'].replace('Z','+00:00'))>datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(hours=1):
+                      found=True
+          if os.environ['CCPC_FORCE_MISSING_REHEARSAL']=='true':
+              print('Controlled missing-baseline rehearsal; existing artifacts preserved')
+              found=False
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              f.write('available='+str(found).lower()+'\n')
+          print('Baseline available:',found)
+          PY
+  regenerate:
+    needs: discover
+    if: needs.discover.outputs.available == 'false'
+    uses: ./.github/workflows/ccpc-native-background-review.yml
+  consume:
+    needs: [discover, regenerate]
+    if: ${{ always() && needs.discover.result == 'success' && ((needs.discover.outputs.available == 'true' && needs.regenerate.result == 'skipped') || (needs.discover.outputs.available == 'false' && needs.regenerate.result == 'success')) }}
+    uses: ./.github/workflows/ccpc-cross-run-baseline-review.yml
+    with:
+      same_run_fallback: ${{ needs.discover.outputs.available == 'false' }}
+    # Prefer the accepted regenerated baseline on subsequent runs.

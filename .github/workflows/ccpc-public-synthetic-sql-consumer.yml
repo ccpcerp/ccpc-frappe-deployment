@@ -1,0 +1,78 @@
+name: CCPC public synthetic SQL consumer
+on:
+  push:
+    branches: [review/production-background-processing-2026-12-11]
+    paths: [.github/workflows/ccpc-public-synthetic-sql-consumer.yml]
+permissions:
+  actions: read
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Retrieve exact verified SQL and restore independently
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,hashlib,io,zipfile,subprocess,tempfile
+          repo='ccpcerp/ccpc-frappe-deployment'
+          base='https://api.github.com/repos/'+repo+'/actions/'
+          run_id=50784555245
+          artifact_id=17430324136
+          sha='5287ed8cf55d499ac4fc12fe3fe7cecb2be4fc8d'
+          digest='4f0e119b74218e78824eac70f6cc471cf6f33ae35d9992acbfcfa2e307197007'
+          def request(path):
+              return urllib.request.Request(base+path,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'})
+          def meta(path):
+              with urllib.request.urlopen(request(path),timeout=30) as r:
+                  return json.load(r)
+          run=meta('runs/'+str(run_id))
+          expected=dict(id=run_id,head_sha=sha,head_branch='review/production-background-processing-2026-12-11',event='push',status='completed',conclusion='success',run_attempt=1,path='.github/workflows/ccpc-public-synthetic-sql-producer.yml')
+          if any(run.get(k)!=v for k,v in expected.items()) or any(run.get(k,{}).get('full_name')!=repo for k in ('repository','head_repository')):
+              raise ValueError('Producer mismatch')
+          a=meta('artifacts/'+str(artifact_id))
+          if any(a.get(k)!=v for k,v in dict(id=artifact_id,name='ccpc-public-synthetic-sql-v1',expired=False,size_in_bytes=273,digest='sha256:'+digest).items()):
+              raise ValueError('Artifact mismatch')
+          w=a.get('workflow_run')
+          if not isinstance(w,dict) or any(w.get(k)!=v for k,v in dict(id=run_id,head_sha=sha,repository_id=1313391713,head_repository_id=1313391713).items()):
+              raise ValueError('Artifact producer mismatch')
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):
+                  return None
+          try:
+              urllib.request.build_opener(NoRedirect()).open(request('artifacts/'+str(artifact_id)+'/zip'),timeout=30)
+          except urllib.error.HTTPError as e:
+              if e.code!=302:
+                  raise
+              location=e.headers['Location']
+          else:
+              raise ValueError('Expected redirect')
+          if not location.startswith('https://'):
+              raise ValueError('Invalid redirect')
+          with urllib.request.urlopen(location,timeout=30) as r:
+              archive=r.read(4097)
+          if len(archive)!=273 or hashlib.sha256(archive).hexdigest()!=digest:
+              raise ValueError('Archive mismatch')
+          with zipfile.ZipFile(io.BytesIO(archive)) as z:
+              if z.namelist()!=['seed.sql'] or z.getinfo('seed.sql').file_size>1024:
+                  raise ValueError('Unexpected inventory')
+              sql=z.read('seed.sql')
+          if hashlib.sha256(sql).hexdigest()!='28ac41d31b7e055cc0e152ef7032fbb4716f1e2ce79da94a6c317b57deaa3d7a':
+              raise ValueError('SQL mismatch')
+          import sqlite3
+          with tempfile.TemporaryDirectory() as d:
+              for name in ('first','second'):
+                  with sqlite3.connect(os.path.join(d,name+'.db')) as db:
+                      db.executescript(sql.decode('utf-8'))
+                      if db.execute('SELECT * FROM fixture_item ORDER BY id').fetchall()!=[(1,'PUBLIC_TEST_A',10),(2,'PUBLIC_TEST_B',20)]:
+                          raise ValueError('Restore mismatch')
+                      if db.execute('PRAGMA integrity_check').fetchone()!=('ok',):
+                          raise ValueError('Integrity failure')
+              with sqlite3.connect(os.path.join(d,'first.db')) as db:
+                  db.execute('UPDATE fixture_item SET quantity=99 WHERE id=1')
+              with sqlite3.connect(os.path.join(d,'second.db')) as db:
+                  if db.execute('SELECT quantity FROM fixture_item WHERE id=1').fetchone()!=(10,):
+                      raise ValueError('Restore isolation failure')
+          print('PASS: cross-run SQL retrieval, two independent SQLite restores and mutation isolation')
+          PY
