@@ -1,3 +1,7 @@
+## 2026-12-26 — Isolated scheduler inventory PASS
+
+Both lab sites authenticated to isolated DB, scheduler enabled, 82 active tasks each, selected daily maintenance invitation task enabled with logging and zero pending invitations. Redis clear across three queues, zero workers. Next bounded native due-selection test on lab only, preserve task flags and exclude third site. No actual DEVELOPMENT scheduler launch or PRODUCTION action.
+
 ## 2026-12-26 — Isolated scheduler rehearsal restart PASS
 
 Owner confirms isolation guards, four lab containers started, exact frozen candidate and both named restored sites list-apps PASS. Next inspect lab-only DB identity, effective scheduler flags, task inventory and queue state before selecting bounded automatic scheduler test. Do not start unrestricted scheduler. Original DEVELOPMENT unchanged, no PRODUCTION action or candidate change.
