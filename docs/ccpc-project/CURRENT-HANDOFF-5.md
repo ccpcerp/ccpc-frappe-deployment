@@ -1,3 +1,7 @@
+## 2026-12-26 — Owner approves restricted DEVELOPMENT scheduler admission
+
+Owner approved staged continuous scheduling on two accessible sites, initially invitation maintenance only. Preserve exact original flags privately, exclude third site, verify worker and scheduler lock before launch. No unrestricted tasks, financial posting or PRODUCTION action. Execution pending operator receipts.
+
 ## 2026-12-26 — Actual DEVELOPMENT scheduler inventory PASS
 
 Owner supplied inventory: three configured sites, scheduler process absent, both admitted sites enabled with 82 active native tasks each and no server scripts. Inventory includes accounting posting, valuation reposting, email, external integrations and cleanup. Recommend staged continuous admission with explicit owner approval, preserving original flags, excluding inaccessible third site, and initially permitting only tested invitation maintenance. No changes yet to actual task flags or scheduler. No PRODUCTION action.
