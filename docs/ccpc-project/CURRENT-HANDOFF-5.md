@@ -1,3 +1,7 @@
+## 2026-12-26 — Isolated scheduler rehearsal recovery precheck
+
+Owner confirms four existing ccpc-phase3-lab containers stopped after outage, internal network true and rehearsal directory present. Next verify exact internal network attachment, no published ports, isolated DB bind mount, then restart existing lab DB/cache/queue and idle Frappe only. Verify candidate and both restored site connections before bounded automatic scheduling. Do not start global scheduler or workers yet. Original DEVELOPMENT remains operational, scheduler held. No PRODUCTION action or app change.
+
 ## 2026-12-26 — Actual DEVELOPMENT post-outage protected record comparison FULL PASS
 
 Owner receipt confirms pinned post-outage script syntax and runtime PASS, exact approved UI configuration delta, both sites old-column fingerprints and Department/Equipment/new schema PASS. Original 24 protected tables per site, 1131 + 245 rows, accepted unchanged. Recovery of web, worker, native manual scheduled dispatch and protected data accepted. No restoration or migration repeated. Next bounded automatic scheduler acceptance in isolated rehearsal; inspect rehearsal runtime and task inventory first. Global scheduler remains held because third configured site has authentication failure and unrestricted task dispatch is not yet reviewed. No financial posting or PRODUCTION action. Automatic boot recovery separate.
