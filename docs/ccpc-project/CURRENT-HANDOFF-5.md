@@ -1,3 +1,7 @@
+## 2026-12-26 — Actual DEVELOPMENT scheduler inventory PASS
+
+Owner supplied inventory: three configured sites, scheduler process absent, both admitted sites enabled with 82 active native tasks each and no server scripts. Inventory includes accounting posting, valuation reposting, email, external integrations and cleanup. Recommend staged continuous admission with explicit owner approval, preserving original flags, excluding inaccessible third site, and initially permitting only tested invitation maintenance. No changes yet to actual task flags or scheduler. No PRODUCTION action.
+
 ## 2026-12-26 — Isolated rehearsal shutdown complete
 
 Owner confirms all four lab containers stopped; Frappe exit 137 (forced termination, not graceful), Redis pair and MariaDB exit 0. Retain storage and receipts. Next read-only actual DEVELOPMENT scheduled task inventory and third-site exclusion review before continuous scheduler admission. No unrestricted dispatch yet, no financial posting or PRODUCTION action.
