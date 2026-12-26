@@ -1,0 +1,24 @@
+name: CCPC private billing acceptance runner review
+on:
+  push:
+    branches:
+      - review/production-background-processing-2026-12-11
+    paths:
+      - scripts/development/operator/ccpc_billing_private_acceptance.py
+      - scripts/development/operator/test_ccpc_billing_private_acceptance.py
+      - .github/workflows/ccpc-private-billing-runner-review.yml
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Syntax and synthetic expectation tests only (no private data)
+        working-directory: scripts/development/operator
+        run: |
+          python3 -B -c 'import ast; ast.parse(open("ccpc_billing_private_acceptance.py").read())'
+          python3 -B -m unittest -v test_ccpc_billing_private_acceptance
