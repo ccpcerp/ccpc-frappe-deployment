@@ -1,3 +1,7 @@
+## 2026-12-26 — Isolated scheduler rehearsal restart PASS
+
+Owner confirms isolation guards, four lab containers started, exact frozen candidate and both named restored sites list-apps PASS. Next inspect lab-only DB identity, effective scheduler flags, task inventory and queue state before selecting bounded automatic scheduler test. Do not start unrestricted scheduler. Original DEVELOPMENT unchanged, no PRODUCTION action or candidate change.
+
 ## 2026-12-26 — Isolated scheduler rehearsal recovery precheck
 
 Owner confirms four existing ccpc-phase3-lab containers stopped after outage, internal network true and rehearsal directory present. Next verify exact internal network attachment, no published ports, isolated DB bind mount, then restart existing lab DB/cache/queue and idle Frappe only. Verify candidate and both restored site connections before bounded automatic scheduling. Do not start global scheduler or workers yet. Original DEVELOPMENT remains operational, scheduler held. No PRODUCTION action or app change.
