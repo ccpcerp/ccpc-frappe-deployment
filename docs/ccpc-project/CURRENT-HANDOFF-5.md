@@ -1,3 +1,7 @@
+## 2026-12-26 — Isolated automatic scheduler readiness PASS
+
+Owner confirms one registered worker, native scheduler enabled and bounded task configuration on both named lab sites. Next native periodic due-selection without forced enqueue, verify durable completion on each site, then restore saved flags with dispatch stopped. Actual DEVELOPMENT scheduler remains held; no PRODUCTION action.
+
 ## 2026-12-26 — Isolated bounded scheduler task set PASS
 
 Owner confirms original scheduler flags saved privately and both lab sites restricted to one native invitation maintenance task each. Next start one lab worker, verify registration, then bounded native periodic due selection for named sites only, verify durable completion and restore original flags after stopping test dispatch. No actual DEVELOPMENT scheduler activation or PRODUCTION action.
