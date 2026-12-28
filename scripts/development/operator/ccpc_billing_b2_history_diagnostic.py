@@ -58,11 +58,12 @@ def private(path, directory=False):
          and (path.is_dir() if directory else path.is_file()),"Unsafe private input")
 
 def tuples(payload):
-    # Native MariaDB extended INSERT syntax: parenthesized scalar tuples.
-    # Split only at unquoted delimiters; preserve original scalar bytes.
+    # Native scalar tuples, including multiline extended INSERT layout.
     pos=0
     n=len(payload)
     while pos<n:
+        while pos<n and payload[pos] in b" \r\n\t":
+            pos+=1
         need(payload[pos:pos+1]==b"(","Unexpected INSERT tuple")
         pos+=1
         start=pos
@@ -82,7 +83,7 @@ def tuples(payload):
             elif ch==39:
                 quoted=True
             elif ch in (44,41):
-                token=payload[start:pos]
+                token=payload[start:pos].strip()
                 need(bool(token),"Empty INSERT field")
                 fields.append(token)
                 if ch==41:
@@ -93,20 +94,39 @@ def tuples(payload):
         else:
             raise Stop("Unterminated INSERT tuple")
         yield tuple(fields)
+        while pos<n and payload[pos] in b" \r\n\t":
+            pos+=1
         if payload[pos:pos+1]==b";":
-            need(pos==n-1,"Unexpected INSERT tail")
+            need(not payload[pos+1:].strip(),"Unexpected INSERT tail")
             return
         need(payload[pos:pos+1]==b",","Unexpected tuple separator")
         pos+=1
     raise Stop("Missing INSERT terminator")
 
-def read_dump(lines):
-    data={t:{} for t in TABLES}
+def read_dump(lines,tables=TABLES):
+    data={t:{} for t in tables}
     cols={}
     current=None
+    pending=None
+    parts=[]
+    def finish(name,payload):
+        need(name in cols and "name" in cols[name],"Missing table columns")
+        idx=cols[name].index("name")
+        for row in tuples(payload):
+            need(len(row)==len(cols[name]),"INSERT field count mismatch")
+            key=row[idx]
+            need(key not in data[name],"Duplicate row identity")
+            data[name][key]=row
     for raw in lines:
         line=raw.rstrip(b"\r\n")
-        m=re.fullmatch(rb"CREATE TABLE `([^`]+)` \(",line)
+        if pending is not None:
+            parts.append(line)
+            if line.rstrip().endswith(b";"):
+                finish(pending,b"\n".join(parts))
+                pending=None
+                parts=[]
+            continue
+        m=re.fullmatch(rb"CREATE TABLE \x60([^\x60]+)\x60 \(",line)
         if m:
             name=m[1].decode()
             current=name if name in data else None
@@ -115,26 +135,45 @@ def read_dump(lines):
                 cols[current]=[]
             continue
         if current:
-            m=re.match(rb"  `([^`]+)` ",line)
+            m=re.match(rb"  \x60([^\x60]+)\x60 ",line)
             if m:
                 cols[current].append(m[1].decode())
             if line.startswith(b") ENGINE="):
                 current=None
-        m=re.match(rb"INSERT INTO `([^`]+)` VALUES (.*)$",line)
-        if not m:
-            continue
-        name=m[1].decode()
-        if name not in data:
-            continue
-        need(name in cols and "name" in cols[name],"Missing table columns")
-        idx=cols[name].index("name")
-        for row in tuples(m[2]):
-            need(len(row)==len(cols[name]),"INSERT field count mismatch")
-            key=row[idx]
-            need(key not in data[name],"Duplicate row identity")
-            data[name][key]=row
-    need(set(cols)==set(TABLES),"Incomplete protected table definitions")
+        m=re.match(rb"INSERT INTO\s+\x60([^\x60]+)\x60\s+VALUES\b(.*)$",line)
+        if m:
+            name=m[1].decode()
+            if name not in data:
+                continue
+            payload=m[2].lstrip()
+            if payload.rstrip().endswith(b";"):
+                finish(name,payload)
+            else:
+                pending=name
+                parts=[payload]
+        elif line.lstrip().upper().startswith((b"INSERT ",b"REPLACE ")):
+            # Refuse unsupported INSERT forms for selected tables.
+            need(not any(b"\x60"+t.encode()+b"\x60" in line for t in tables),
+                 "Unsupported protected table INSERT")
+    need(pending is None,"Incomplete INSERT statement")
+    need(set(cols)==set(tables),"Incomplete protected table definitions")
     return cols,data
+
+def parser_self_test():
+    import io
+    ddl=b"CREATE TABLE \x60tabProbe\x60 (\n  \x60name\x60 varchar(140),\n  \x60value\x60 text\n) ENGINE=InnoDB;\n"
+    single=ddl+b"INSERT INTO \x60tabProbe\x60 VALUES ('a','x,y'),('b','it\\'s');\n"
+    multi=ddl+b"INSERT INTO \x60tabProbe\x60 VALUES\n('a','x,y'),\n('b','it\\'s');\n"
+    a=read_dump(io.BytesIO(single),("tabProbe",))
+    z=read_dump(io.BytesIO(multi),("tabProbe",))
+    need(a==z and len(a[1]["tabProbe"])==2,"Parser self-test failed")
+    try:
+        read_dump(io.BytesIO(ddl+b"INSERT INTO \x60tabProbe\x60 VALUES\n('a','x')\n"),("tabProbe",))
+    except Stop:
+        pass
+    else:
+        raise Stop("Parser accepted incomplete INSERT")
+    print("PARSER SELF TEST: PASS",flush=True)
 
 def compare(old,new):
     old_cols,a=old
@@ -230,8 +269,12 @@ def host():
     for line in q.stdout.decode().splitlines():
         if re.fullmatch(r"[A-Z][A-Z0-9 _-]+: (?:PASS|FAIL|TRUE|FALSE|[0-9]+|-?[0-9]+\.[0-9]{2})",line):
             print(line,flush=True)
+    parser_self_test()
     with (SNAP/"database.sql").open("rb") as stream:
         old=read_dump(stream)
+    need(len(old[1]["tabCompany"])>=2 and len(old[1]["tabUser"])>=2
+         and len(old[1]["tabEquipment Registry"])>=17,
+         "Original snapshot positive controls missing")
     # Same native client and tuple format; private idle lab only, no locks
     # on the original DEVELOPMENT DB and no imported historical SQL.
     auth='export MYSQL_PWD="$(cat /run/secrets/ccpc-root)"; exec mariadb-dump --protocol=socket -uroot --single-transaction --skip-lock-tables --quick --hex-blob --skip-triggers "$@"'
@@ -240,7 +283,23 @@ def host():
     need(dump.returncode==0,"Private read-only dump failed")
     import io
     new=read_dump(io.BytesIO(dump.stdout))
+    # Independently count every selected table in the same idle private DB.
+    sql=" UNION ALL ".join("SELECT "+str(i)+",COUNT(*) FROM `"+t+"`" for i,t in enumerate(TABLES))
+    count_cmd='export MYSQL_PWD="$(cat /run/secrets/ccpc-root)"; exec mariadb --protocol=socket -uroot -N -B "$1" -e "$2"'
+    counts=docker("exec","--user","0",ids["db"],"sh","-ec",count_cmd,"sh",schema,sql)
+    actual={int(i):int(n) for i,n in (line.split("\t") for line in counts.splitlines())}
+    need(set(actual)==set(range(len(TABLES))) and all(actual[i]==len(new[1][t]) for i,t in enumerate(TABLES)),
+         "Parsed row counts disagree with actual database")
+    print("ALL PARSED PRIVATE TABLE COUNTS: PASS",flush=True)
     summary=compare(old,new)
+    additions={t:len(added) for t,missing,added,changed,fields in summary}
+    for t,n in (("tabUser",2),("tabItem",2),("tabStock Entry",2),
+                ("tabIntercompany Material Billing Batch",1),("tabSales Invoice",1),
+                ("tabPurchase Invoice",1),("tabPayment Ledger Entry",2)):
+        need(additions[t]==n,"Expected synthetic addition missing: "+t)
+    print("SYNTHETIC ADDITION POSITIVE CONTROLS: PASS",flush=True)
+    print("ORIGINAL PARSED ROWS:",sum(len(v) for v in old[1].values()),flush=True)
+    print("CURRENT PARSED ROWS:",sum(actual.values()),flush=True)
     for table,missing,added,changed,fields in summary:
         if missing or added or changed:
             print(table[3:]+": added="+str(len(added))+" removed="+str(len(missing))+
