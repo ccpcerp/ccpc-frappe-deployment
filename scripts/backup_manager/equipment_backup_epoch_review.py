@@ -27,13 +27,15 @@ def timestamp(value):
 
 def verify_transition(old,fresh):
     normalized=copy.deepcopy(fresh)
+    now=datetime.now(timezone.utc)
+    print("PRODUCTION UTC CLOCK:",now.isoformat(),flush=True)
     for name in DATA:
         before=old["services"][name]["started_at"]
         after=fresh["services"][name]["started_at"]
-        need(timestamp(after)>timestamp(before),"Expected strictly newer data start: "+name)
-        # This exact deployment's separately verified recovery was Dec 26 Manila.
-        need(datetime(2026,12,25,16,tzinfo=timezone.utc)<=timestamp(after)<
-             datetime(2026,12,27,16,tzinfo=timezone.utc),"Start outside reviewed recovery interval: "+name)
+        print("DATA START UTC:",name,"historical="+before,"current="+after,flush=True)
+        need(timestamp(before)<timestamp(after)<=now,"Unexpected data startup chronology: "+name)
+        # Calendar dates are evidence for owner review, not an assumed date pin.
+        # Never use this normalization as a live identity check.
         normalized["services"][name]["started_at"]=before
     need(normalized==old,"Non-epoch identity change")
     return True
@@ -88,7 +90,7 @@ def main():
         print("HISTORICAL BACKUP AND NEW RUN ABSENCE: PASS",flush=True)
         print("CURRENT RECORD SHA256:",binding["current_record"],flush=True)
         print("RECOVERY EPOCH BINDING SHA256:",digest,flush=True)
-        print("HOLD: Read-only; no enrollment, maintenance, backup or NAS operation",flush=True)
+        print("HOLD: Review reported chronology and exact digests before any new epoch authorization; no enrollment, maintenance, backup or NAS operation",flush=True)
 
 if __name__=="__main__":
     try:
