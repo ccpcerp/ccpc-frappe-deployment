@@ -14,7 +14,7 @@ jobs:
       CI_DB_ROOT_PASSWORD: ci-cross-run-${{ github.run_id }}-${{ github.run_attempt }}
       CCPC_EXPECTED_PRODUCER_SHA: a3333c56af587243cf60740536739e88faf4c401
       CCPC_RUNTIME_PROBE: '1'
-      # Focused synthetic correction review, no private data or live services.
+      # Focused synthetic correction review, exact branch and application pins aligned in all child probes.
       CCPC_HISTORICAL_DEV_REVIEW: '0'
       CCPC_CORRECTION_FINAL_REVIEW: correction-first
       CCPC_ORDINARY_ACCOUNTING_REVIEW: '0'
