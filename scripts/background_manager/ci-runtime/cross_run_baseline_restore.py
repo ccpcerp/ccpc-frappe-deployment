@@ -30,7 +30,7 @@ def run(package):
     need(os.environ.get("GITHUB_ACTIONS") == "true"
          and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
          and os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
-         and os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11",
+         and os.environ.get("GITHUB_REF") == "refs/heads/review/scoped-correction-permissions-2026-12-28",
          "Hosted review only")
     cid = os.environ["CCPC_CI_DB_ID"]
     need(re.fullmatch("[0-9a-f]{64}", cid), "Invalid service ID")
@@ -2383,7 +2383,7 @@ try:
         "assert os.environ.get('GITHUB_ACTIONS')=='true'",
         "assert os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted'",
         "assert os.environ.get('GITHUB_REPOSITORY')=='ccpcerp/ccpc-frappe-deployment'",
-        "assert os.environ.get('GITHUB_REF')=='refs/heads/review/production-background-processing-2026-12-11'",
+        "assert os.environ.get('GITHUB_REF')=='refs/heads/review/scoped-correction-permissions-2026-12-28'",
         "assert sys.argv[1]=='ci_ccpc_cross_run_a'",
         "frappe.init('ci-cross.localhost',sites_path='.')",
         "frappe.connect()",
