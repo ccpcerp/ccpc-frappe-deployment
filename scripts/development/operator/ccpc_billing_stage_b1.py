@@ -1,6 +1,7 @@
 """Stage B1: one synthetic native issue and monthly Draft in the accepted private lab.
 Never changes live permissions, signed Finance evidence, clocks or persistent opt-ins.
-One attempt only; preserve partial committed fixture on failure. No invoice posting.
+One explicitly reviewed retry after the first Item identity failure, only if
+no partial fixture persists. Preserve original attempt and log. No invoice posting.
 """
 import hashlib
 import json
@@ -86,25 +87,50 @@ def host():
     need(not docker("exec","--user","frappe","-w",BENCH,ids["app"],"git","-C","apps/ccpcerp",
                     "status","--porcelain","--untracked-files=all"),"Dirty candidate")
     print("EXISTING PRIVATE LAB GUARDS: PASS",flush=True)
-    # One-shot marker: never repeat a partially committed fixture.
+    # Re-admit exactly the observed first failure; never delete its evidence.
+    for f in ("STAGE_B1_ATTEMPT","stage-b1-private.log"):
+        x=ROOT/f
+        need(x.is_file() and not x.is_symlink() and x.stat().st_uid==os.getuid()
+             and not x.stat().st_mode&0o077,"Missing original attempt evidence")
+    prior=(ROOT/"stage-b1-private.log").read_text(errors="replace").splitlines()
+    need("STAGE B1 STOP AT: SYNTHETIC_MASTERS" in prior and
+         "STOP: Synthetic Item identity mismatch" in prior and
+         "ISOLATED TEST ACTORS AND MATCHING RECHARGE: PASS" not in prior and
+         not (ROOT/"STAGE_B1_PASS").exists(),"Original attempt not eligible for reviewed retry")
     os.umask(0o077)
-    with (ROOT/"STAGE_B1_ATTEMPT").open("x") as marker:
-        marker.write("One isolated synthetic issue and draft attempt. Preserve on failure.\n")
+    with (ROOT/"STAGE_B1_NAMING_RETRY_ATTEMPT").open("x") as marker:
+        marker.write("One reviewed naming-compatible retry. Preserve on failure.\n")
         marker.flush()
         os.fsync(marker.fileno())
     cmd=D+("exec","-i","--user","frappe","-e","FRAPPE_STREAM_LOGGING=1",
            "-e","CCPC_STAGE_B_APP="+ids["app"][:12],"-e","CCPC_STAGE_B_DB="+ids["db"][:12],
            "-w",BENCH+"/sites",ids["app"],BENCH+"/env/bin/python","-B","-","inside")
-    with (ROOT/"stage-b1-private.log").open("xb") as log:
+    with (ROOT/"stage-b1-naming-retry-private.log").open("xb") as log:
         q=subprocess.run(cmd,input=Path(__file__).read_bytes(),stdout=log,stderr=log,timeout=240)
     guard()
-    report=(ROOT/"stage-b1-private.log").read_text(errors="replace")
+    report=(ROOT/"stage-b1-naming-retry-private.log").read_text(errors="replace")
     for line in report.splitlines():
-        if re.fullmatch(r"[A-Z][A-Z /_-]+: (?:[0-9]+|PASS|HOLD)",line) or re.fullmatch(r"STAGE B1 STOP AT: [A-Z_]+",line):
+        if re.fullmatch(r"[A-Z][A-Z /_-]+: (?:[0-9]+|PASS|HOLD|TRUE|FALSE)",line) or re.fullmatch(r"STAGE B1 STOP AT: [A-Z_]+",line):
             print(line,flush=True)
     need(q.returncode==0 and "STAGE B1: PASS" in report.splitlines(),"Stage B1 stopped; preserve private log and partial fixture")
     (ROOT/"STAGE_B1_PASS").write_text("Synthetic issue and monthly Draft accepted; invoices not posted.\n")
     print("PRIVATE STAGE B1: PASS",flush=True)
+
+def validate_inserted_item(row, *, label, group, uom, is_stock, original_names):
+    """Accept native assigned Item code, never an old identity or wrong UOM."""
+    need(bool(row) and isinstance(row.get("name"),str) and bool(row["name"].strip())
+         and row["name"]==row.get("item_code") and row["name"] not in original_names,
+         "Native Item identity mismatch")
+    need(row.get("item_name")==label and row.get("item_group")==group and row.get("stock_uom")==uom
+         and row.get("is_stock_item")==int(is_stock) and not any(row.get(k) for k in
+         ("disabled","is_fixed_asset","has_serial_no","has_batch_no")),"Native Item attributes mismatch")
+    if is_stock:
+        need(row.get("valuation_method")=="Moving Average","Native Item valuation mismatch")
+    else:
+        need(row.get("is_sales_item")==1 and row.get("is_purchase_item")==1,
+             "Native recharge sales/purchase eligibility mismatch")
+    return row["name"]
+
 
 def inside():
     os.umask(0o077)
@@ -221,8 +247,22 @@ def inside():
         issuer="ccpc-lab-3koovo9v-issuer@example.invalid"
         material="CCPC-LAB-3KOOVO9V-MATERIAL"
         recharge="CCPC-LAB-3KOOVO9V-RECHARGE"
-        for dt,values in (("User",(requestor,issuer)),("Item",(material,recharge))):
-            need(not any(db.exists(dt,x) for x in values),"Fixture already exists")
+        material_label="Synthetic isolated billing material"
+        recharge_label="Synthetic isolated material recharge"
+        # Native naming can replace the requested codes. Search both exact
+        # labels and requested codes, not just the primary key.
+        need(not db.sql("SELECT name FROM tabItem WHERE name IN (%s,%s) OR item_code IN (%s,%s) "
+            "OR item_name IN (%s,%s) LIMIT 1",(material,recharge,material,recharge,material_label,recharge_label)),
+            "Prior synthetic Items retained; HOLD")
+        for actor in (requestor,issuer):
+            need(not db.exists("User",actor)
+                 and not db.exists("User Permission",{"user":actor})
+                 and not db.exists("Has Role",{"parenttype":"User","parent":actor})
+                 and not db.sql("SELECT name FROM `__Auth` WHERE doctype='User' AND name=%s LIMIT 1",(actor,)),
+                 "Prior synthetic actor or grants retained; HOLD")
+            need(not db.exists("Withdrawal Slip",{"owner":actor}),"Prior synthetic slip retained; HOLD")
+        need(not Path("../.ccpc-stage-b1.json").exists(),"Prior completion state retained; HOLD")
+        print("PRIOR SYNTHETIC FIXTURE ABSENCE: PASS",flush=True)
         # Preserve original rows, allow only newly inserted records. No direct
         # edits to existing master/transaction/approval rows are authorized.
         tables=("User","Has Role","User Permission","Company","Department","Account","Cost Center",
@@ -262,12 +302,23 @@ def inside():
             for c in (ISSUER,BUYER):
                 frappe.get_doc(dict(doctype="User Permission",user=email,allow="Company",
                     for_value=c,apply_to_all_doctypes=1)).insert()
-        stock=frappe.get_doc(dict(doctype="Item",item_code=material,item_name="Synthetic isolated billing material",
+        stock=frappe.get_doc(dict(doctype="Item",item_code=material,item_name=material_label,
             item_group=group,stock_uom=uom,is_stock_item=1,valuation_method="Moving Average")).insert()
-        service=frappe.get_doc(dict(doctype="Item",item_code=recharge,item_name="Synthetic isolated material recharge",
+        service=frappe.get_doc(dict(doctype="Item",item_code=recharge,item_name=recharge_label,
             item_group=group,stock_uom=uom,is_stock_item=0,is_fixed_asset=0,is_sales_item=1,is_purchase_item=1)).insert()
-        need(stock.name==material and service.name==recharge and stock.stock_uom==service.stock_uom==uom,
-             "Synthetic Item identity mismatch")
+        # Do not change Stock Settings, metadata, naming series or Item codes.
+        # Resolve the persisted native identities and verify all actual fields.
+        fields=["name","item_code","item_name","item_group","stock_uom","is_stock_item",
+                "disabled","is_fixed_asset","has_serial_no","has_batch_no",
+                "valuation_method","is_sales_item","is_purchase_item"]
+        requested=(material,recharge)
+        material=validate_inserted_item(db.get_value("Item",stock.name,fields,as_dict=True),
+            label=material_label,group=group,uom=uom,is_stock=True,original_names=before["Item"])
+        recharge=validate_inserted_item(db.get_value("Item",service.name,fields,as_dict=True),
+            label=recharge_label,group=group,uom=uom,is_stock=False,original_names=before["Item"])
+        need(material!=recharge,"Synthetic Item identities overlap")
+        print("NATIVE ITEM IDENTITIES AND UOM: PASS",flush=True)
+        print("NATIVE GENERATED ITEM CODES: "+("TRUE" if (material,recharge)!=requested else "FALSE"),flush=True)
         db.commit()
         print("ISOLATED TEST ACTORS AND MATCHING RECHARGE: PASS",flush=True)
         stage="RECEIPT"
