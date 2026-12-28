@@ -296,7 +296,7 @@ def inside():
         print("COMPANY MONTHLY SALES MATCH:", "PASS" if _integer(current,100)==_integer(total,100) else "FAIL",flush=True)
         print("PURCHASE INTERNAL SUPPLIER:", "TRUE" if purchase.is_internal_supplier else "FALSE",flush=True)
         print("RECHARGE LAST PURCHASE RATE:",format(float(db.get_value("Item",state["recharge"],"last_purchase_rate") or 0),".2f"),flush=True)
-        bins=db.get_all("Bin",filters={"item_code":state["material"]},fields=["actual_qty","stock_value"])
+        bins=frappe.get_all("Bin",filters={"item_code":state["material"]},fields=["actual_qty","stock_value"])
         print("MATERIAL STOCK QUANTITY:",format(sum(float(x.actual_qty or 0) for x in bins),".2f"),flush=True)
         print("MATERIAL STOCK VALUE:",format(sum(float(x.stock_value or 0) for x in bins),".2f"),flush=True)
         print("PRIVATE POSTED STATE: PASS",flush=True)
