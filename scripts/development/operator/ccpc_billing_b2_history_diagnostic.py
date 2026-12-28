@@ -1,0 +1,317 @@
+"""Compare retained original private snapshot with posted B2 lab; no financial mutations."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+
+D=("docker","--host","unix:///var/run/docker.sock")
+ROOT=Path("/home/gani/.ccpc-billing-lab-3koovo9v")
+NAME="ccpc-billing-lab-3koovo9v"
+NET=NAME+"-net"
+BENCH="/workspace/development/frappe-bench"
+SITE="development.localhost"
+PIN="cf03e734be2b307249a0a15bd85a088f3d7b9777"
+ISSUER="Cagayan Corn Products Corporation"
+BUYER="Ricor Mills Corporation"
+PAIR=[[ISSUER,BUYER]]
+
+class Stop(RuntimeError):
+    pass
+
+def need(ok,label):
+    if not ok:
+        raise Stop(label)
+
+def docker(*args):
+    p=subprocess.run(D+args,capture_output=True,timeout=30)
+    need(p.returncode==0,"Docker "+args[0]+" failed")
+    return p.stdout.decode().strip()
+
+def inspect(cid):
+    return json.loads(docker("inspect",cid))[0]
+
+
+# Compare original native dump rows with a fresh read-only private dump.
+# No SQL from the historical file is executed. Only fixed protected tables.
+TABLES=tuple("tab"+t for t in ("User","Has Role","User Permission","Company","Department","Account","Cost Center",
+    "Item","Warehouse","Customer","Supplier","Party Account","Allowed To Transact With",
+    "Withdrawal Slip","Withdrawal Slip Item","Stock Entry","Stock Entry Detail","Stock Ledger Entry",
+    "GL Entry","Bin","Intercompany Material Billing Batch","Intercompany Material Billing Item",
+    "CCPC Billing Correction Request","Sales Invoice","Sales Invoice Item","Purchase Invoice","Purchase Invoice Item",
+    "Payment Ledger Entry","Payment Entry","Journal Entry","Equipment Registry","CCPC Expense Mapping Scope",
+    "CCPC Expense Mapping Revision","CCPC Center Mapping Scope","CCPC Center Mapping Revision",
+    "CCPC Accounting Mapping Decision","CCPC Mapping Decision Use","CCPC Mapping Retirement Event",
+    "Sales Taxes and Charges","Purchase Taxes and Charges"))
+SNAP=Path("/home/gani/.ccpc-billing-snapshot-y0xwmfa4")
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream,"sha256").hexdigest()
+
+def private(path, directory=False):
+    need(path.resolve()==path and path.stat().st_uid==os.getuid()
+         and not path.stat().st_mode&0o077
+         and (path.is_dir() if directory else path.is_file()),"Unsafe private input")
+
+def tuples(payload):
+    # Native MariaDB extended INSERT syntax: parenthesized scalar tuples.
+    # Split only at unquoted delimiters; preserve original scalar bytes.
+    pos=0
+    n=len(payload)
+    while pos<n:
+        need(payload[pos:pos+1]==b"(","Unexpected INSERT tuple")
+        pos+=1
+        start=pos
+        fields=[]
+        quoted=False
+        while pos<n:
+            ch=payload[pos]
+            if quoted:
+                if ch==92:
+                    pos+=2
+                    continue
+                if ch==39:
+                    if payload[pos+1:pos+2]==b"'":
+                        pos+=2
+                        continue
+                    quoted=False
+            elif ch==39:
+                quoted=True
+            elif ch in (44,41):
+                token=payload[start:pos]
+                need(bool(token),"Empty INSERT field")
+                fields.append(token)
+                if ch==41:
+                    pos+=1
+                    break
+                start=pos+1
+            pos+=1
+        else:
+            raise Stop("Unterminated INSERT tuple")
+        yield tuple(fields)
+        if payload[pos:pos+1]==b";":
+            need(pos==n-1,"Unexpected INSERT tail")
+            return
+        need(payload[pos:pos+1]==b",","Unexpected tuple separator")
+        pos+=1
+    raise Stop("Missing INSERT terminator")
+
+def read_dump(lines):
+    data={t:{} for t in TABLES}
+    cols={}
+    current=None
+    for raw in lines:
+        line=raw.rstrip(b"\r\n")
+        m=re.fullmatch(rb"CREATE TABLE `([^`]+)` \(",line)
+        if m:
+            name=m[1].decode()
+            current=name if name in data else None
+            if current:
+                need(current not in cols,"Repeated table definition")
+                cols[current]=[]
+            continue
+        if current:
+            m=re.match(rb"  `([^`]+)` ",line)
+            if m:
+                cols[current].append(m[1].decode())
+            if line.startswith(b") ENGINE="):
+                current=None
+        m=re.match(rb"INSERT INTO `([^`]+)` VALUES (.*)$",line)
+        if not m:
+            continue
+        name=m[1].decode()
+        if name not in data:
+            continue
+        need(name in cols and "name" in cols[name],"Missing table columns")
+        idx=cols[name].index("name")
+        for row in tuples(m[2]):
+            need(len(row)==len(cols[name]),"INSERT field count mismatch")
+            key=row[idx]
+            need(key not in data[name],"Duplicate row identity")
+            data[name][key]=row
+    need(set(cols)==set(TABLES),"Incomplete protected table definitions")
+    return cols,data
+
+def compare(old,new):
+    old_cols,a=old
+    new_cols,z=new
+    need(old_cols==new_cols,"Protected table schema columns changed")
+    summary=[]
+    for t in TABLES:
+        missing=set(a[t])-set(z[t])
+        added=set(z[t])-set(a[t])
+        changed=[k for k in a[t].keys()&z[t].keys() if a[t][k]!=z[t][k]]
+        fields=sorted({field for k in changed for field,x,y in zip(old_cols[t],a[t][k],z[t][k]) if x!=y})
+        summary.append((t,missing,added,changed,fields))
+    return summary
+
+def host():
+    need(socket.gethostname().split(".")[0]=="ccpcerpserver" and os.getuid()!=0,"Wrong host/operator")
+    need(ROOT.resolve()==ROOT and ROOT.stat().st_uid==os.getuid() and not ROOT.stat().st_mode&0o077,
+         "Wrong private lab directory")
+    for f in ("ids.json","STAGE_A_PASS","STAGE_B1_PASS"):
+        x=ROOT/f
+        need(x.is_file() and not x.is_symlink() and x.stat().st_uid==os.getuid()
+             and not x.stat().st_mode&0o077,"Missing or unsafe lab receipt")
+    ids=json.loads((ROOT/"ids.json").read_text())
+    need(set(ids)=={"db","cache","queue","app"} and len(set(ids.values()))==4
+         and all(re.fullmatch("[0-9a-f]{64}",x) for x in ids.values()),"Invalid lab IDs")
+    live={inspect("frappe_docker_devcontainer-"+n)["Id"] for n in
+          ("frappe-1","mariadb-1","redis-cache-1","redis-queue-1")}
+    need(not live.intersection(ids.values()),"Live/lab ID overlap")
+    def guard():
+        for k,cid in ids.items():
+            o=inspect(cid)
+            need(o["Name"]=="/"+NAME+"-"+k and o["Id"]==cid
+                 and o["State"]["Running"] and o["Config"]["Labels"].get("ccpc.billing-lab")==NAME
+                 and set(o["NetworkSettings"]["Networks"])=={NET}
+                 and not o["HostConfig"].get("PortBindings") and not o["HostConfig"]["Privileged"],
+                 "Lab identity/network mismatch")
+            m=o["Mounts"]
+            if k=="app":
+                need(len(m)==1 and m[0]["Type"]=="bind" and m[0]["Source"]==str(ROOT/"bench")
+                     and m[0]["Destination"]==BENCH,"Wrong private Bench")
+            elif k=="db":
+                need(len(m)==2 and any(x["Type"]=="volume" and x["Name"]==NAME+"-dbdata"
+                     and x["Destination"]=="/var/lib/mysql" for x in m)
+                     and any(x["Source"]==str(ROOT/"root-password") and not x["RW"]
+                     and x["Destination"]=="/run/secrets/ccpc-root" for x in m),"Wrong private DB storage")
+            else:
+                need(all(x["Type"]=="volume" and x["Destination"]=="/data" for x in m),
+                     "Wrong private Redis storage")
+        n=json.loads(docker("network","inspect",NET))[0]
+        need(n["Internal"] and set(n["Containers"])==set(ids.values()),"Lab network mismatch")
+        need(set(docker("ps","-q","--no-trunc").splitlines())==live|set(ids.values()),
+             "Unexpected running containers")
+        need(docker("exec",ids["app"],"cat","/proc/1/comm")=="sleep","Lab not idle")
+        for alias,k in (("mariadb","db"),("redis-cache","cache"),("redis-queue","queue")):
+            ip=inspect(ids[k])["NetworkSettings"]["Networks"][NET]["IPAddress"]
+            need(ip and docker("exec",ids["app"],BENCH+"/env/bin/python","-B","-c",
+                "import socket,sys; print(socket.gethostbyname(sys.argv[1]))",alias)==ip,"Wrong lab DNS")
+    guard()
+    need(docker("exec","--user","frappe","-w",BENCH,ids["app"],"git","-C","apps/ccpcerp",
+                "rev-parse","HEAD")==PIN,"Wrong candidate")
+    need(not docker("exec","--user","frappe","-w",BENCH,ids["app"],"git","-C","apps/ccpcerp",
+                    "status","--porcelain","--untracked-files=all"),"Dirty candidate")
+    print("EXISTING PRIVATE LAB GUARDS: PASS",flush=True)
+
+
+    for f in ("STAGE_B2_ATTEMPT","STAGE_B2_RETRY_ATTEMPT","stage-b2-retry-private.log"):
+        private(ROOT/f)
+    lines=(ROOT/"stage-b2-retry-private.log").read_text(errors="replace").splitlines()
+    need("SECOND INVOICE FAILURE ATOMIC ROLLBACK: PASS" in lines and
+         "STAGE B2 STOP AT: NATIVE_POSTING" in lines and
+         "STOP: Unexpected protected table change" in lines and
+         not (ROOT/"STAGE_B2_PASS").exists(),"Unexpected prior stop")
+    private(SNAP,True)
+    for f in ("database.sql","common_site_config.json","site_config.json","COMPLETE.json"):
+        private(SNAP/f)
+    rec=json.loads((SNAP/"COMPLETE.json").read_text())
+    need(rec.get("schema")==1 and rec.get("site")==SITE and rec.get("app_commit")==PIN
+         and rec.get("dump")=="lock-all-tables"
+         and set(rec.get("files",{}))=={"database.sql","common_site_config.json","site_config.json"}
+         and all(digest(SNAP/f)==h for f,h in rec["files"].items()),"Original snapshot mismatch")
+    print("ORIGINAL SNAPSHOT CHECKSUMS: PASS",flush=True)
+    conf=json.loads((ROOT/"bench"/"sites"/SITE/"site_config.json").read_text())
+    schema=conf.get("db_name")
+    need(isinstance(schema,str) and re.fullmatch("[A-Za-z0-9_]{1,64}",schema)
+         and schema.lower() not in ("mysql","sys","information_schema","performance_schema")
+         and conf.get("db_user")=="ccpc_billing_lab","Wrong private schema")
+    # Verify the exact schema and runtime through the site before root dump.
+    cmd=D+("exec","-i","--user","frappe","-e","CCPC_STAGE_B_APP="+ids["app"][:12],
+           "-e","CCPC_STAGE_B_DB="+ids["db"][:12],"-w",BENCH+"/sites",ids["app"],
+           BENCH+"/env/bin/python","-B","-","inside")
+    q=subprocess.run(cmd,input=Path(__file__).read_bytes(),capture_output=True,timeout=90)
+    need(q.returncode==0 and b"PRIVATE POSTED STATE: PASS" in q.stdout.splitlines(),"Private site verification stopped")
+    for line in q.stdout.decode().splitlines():
+        if re.fullmatch(r"[A-Z][A-Z0-9 _-]+: (?:PASS|FAIL|TRUE|FALSE|[0-9]+|-?[0-9]+\.[0-9]{2})",line):
+            print(line,flush=True)
+    with (SNAP/"database.sql").open("rb") as stream:
+        old=read_dump(stream)
+    # Same native client and tuple format; private idle lab only, no locks
+    # on the original DEVELOPMENT DB and no imported historical SQL.
+    auth='export MYSQL_PWD="$(cat /run/secrets/ccpc-root)"; exec mariadb-dump --protocol=socket -uroot --single-transaction --skip-lock-tables --quick --hex-blob --skip-triggers "$@"'
+    dump=subprocess.run(D+("exec","--user","0",ids["db"],"sh","-ec",auth,"sh",schema,*TABLES),
+                        capture_output=True,timeout=120)
+    need(dump.returncode==0,"Private read-only dump failed")
+    import io
+    new=read_dump(io.BytesIO(dump.stdout))
+    summary=compare(old,new)
+    for table,missing,added,changed,fields in summary:
+        if missing or added or changed:
+            print(table[3:]+": added="+str(len(added))+" removed="+str(len(missing))+
+                  " changed="+str(len(changed))+" fields="+",".join(fields),flush=True)
+    print("ORIGINAL ROWS REMOVED:",sum(len(x[1]) for x in summary),flush=True)
+    print("ORIGINAL ROWS CHANGED:",sum(len(x[3]) for x in summary),flush=True)
+    # Compare by original snapshot, not lost B2 in-memory fingerprints.
+    # Do not auto-accept differences or create a B2 PASS marker.
+    guard()
+    need(digest(SNAP/"database.sql")==rec["files"]["database.sql"],"Original dump changed")
+    print("HISTORICAL COMPARISON COMPLETE: PASS",flush=True)
+
+def inside():
+    import frappe
+    from rq import Queue
+    from frappe.utils.background_jobs import get_redis_conn
+    from frappe.utils import get_first_day,get_last_day,today
+    from ccpcerp.ccpc_erp.linked_return_source import _integer
+    need(socket.gethostname()==os.environ["CCPC_STAGE_B_APP"],"Wrong app")
+    frappe.init(site=SITE,sites_path=".")
+    try:
+        conf=frappe.conf
+        need(conf.db_host=="mariadb" and conf.db_user=="ccpc_billing_lab"
+             and conf.redis_cache=="redis://redis-cache:6379"
+             and conf.redis_queue==conf.redis_socketio=="redis://redis-queue:6379"
+             and conf.pause_scheduler==conf.disable_scheduler==conf.maintenance_mode==conf.mute_emails==1,
+             "Lab config mismatch")
+        need({k:v for k,v in conf.items() if k.startswith("ccpc_intercompany")}==
+             {"ccpc_intercompany_ui_review_pairs":PAIR},"Financial scope changed")
+        frappe.connect()
+        db=frappe.db
+        need(tuple(db.sql("SELECT DATABASE(), @@hostname")[0])==(conf.db_name,os.environ["CCPC_STAGE_B_DB"])
+             and os.environ["CCPC_STAGE_B_DB"]!="f361205a1cd6","Wrong DB")
+        conn=get_redis_conn()
+        need(conn.ping() and not conn.scard("rq:workers") and sum(q.count for q in Queue.all(connection=conn))==2,"Background changed")
+        p=Path("../.ccpc-stage-b1.json")
+        need(p.is_file() and not p.is_symlink() and p.stat().st_uid==os.getuid() and not p.stat().st_mode&0o077,"Unsafe B1 state")
+        state=json.loads(p.read_text())
+        need(state.get("amount_cents")==25000 and not Path("../.ccpc-stage-b2.json").exists(),"Unexpected state")
+        batch=frappe.get_doc("Intercompany Material Billing Batch",state["batch"])
+        need(batch.status=="Invoiced" and batch.owner==state["maker"] and
+             (batch.issuing_company,batch.requesting_company)==(ISSUER,BUYER) and
+             _integer(batch.total_amount,100)==25000,"Batch mismatch")
+        sales=frappe.get_doc("Sales Invoice",batch.sales_invoice)
+        purchase=frappe.get_doc("Purchase Invoice",batch.purchase_invoice)
+        need(sales.docstatus==purchase.docstatus==1 and sales.inter_company_invoice_reference==purchase.name
+             and purchase.inter_company_invoice_reference==sales.name and not sales.update_stock and not purchase.update_stock
+             and all(_integer(x.outstanding_amount,100)==25000 for x in (sales,purchase)),"Posted pair mismatch")
+        current=db.get_value("Company",ISSUER,"total_monthly_sales")
+        total=db.sql("SELECT COALESCE(SUM(base_grand_total),0) FROM \x60tabSales Invoice\x60 WHERE company=%s AND docstatus=1 AND posting_date BETWEEN %s AND %s",
+                     (ISSUER,get_first_day(today()),get_last_day(today())))[0][0]
+        print("SELLING EACH TRANSACTION:", "TRUE" if db.get_single_value("Selling Settings","sales_update_frequency")=="Each Transaction" else "FALSE",flush=True)
+        print("COMPANY MONTHLY SALES MATCH:", "PASS" if _integer(current,100)==_integer(total,100) else "FAIL",flush=True)
+        print("PURCHASE INTERNAL SUPPLIER:", "TRUE" if purchase.is_internal_supplier else "FALSE",flush=True)
+        print("RECHARGE LAST PURCHASE RATE:",format(float(db.get_value("Item",state["recharge"],"last_purchase_rate") or 0),".2f"),flush=True)
+        bins=db.get_all("Bin",filters={"item_code":state["material"]},fields=["actual_qty","stock_value"])
+        print("MATERIAL STOCK QUANTITY:",format(sum(float(x.actual_qty or 0) for x in bins),".2f"),flush=True)
+        print("MATERIAL STOCK VALUE:",format(sum(float(x.stock_value or 0) for x in bins),".2f"),flush=True)
+        print("PRIVATE POSTED STATE: PASS",flush=True)
+    finally:
+        if getattr(frappe.local,"db",None):
+            frappe.db.rollback()
+        frappe.destroy()
+
+if __name__=="__main__":
+    try:
+        if sys.argv[1:]==["inside"]:
+            inside()
+        else:
+            need(not sys.argv[1:],"Unexpected arguments")
+            host()
+    except Exception as exc:
+        print("STOP:",str(exc) if type(exc) is Stop else type(exc).__name__,flush=True)
+        raise SystemExit(1)
