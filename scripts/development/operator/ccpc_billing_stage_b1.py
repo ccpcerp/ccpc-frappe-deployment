@@ -107,6 +107,7 @@ def host():
     print("PRIVATE STAGE B1: PASS",flush=True)
 
 def inside():
+    os.umask(0o077)
     import frappe
     from frappe.model.workflow import apply_workflow
     from ccpcerp.ccpc_erp import intercompany_billing_api as api
@@ -186,7 +187,7 @@ def inside():
             ORDER BY name""",(group,))
         need(bool(materials),"No eligible source UOM")
         uom=sorted({u for _,u in materials},key=lambda u:(u!="Nos",u))[0]
-        buyer_deps=frappe.get_all("Department",filters={"company":BUYER,"disabled":0,"is_group":0"},pluck="name",order_by="name")
+        buyer_deps=frappe.get_all("Department",filters={"company":BUYER,"disabled":0,"is_group":0},pluck="name",order_by="name")
         need(bool(buyer_deps),"Missing requesting Department")
         buyer_dep=buyer_deps[0]
         def section(d,c):
@@ -251,7 +252,7 @@ def inside():
         db.rollback()
         print("SIGNED SOURCE AND FIXTURE SELECTION: PASS",flush=True)
         stage="SYNTHETIC_MASTERS"
-        # Two non-login test identities, no grants to existing employees.
+        # Two synthetic test identities, no grants to existing employees.
         # No password reset; no welcome email; internal network and idle app.
         for email,roles in ((requestor,("Stockroom Personnel","Withdrawal Slip Requestor")),
                             (issuer,("Stockroom Personnel",))):
@@ -384,6 +385,9 @@ def inside():
         final=snapshot()
         need(final==after_batch,"Duplicate retry changed protected rows")
         verify_original(before,final)
+        unchanged(before,final,("CCPC Expense Mapping Scope","CCPC Expense Mapping Revision",
+            "CCPC Center Mapping Scope","CCPC Center Mapping Revision","CCPC Accounting Mapping Decision",
+            "CCPC Mapping Decision Use","CCPC Mapping Retirement Event"))
         unchanged(after_issue,final,("Stock Entry","Stock Entry Detail","Stock Ledger Entry","GL Entry",
                   "Bin","Sales Invoice","Sales Invoice Item","Purchase Invoice","Purchase Invoice Item",
                   "Payment Ledger Entry","CCPC Billing Correction Request"))
