@@ -2374,18 +2374,41 @@ def correction_drafts(state_path):
     assert doc.status=="Approved" and not doc.credit_note and not doc.debit_note
     batch=frappe.get_doc("Intercompany Material Billing Batch",doc.billing_batch)
     day=getdate(batch.period_end)
-    # Native mapper needs read/create, not submit/write/cancel. Only synthetic role.
-    role="CCPC CI Billing Master Read Only"
-    for invoice in ("Sales Invoice","Purchase Invoice"):
-        if not frappe.db.exists("Custom DocPerm",{"parent":invoice,"role":role,"permlevel":0}):
-            add_permission(invoice,role,0)
-        perm=frappe.db.get_value("Custom DocPerm",{"parent":invoice,"role":role,"permlevel":0},"name")
-        frappe.db.set_value("Custom DocPerm",perm,"create",1)
-        rights=frappe.db.get_value("Custom DocPerm",perm,["read","create","write","submit","cancel","delete"],as_dict=True)
-        assert rights.read and rights.create and not any(rights[x] for x in ("write","submit","cancel","delete"))
-        frappe.clear_cache(doctype=invoice)
-    frappe.db.commit()
-    frappe.clear_cache(user=checker)
+    # Reproduce the private Finance Controller permissions exactly: no
+    # ordinary invoice rights. The reviewed service must authorize only its
+    # locked approved pair, not grant or bypass ordinary Desk operations.
+    from erpnext.controllers.sales_and_purchase_return import make_return_doc
+    def rights_snapshot():
+        return {table:frappe.get_all(table,filters={"parent":["in",["Sales Invoice","Purchase Invoice"]]},
+                    fields=["*"],order_by="name") for table in ("DocPerm","Custom DocPerm")}
+    permission_before=rights_snapshot()
+    def ordinary_invoice_denials():
+        frappe.set_user(checker)
+        try:
+            for dt,name in (("Sales Invoice",batch.sales_invoice),("Purchase Invoice",batch.purchase_invoice)):
+                source=frappe.get_doc(dt,name)
+                for doc,ptype in ((source,"read"),(frappe.new_doc(dt),"create"),
+                                  (source,"write"),(source,"submit")):
+                    try:
+                        doc.check_permission(ptype)
+                    except frappe.PermissionError:
+                        pass
+                    else:
+                        raise AssertionError("Ordinary invoice permission unexpectedly allowed: "+dt+" "+ptype)
+                try:
+                    make_return_doc(dt,name)
+                except frappe.PermissionError:
+                    pass
+                else:
+                    raise AssertionError("Ordinary return mapper unexpectedly allowed")
+        finally:
+            frappe.db.rollback()
+            frappe.set_user("Administrator")
+            frappe.db.rollback()
+        assert rights_snapshot()==permission_before
+        frappe.db.rollback()
+    ordinary_invoice_denials()
+    print("CCPC_SCOPED_CORRECTION_NATIVE_PERMISSION_DENIAL_PASS: both invoice types read/create/write/submit and ordinary return mapper denied",flush=True)
     def full():
         data=snapshot()
         for table in (dt,"Intercompany Material Billing Batch","Intercompany Material Billing Item",
@@ -2488,6 +2511,9 @@ def correction_drafts(state_path):
                     note.flags.ignore_permissions=True
                     note.submit()
                 denied(submit,"Administrator",frappe.PermissionError,"correction note is protected",after)
+        ordinary_invoice_denials()
+        assert rights_snapshot()==permission_before
+        print("CCPC_SCOPED_CORRECTION_PERMISSIONS_UNCHANGED_PASS: controlled pair succeeded; ordinary permissions and mapper remain denied",flush=True)
         print("CCPC_PAIRED_CORRECTION_DRAFTS_PASS: native PHP minus250 credit and debit drafts, original outstanding unchanged, second insert rollback and direct mutation blocked",flush=True)
     finally:
         frappe.db.rollback()
