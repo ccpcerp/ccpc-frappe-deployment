@@ -9,6 +9,7 @@ on:
       - scripts/development/operator/ccpc_billing_private_restore.py
       - scripts/development/operator/test_ccpc_billing_private_restore.py
       - scripts/development/operator/ccpc_billing_stage_b1.py
+      - scripts/development/operator/ccpc_billing_stage_b2.py
       - scripts/development/operator/test_ccpc_billing_stage_b1.py
       - .github/workflows/ccpc-private-billing-runner-review.yml
 permissions:
@@ -27,4 +28,5 @@ jobs:
           python3 -B -c 'import ast; ast.parse(open("ccpc_billing_private_acceptance.py").read())'
           python3 -B -c 'import ast; ast.parse(open("ccpc_billing_private_restore.py").read())'
           python3 -B -c 'import ast; ast.parse(open("ccpc_billing_stage_b1.py").read())'
+          python3 -B -c 'import ast; ast.parse(open("ccpc_billing_stage_b2.py").read())'
           python3 -B -m unittest -v test_ccpc_billing_private_acceptance test_ccpc_billing_private_restore test_ccpc_billing_stage_b1
