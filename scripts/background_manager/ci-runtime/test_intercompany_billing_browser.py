@@ -22,7 +22,7 @@ DB="ci_ccpc_cross_run_upgrade"
 assert os.environ.get("GITHUB_ACTIONS")=="true"
 assert os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
 assert os.environ.get("GITHUB_REPOSITORY")=="ccpcerp/ccpc-frappe-deployment"
-assert os.environ.get("GITHUB_REF")=="refs/heads/review/production-background-processing-2026-12-11"
+assert os.environ.get("GITHUB_REF")=="refs/heads/review/scoped-correction-permissions-2026-12-28"
 state_path,phase=sys.argv[1:]
 assert phase in ("drafted","posted","submit","fractional-posted")
 fractional=phase=="fractional-posted"
