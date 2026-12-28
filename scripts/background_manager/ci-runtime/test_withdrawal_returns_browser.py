@@ -16,7 +16,7 @@ assert os.environ.get("GITHUB_ACTIONS") == "true"
 assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
 assert db == "ci_ccpc_cross_run_a"
 assert os.environ.get("GITHUB_REPOSITORY") == "ccpcerp/ccpc-frappe-deployment"
-assert os.environ.get("GITHUB_REF") == "refs/heads/review/production-background-processing-2026-12-11"
+assert os.environ.get("GITHUB_REF") == "refs/heads/review/scoped-correction-permissions-2026-12-28"
 frappe.init("ci-cross.localhost", sites_path=".")
 frappe.connect()
 try:
