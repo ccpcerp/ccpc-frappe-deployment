@@ -1,5 +1,5 @@
 import unittest
-from ccpc_billing_private_restore import clone_config, PAIR
+from ccpc_billing_private_restore import clone_config, PAIR, check_encryption_scope, Stop
 
 class CloneConfigTests(unittest.TestCase):
     def setUp(self):
@@ -37,6 +37,25 @@ class CloneConfigTests(unittest.TestCase):
         self.assertEqual(self.common["redis_queue"],"redis://old:6379")
         self.assertEqual(self.site["maintenance_mode"],0)
         self.assertEqual(self.common["pause_scheduler"],0)
+
+class EncryptionScopeTests(unittest.TestCase):
+    def test_missing_unused_key(self):
+        self.assertIn("Stage A only", check_encryption_scope({}, 0))
+
+    def test_missing_required_key(self):
+        with self.assertRaisesRegex(Stop, "Missing original key"):
+            check_encryption_scope({}, 1)
+
+    def test_preserve_existing_key(self):
+        self.assertIn("existing key preserved", check_encryption_scope({"encryption_key":"fixture-key"}, 3))
+
+    def test_invalid_config_or_count(self):
+        for value in (None, "", " ", 3):
+            with self.assertRaises(Stop):
+                check_encryption_scope({"encryption_key":value},0)
+        for count in (-1, True, "0"):
+            with self.assertRaises(Stop):
+                check_encryption_scope({},count)
 
 if __name__=="__main__":
     unittest.main()

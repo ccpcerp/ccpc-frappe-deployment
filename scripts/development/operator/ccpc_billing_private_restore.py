@@ -80,13 +80,27 @@ def load_snapshot():
          "Snapshot endpoint mismatch")
     need({k:v for k,v in conf.items() if k.startswith("ccpc_intercompany")}==
          {"ccpc_intercompany_ui_review_pairs":PAIR}, "Unexpected billing scope")
-    need(type(conf.get("encryption_key")) is str and conf["encryption_key"],"Missing encryption key")
+    # Frappe creates its encryption key lazily on first reversible encryption.
+    # A missing key is only admissible after the isolated restored __Auth check.
+    if "encryption_key" in conf:
+        need(type(conf["encryption_key"]) is str and bool(conf["encryption_key"].strip()),
+             "Invalid configured encryption key")
     # Reject configuration extensions/replica/SSL before constructing the new
     # endpoint. Preserve business settings; never follow external DB routes.
     for key in ("extra_config","replica_host","different_credentials_for_replica",
                 "db_ssl_ca","db_ssl_cert","db_ssl_key"):
         need(not conf.get(key),"Unsupported external connection configuration")
     return rec,common,site,schema
+
+def check_encryption_scope(conf, encrypted_rows):
+    need(type(encrypted_rows) is int and encrypted_rows >= 0, "Invalid encrypted credential count")
+    if "encryption_key" in conf:
+        need(type(conf["encryption_key"]) is str and bool(conf["encryption_key"].strip()),
+             "Invalid configured encryption key")
+        return "existing key preserved; decryption not tested"
+    need(encrypted_rows == 0, "Missing original key with encrypted credentials; HOLD")
+    return "no configured key and zero encrypted __Auth rows; Stage A only"
+
 
 def clone_config(common, site, password):
     # Explicitly override both layers and remove old credential values.
@@ -256,6 +270,11 @@ def main():
                "('information_schema','mysql','performance_schema','sys') ORDER BY SCHEMA_NAME;")
     need(actual==schema,"Unexpected restored schema")
     need(sql("SELECT @@event_scheduler;")=="OFF","DB event scheduler not held")
+    # __Auth is an internal table, not tab__Auth. Count only; no secret values.
+    # Never generate a replacement Frappe key or attempt to decrypt credentials.
+    encrypted = sql("SELECT COUNT(*) FROM "+chr(96)+schema+chr(96)+".`__Auth` WHERE encrypted=1;")
+    need(re.fullmatch("[0-9]+", encrypted) is not None, "Encrypted credential inventory failed")
+    print("ENCRYPTION SCOPE:", check_encryption_scope(dict(common,**site), int(encrypted)),flush=True)
     # Fresh credentials only on isolated DB; never reuse/reset the source account.
     sql("CREATE USER 'ccpc_billing_lab'@'%' IDENTIFIED BY '"+password+"'; "
         "GRANT ALL PRIVILEGES ON "+chr(96)+schema+chr(96)+".* TO 'ccpc_billing_lab'@'%';")
