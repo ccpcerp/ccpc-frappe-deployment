@@ -2556,7 +2556,7 @@ finally:
                         # Evaluate the new intercompany authority module on the
                         # isolated upgrade database; never enable billing or
                         # cross-company issuance in the accepted release.
-                        authority="cf03e734be2b307249a0a15bd85a088f3d7b9777"
+                        authority="502e017371ac51e924649388861c3fc6cf15e94c"
                         need(not subprocess.check_output(git+["status","--porcelain"],text=True).strip(),"Disposable app checkout is not clean")
                         subprocess.run(git+["fetch","--no-tags","--depth=1","https://github.com/ccpcerp/ccpcerp.git",authority],check=True,timeout=90)
                         need(subprocess.check_output(git+["rev-parse","FETCH_HEAD"],text=True).strip()==authority,"Billing authority pin mismatch")
@@ -3149,7 +3149,7 @@ finally:
                                 upgrade_stage("invoice-posting",("CCPC_BILLING_API_ACTION_PASS:post_invoices","CCPC_PAIRED_INVOICE_POSTING_PASS:","CCPC_PAIRED_PAYMENT_LEDGER_EXACT_PASS:","CCPC_PAIRED_POSTING_CONCURRENCY_PASS:","CCPC_POST_RACE_LOCK_OBSERVED","CCPC_POST_RACE_LOSER_AND_RETRY_REJECTED"))
                                 upgrade_stage("correction-preflight",("CCPC_BILLING_CORRECTION_PREFLIGHT_PASS:","CCPC_NATIVE_PAYMENT_PREFLIGHT_PASS:"))
                                 upgrade_stage("correction-request",("CCPC_BILLING_API_ACTION_PASS:request_correction","CCPC_BILLING_API_ACTION_PASS:approve_correction","CCPC_BILLING_CORRECTION_APPROVAL_PASS:","CCPC_CORRECTION_REQUEST_CAUGHT_FAILURE_ROLLBACK_PASS","CCPC_CORRECTION_REQUEST_RACE_LOCK_OBSERVED","CCPC_CORRECTION_REQUEST_CONCURRENCY_PASS","CCPC_CORRECTION_REQUEST_DISTINCT_USER_PASS","CCPC_CORRECTION_APPROVAL_RACE_LOCK_OBSERVED","CCPC_CORRECTION_APPROVAL_CONCURRENCY_PASS","CCPC_CORRECTION_APPROVAL_DISTINCT_USER_PASS"))
-                                upgrade_stage("correction-drafts",("CCPC_BILLING_API_ACTION_PASS:create_correction_drafts","CCPC_PAIRED_CORRECTION_DRAFTS_PASS:",))
+                                upgrade_stage("correction-drafts",("CCPC_SCOPED_CORRECTION_NATIVE_PERMISSION_DENIAL_PASS:","CCPC_BILLING_API_ACTION_PASS:create_correction_drafts","CCPC_SCOPED_CORRECTION_PERMISSIONS_UNCHANGED_PASS:","CCPC_PAIRED_CORRECTION_DRAFTS_PASS:",))
                                 final_review=os.environ.get("CCPC_CORRECTION_FINAL_REVIEW","correction-first")
                                 need(final_review in ("correction-first","payment-first","browser-submit","historical-approval"),"Unknown correction final review")
                                 def browser_billing(phase,markers):
