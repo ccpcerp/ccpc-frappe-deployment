@@ -1,6 +1,6 @@
 """Stage B2: private synthetic monthly approval and atomic paired native invoices.
 Reuse accepted B1 only. No persistent configuration or real clock changes.
-Zero-tax test only, no business tax authorization. One attempt; retain partial state.
+Zero-tax test only, no business tax authorization. One guarded retry after known admission stop.
 """
 import hashlib
 import json
@@ -86,20 +86,29 @@ def host():
     need(not docker("exec","--user","frappe","-w",BENCH,ids["app"],"git","-C","apps/ccpcerp",
                     "status","--porcelain","--untracked-files=all"),"Dirty candidate")
     print("EXISTING PRIVATE LAB GUARDS: PASS",flush=True)
-    # Preserve all existing receipts and require exact previous success.
+    # Preserve the original attempt and require its exact known failure.
+    for f in ("STAGE_B2_ATTEMPT","stage-b2-private.log"):
+        x=ROOT/f
+        need(x.is_file() and not x.is_symlink() and x.stat().st_uid==os.getuid()
+             and not x.stat().st_mode&0o077,"Missing or unsafe prior B2 receipt")
+    original_log=(ROOT/"stage-b2-private.log").read_text(errors="replace").splitlines()
+    need("STAGE B2 STOP AT: ADMISSION" in original_log and
+         "STOP: Background not held" in original_log and
+         "B1 DRAFT AND FROZEN SOURCE: PASS" not in original_log and
+         "STAGE B2: PASS" not in original_log,"Unexpected original B2 stop")
     need(not (ROOT/"STAGE_B2_PASS").exists(),"Stage B2 already accepted")
     os.umask(0o077)
-    with (ROOT/"STAGE_B2_ATTEMPT").open("x") as marker:
-        marker.write("One isolated approval and paired invoice attempt. Preserve on failure.\n")
+    with (ROOT/"STAGE_B2_RETRY_ATTEMPT").open("x") as marker:
+        marker.write("One guarded retry after contact-job admission stop. Preserve on failure.\n")
         marker.flush()
         os.fsync(marker.fileno())
     cmd=D+("exec","-i","--user","frappe","-e","FRAPPE_STREAM_LOGGING=1",
            "-e","CCPC_STAGE_B_APP="+ids["app"][:12],"-e","CCPC_STAGE_B_DB="+ids["db"][:12],
            "-w",BENCH+"/sites",ids["app"],BENCH+"/env/bin/python","-B","-","inside")
-    with (ROOT/"stage-b2-private.log").open("xb") as log:
+    with (ROOT/"stage-b2-retry-private.log").open("xb") as log:
         q=subprocess.run(cmd,input=Path(__file__).read_bytes(),stdout=log,stderr=log,timeout=240)
     guard()
-    report=(ROOT/"stage-b2-private.log").read_text(errors="replace")
+    report=(ROOT/"stage-b2-retry-private.log").read_text(errors="replace")
     for line in report.splitlines():
         if re.fullmatch(r"[A-Z][A-Z0-9 /_-]+: (?:[0-9]+|PASS|HOLD|TRUE|FALSE)",line) or re.fullmatch(r"STAGE B2 STOP AT: [A-Z_]+",line):
             print(line,flush=True)
@@ -113,7 +122,8 @@ def inside():
     from datetime import datetime,timedelta
     from unittest.mock import patch
     from frappe.utils import getdate
-    from rq import Worker,Queue
+    from rq import Queue
+    from rq.job import Job
     from frappe.utils.background_jobs import get_redis_conn
     from ccpcerp.ccpc_erp import intercompany_billing_api as api
     from ccpcerp.ccpc_erp import intercompany_batch_approval as approval
@@ -139,8 +149,51 @@ def inside():
         need(tuple(db.sql("SELECT DATABASE(), @@hostname")[0])==(conf.db_name,os.environ["CCPC_STAGE_B_DB"])
              and os.environ["CCPC_STAGE_B_DB"]!="f361205a1cd6","Wrong DB")
         conn=get_redis_conn()
-        need(conn.ping() and not Worker.all(connection=conn)
-             and not any(q.count for q in Queue.all(connection=conn)),"Background not held")
+        # B1 native User.on_update enqueues create_contact after commit.
+        # Admit only the two exact synthetic identities; never execute/delete jobs.
+        actors={"ccpc-lab-3koovo9v-request@example.invalid",
+                "ccpc-lab-3koovo9v-issuer@example.invalid"}
+        method="frappe.core.doctype.user.user.create_contact"
+        def queue_snapshot():
+            need(conn.ping() and not conn.scard("rq:workers")
+                 and not any(conn.scard(k) for k in conn.scan_iter(match="rq:workers:*")),
+                 "Background workers not held")
+            queues=Queue.all(connection=conn)
+            need(len(queues)==1 and queues[0].count==2,"Unexpected pending queue inventory")
+            q=queues[0]
+            ids=q.get_job_ids()
+            need(len(ids)==2 and len(set(ids))==2,"Unexpected queued identities")
+            seen=set()
+            payloads=[]
+            for jid in ids:
+                job=Job.fetch(jid,connection=conn)
+                args=job.kwargs
+                need(job.func_name=="frappe.utils.background_jobs.execute_job"
+                     and args.get("site")==SITE and args.get("method")==method
+                     and args.get("user")=="Administrator" and args.get("is_async") is True,
+                     "Unexpected queued method or execution scope")
+                kw=args.get("kwargs")
+                need(isinstance(kw,dict) and set(kw)=={"user","ignore_mandatory"}
+                     and kw["ignore_mandatory"] is True,"Unexpected contact job arguments")
+                user=kw["user"]
+                actor=getattr(user,"name",None)
+                need(actor in actors and actor not in seen and getattr(user,"doctype",None)=="User"
+                     and getattr(user,"email",None)==actor
+                     and getattr(user,"first_name",None)=="Synthetic isolated billing actor",
+                     "Unexpected contact job identity")
+                need(db.get_value("User",actor,"first_name")=="Synthetic isolated billing actor",
+                     "Missing synthetic contact owner")
+                seen.add(actor)
+                raw=conn.hgetall(job.key)
+                need(bool(raw),"Missing queued job payload")
+                payloads.append((jid,raw))
+            need(seen==actors and q.get_job_ids()==ids and q.count==2,
+                 "Contact queue inventory changed")
+            return (q.name,payloads)
+        held_queue=queue_snapshot()
+        def assert_queue_held():
+            need(queue_snapshot()==held_queue,"Held contact queue changed")
+        print("TWO EXACT SYNTHETIC CONTACT JOBS HELD: PASS",flush=True)
         config_paths=(Path("common_site_config.json"),Path(SITE)/"site_config.json")
         saved_config=[x.read_bytes() for x in config_paths]
         path=Path("../.ccpc-stage-b1.json")
@@ -215,6 +268,7 @@ def inside():
             "CCPC Accounting Mapping Decision","CCPC Mapping Decision Use","CCPC Mapping Retirement Event",
             "Sales Taxes and Charges","Purchase Taxes and Charges")
         def snapshot():
+            assert_queue_held()
             return {t:{row["name"]:hashlib.sha256(json.dumps(row,default=str,sort_keys=True,
                 separators=(",",":")).encode()).hexdigest() for row in db.sql(
                 "SELECT * FROM `tab"+t+"` ORDER BY name",as_dict=True)} for t in tables}
@@ -374,6 +428,8 @@ def inside():
             conf.pop(k,None)
         need({k:v for k,v in conf.items() if k.startswith("ccpc_intercompany")}==ui
              and [x.read_bytes() for x in config_paths]==saved_config,"Billing config changed")
+        assert_queue_held()
+        print("ORIGINAL CONTACT JOBS AND WORKER HOLD PRESERVED: PASS",flush=True)
         db.rollback()
         state.update(checker=checker,sales_invoice=sales_name,purchase_invoice=purchase_name,
                      simulated_close=after_close.isoformat())
