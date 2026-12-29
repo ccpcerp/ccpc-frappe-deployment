@@ -32,8 +32,12 @@ def ident(v):
     return json.loads(json.dumps(v,default=str,sort_keys=True))
 def refuse_commit(*a,**k):
     raise RuntimeError("Unexpected nested commit during equipment insert")
-rows=json.load(sys.stdin)
+payload=json.load(sys.stdin)
 mode=sys.argv[2]
+need(isinstance(payload,dict) and set(payload)=={"rows","baseline"},"Wrong native import envelope")
+rows=payload["rows"]
+baseline=payload["baseline"]
+need((baseline is None)==(mode=="check"),"Wrong baseline scope")
 need(len(sys.argv)==4 and mode in ("check","apply","verify") and len(rows)==111
      and all(set(r)==set(FIELDS) for r in rows),"Wrong private payload")
 frappe.init(site="ccpcerp.local",sites_path=".")
@@ -87,6 +91,27 @@ try:
         return db.sql("SELECT * FROM "+chr(96)+"tabDocument Follow"+chr(96)+" ORDER BY name",as_dict=True)
     def schema_state():
         return ident([db.sql("SELECT TABLE_NAME,COLUMN_NAME,ORDINAL_POSITION,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT,EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME,ORDINAL_POSITION"),db.sql("SELECT TABLE_NAME,INDEX_NAME,NON_UNIQUE,SEQ_IN_INDEX,COLUMN_NAME,SUB_PART,INDEX_TYPE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME,INDEX_NAME,SEQ_IN_INDEX")])
+    def fingerprint(value):
+        return hashlib.sha256(json.dumps(ident(value),sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+    def baseline_state():
+        return {"equipment":sorted(fingerprint(r) for r in equipment()),
+                "follows":sorted(fingerprint(r) for r in follows()),
+                "schema":fingerprint(schema_state()),"queues":fingerprint(queue_state())}
+    def verify_baseline():
+        need(isinstance(baseline,dict) and set(baseline)=={"equipment","follows","schema","queues"},"Invalid original baseline")
+        current=equipment()
+        need(sorted(fingerprint(r) for r in current if r.name not in tags)==baseline["equipment"]
+             and len(baseline["equipment"])==2,"Original equipment baseline differs")
+        from collections import Counter
+        old=Counter(baseline["follows"])
+        now=Counter(fingerprint(r) for r in follows())
+        need(not old-now,"Original follow baseline differs")
+        extra=now-old
+        records=[r for r in follows() if fingerprint(r) in extra]
+        need(len(records)==sum(extra.values()) and
+             all(r.ref_doctype==DT and r.ref_docname in tags and r.user==manager for r in records)
+             and len({r.ref_docname for r in records})==len(records),"Unexpected additional follow records")
+        need(fingerprint(schema_state())==baseline["schema"] and fingerprint(queue_state())==baseline["queues"],"Original schema or queue differs")
     def compare_records(records):
         found={r.name:r for r in records}
         need(len(found)==113 and set(tags)<=set(found),"Wrong final equipment inventory")
@@ -113,12 +138,14 @@ try:
     if mode=="check":
         need(db.count(DT)==2,"Expected two original equipment records")
         admission()
+        print("PRIVATE BASELINE: "+json.dumps(baseline_state(),sort_keys=True),flush=True)
         print("PASS: check complete",flush=True)
     elif mode=="verify":
         db.rollback()
         db.sql("SET SESSION TRANSACTION READ ONLY")
         db.rollback()
         compare_records(equipment())
+        verify_baseline()
         # A second invocation must reject the complete existing manifest,
         # not update or silently skip any previously imported record.
         try:
@@ -142,6 +169,7 @@ try:
         schema=schema_state()
         queues=queue_state()
         need(len(original)==2,"Expected two original equipment records")
+        need(baseline_state()==baseline,"Original native baseline differs before apply")
         admission()
         def insert(row):
             doc=frappe.get_doc({"doctype":DT,**row})
@@ -173,6 +201,7 @@ try:
         # attempt before invoking apply, and reconcile any interrupted commit.
         db.commit()
         compare_records(equipment())
+        verify_baseline()
         need(validate_follows()==count and queue_state()==queues and schema_state()==schema,"Unexpected postcommit state")
         print("PASS: One committed batch and 113 equipment records",flush=True)
         print("PASS: "+mode+" complete",flush=True)
