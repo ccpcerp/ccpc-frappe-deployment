@@ -1,6 +1,7 @@
 """Synthetic source and launch contract checks, no live service access."""
 import ast
 import hashlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -153,6 +154,45 @@ class ActivationReview(unittest.TestCase):
                and isinstance(n.func,ast.Name) and n.func.id=="verify_baseline"]
         self.assertEqual(len(calls),2)
         compile(tree,"production-import-native","exec")
+
+    def test_import_original_record_reconciliation_behavior(self):
+        # Exercise the actual pure reconciliation functions extracted from
+        # the pinned probe, using synthetic records; no Frappe or database.
+        tree=ast.parse(import_native.PROBE)
+        names={"ident","need","fingerprint","baseline_state","verify_baseline"}
+        nodes=[n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name in names]
+        self.assertEqual({n.name for n in nodes},names)
+        class Row(dict):
+            __getattr__=dict.__getitem__
+        original=[Row(name="existing-a",description="A"),Row(name="existing-b",description="B")]
+        old_follows=[Row(name="prior-follow",ref_doctype="Equipment Registry",ref_docname="existing-a",user="manager")]
+        state={"equipment":list(original),"follows":list(old_follows),"schema":["columns"],"queues":{"default":[]}}
+        scope={"hashlib":hashlib,"json":json,"equipment":lambda:state["equipment"],
+               "follows":lambda:state["follows"],"schema_state":lambda:state["schema"],
+               "queue_state":lambda:state["queues"],"tags":["new-a"],"manager":"manager","DT":"Equipment Registry"}
+        exec(compile(ast.fix_missing_locations(ast.Module(body=nodes,type_ignores=[])),"synthetic-reconciliation","exec"),scope)
+        scope["baseline"]=scope["baseline_state"]()
+        added=Row(name="new-a",description="new")
+        follow=Row(name="new-follow",ref_doctype="Equipment Registry",ref_docname="new-a",user="manager")
+        state["equipment"]=original+[added]
+        state["follows"]=old_follows+[follow]
+        scope["verify_baseline"]()
+        cases=[
+            ("equipment",[Row(name="existing-a",description="changed"),original[1],added]),
+            ("equipment",[original[0],added]),
+            ("follows",[follow]),
+            ("follows",old_follows+[Row(name="unexpected",ref_doctype="Company",ref_docname="new-a",user="manager")]),
+            ("follows",old_follows+[Row(name="wrong-user",ref_doctype="Equipment Registry",ref_docname="new-a",user="other")]),
+            ("schema",["changed"]),
+            ("queues",{"default":["unexpected"]})
+        ]
+        for key,value in cases:
+            with self.subTest(key=key,value=value):
+                before=state[key]
+                state[key]=value
+                with self.assertRaises(RuntimeError):
+                    scope["verify_baseline"]()
+                state[key]=before
 
     def test_activation_scope(self):
         self.assertRegex(execute.ACTIVATION,r"^[0-9a-f]{32}$")
