@@ -134,6 +134,26 @@ class ActivationReview(unittest.TestCase):
         self.assertEqual(len(commits),1)
         self.assertIn("Fresh duplicate batch admission refused",source)
 
+    def test_import_reconciliation_requires_independent_baseline(self):
+        source=import_native.PROBE
+        tree=ast.parse(source)
+        functions={node.name:node for node in ast.walk(tree) if isinstance(node,ast.FunctionDef)}
+        for name in ("fingerprint","baseline_state","verify_baseline"):
+            self.assertIn(name,functions)
+        self.assertIn('set(payload)=={"rows","baseline"}',source)
+        self.assertIn('(baseline is None)==(mode=="check")',source)
+        self.assertIn('need(baseline_state()==baseline',source)
+        self.assertIn('PRIVATE BASELINE: ',source)
+        self.assertIn('not old-now',source)
+        self.assertIn('r.name not in tags',source)
+        self.assertIn('fingerprint(schema_state())==baseline["schema"]',source)
+        # Independent verify and post-commit checks both call the same
+        # original-record reconciliation helper.
+        calls=[n for n in ast.walk(tree) if isinstance(n,ast.Call)
+               and isinstance(n.func,ast.Name) and n.func.id=="verify_baseline"]
+        self.assertEqual(len(calls),2)
+        compile(tree,"production-import-native","exec")
+
     def test_activation_scope(self):
         self.assertRegex(execute.ACTIVATION,r"^[0-9a-f]{32}$")
         self.assertIn("FRESH NAS BACKUP IF NEEDED",execute.CONFIRM)
