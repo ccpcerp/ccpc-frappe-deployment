@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""Scoped equipment production cutover, pending review and validation.
+No import, broad migrate, scheduler, worker, billing or database restoration.
+The conditional new checkpoint requires explicit local approval before hold.
+"""
+import argparse
+from datetime import datetime, timezone, timedelta
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+
+PINS={"admission":"5106dfdf8c4009177c96c17df0dd6c726c2fb14c",
+      "successor":"c524acd017f294fb925aa69e2cb0d633fcf8c10c",
+      "runtime":"1314892a1acfe255d8d0bf39148ef7f2a2999b8b",
+      "native":"dc9294de26390e374588933cdf05fb39797adf8d"}
+BASELINE="a3df13c68fcea944cfb4841d18ed2c15455ea541e55a8f1e3e98388a8265b1bb"
+ACTIVATION="a9f2c30d6b0847e3a1c54e729d8b6f10"
+SCOPE="Equipment Registry scoped activation 2026-12-29; owner approval and local exclusive maintenance confirmation"
+CONFIRM="APPROVE EQUIPMENT ACTIVATION "+ACTIVATION+"; ONE WEBSOCKET KILL; FRESH NAS BACKUP IF NEEDED; NO OTHER USERS OR WRITERS; NO IMPORT"
+CHANGED=("tabDocType","tabDocPerm","tabCustom DocPerm","tabPatch Log")
+
+def need(ok,msg):
+    if not ok:
+        raise RuntimeError(msg)
+
+def pinned(path,blob):
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as f:
+        st=os.fstat(f.fileno())
+        need(stat.S_ISREG(st.st_mode) and 0<st.st_size<=1024*1024,"Unsafe reviewed source")
+        data=f.read(1024*1024+1)
+    need(len(data)==st.st_size and hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()==blob,"Source pin mismatch")
+    env={"__name__":"activation_library","__file__":str(path)}
+    exec(compile(data,str(path),"exec"),env)
+    return env
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("mode",choices=("check","execute","inspect"))
+    for k in ("admission","successor","runtime","native","final","recovered","review","launcher","manifest","csv"):
+        p.add_argument(k)
+    args=p.parse_args()
+    need(os.geteuid()==0 and os.environ.get("SUDO_USER")=="ccpcadmin" and sys.flags.isolated and sys.dont_write_bytecode,"Wrong operator/mode")
+    os.umask(0o077)
+    a,s,r,n=(pinned(getattr(args,k),v) for k,v in PINS.items())
+    for probe in ("METADATA","PATCH","VERIFY"):
+        compile(n[probe],"<native-"+probe+">","exec")
+    lib,old,epoch,env,m=a["prepare"](args.final,args.recovered,args.review,args.launcher)
+    t=m["active_target"];sc=m["service_control"];local=m["capture_local"];mg=m["manual_gates"]
+    work=t.RUN/ACTIVATION
+    def write(name,data):
+        local.write(work/name,data)
+        local.syncdir(work)
+    def read(name):
+        return json.loads(t.trusted_file(work/name))
+    with sc.exclusive_lock(sc.LOCK),env["trust"]():
+        if args.mode=="inspect":
+            m["bound_run"].private(work)
+            record=read("predecessor.json");base=read("baseline.json")
+            need(sc.record_id(record)==s["OLD_RECORD"] and s["digest"](base)==BASELINE,"Wrong predecessor evidence")
+            print("JOURNAL PHASES:",",".join(sorted(x.name for x in (work/"journal").iterdir())),flush=True)
+            ids={name:v["id"] for name,v in record["services"].items()}
+            for name in t.APPS:
+                o=s["container"](t,ids[name])
+                print("ORIGINAL",name,"RUNNING" if o["State"]["Running"] else "STOPPED",flush=True)
+                if (work/(name+".id")).is_file():
+                    cid=t.trusted_file(work/(name+".id")).decode().strip()
+                    need(re.fullmatch("[0-9a-f]{64}",cid),"Invalid new receipt")
+                    o=s["container"](t,cid)
+                    s["replacement"](t,name,o,base,cid,o["State"]["Running"])
+                    print("CANDIDATE",name,"RUNNING" if o["State"]["Running"] else "STOPPED",flush=True)
+            print("INGRESS:",t.prop(t.SOCKET,"ActiveState"),flush=True)
+            if (work/"successor.json").is_file():
+                new={name:t.trusted_file(work/(name+".id")).decode().strip() for name in t.APPS}
+                successor=s["probe"](t,sc,record,base,new,t.prop(t.SOCKET,"ActiveState"))
+                need(successor==read("successor.json"),"Successor differs")
+                binding=read("successor-binding.json")
+                need(binding["successor"]==s["digest"](successor) and binding["baseline"]==BASELINE,"Successor binding differs")
+                print("PASS: Durable successor identity matches current runtime",flush=True)
+            print("HOLD: Read only inspection no automatic recovery",flush=True)
+            return
+        need(not os.path.lexists(work),"Previous activation journal exists; inspect instead")
+        record,backup,profiles=a["admit"](lib,old,epoch,env,m)
+        base=s["before"](t,sc,record)
+        need(s["digest"](base)==BASELINE,"Live baseline differs from accepted preflight")
+        for name in t.APPS:
+            r["launch_plan"](t,s,base,name)
+        a["manifest_review"](args.manifest,args.csv,record)
+        need(all(a["files_match"](record,backup).values()),"Backup configuration or attachments changed")
+        need(s["before"](t,sc,record)==base,"Live baseline changed")
+        if args.mode=="check":
+            print("PASS: Exact activation inputs and current preflight baseline",flush=True)
+            print("HOLD: No maintenance or activation",flush=True)
+            return
+        m["nas_mount"].NasMount.preflight()
+        mg.admission_ping(record,env["HOST"],mg.caddy_guard)
+        mg.quiet_snapshot(record)
+        env["confirm"](CONFIRM)
+        need(s["before"](t,sc,record)==base,"Live baseline changed after confirmation")
+        mg.quiet_snapshot(record)
+        work.mkdir(mode=0o700)
+        local.syncdir(t.RUN)
+        write("predecessor.json",local.encode(record))
+        write("baseline.json",local.encode(base))
+        wa=m["websocket_authorization"]
+        start=datetime.now(timezone.utc)
+        end=start+timedelta(minutes=env["WINDOW"])
+        receipt=local.encode({"schema":1,"scope":wa.SCOPE,"run_id":ACTIVATION,"record_id":s["OLD_RECORD"],
+             "container_id":record["services"]["websocket"]["id"],"approved_at":start.isoformat(),
+             "expires_at":end.isoformat(),"owner_approval_ref":SCOPE})
+        write(wa.RECEIPT,receipt)
+        auth=wa.WebsocketAuthorization(work,ACTIVATION,s["OLD_RECORD"],record["services"]["websocket"]["id"],
+                                       hashlib.sha256(receipt).hexdigest())
+        # Use the proven exact-original stop adapter and its explicit receipt.
+        # ManualGates is the same concrete drain/writer verifier as backup;
+        # the local confirmation above is independently scoped to activation.
+        ops=mg.ManualGates(record,auth,env["HOST"],mg.SCOPE,SCOPE,end)
+        adapter,journal_path=m["bound_run"].build(record,auth,ops)
+        adapter.preflight(adapter.ids)
+        journal=m["hold_resume"].Journal(journal_path)
+        mark=journal.mark
+        mark("PREFLIGHT_PASS")
+        mark("HOLD_ATTEMPTED")
+        try:
+            adapter.close_ingress()
+            mark("INGRESS_HELD")
+            for name in reversed(t.APPS):
+                mark("STOP_"+name.upper()+"_ATTEMPTED")
+                adapter.stop_app(m["hold_resume"].signal_plan(adapter.ids,name),adapter.ids[name])
+                adapter.assert_held(adapter.ids,adapter.stopped)
+                mark("STOP_"+name.upper()+"_PASS")
+            def held():
+                adapter.assert_held(adapter.ids,tuple(reversed(t.APPS)))
+            held()
+            # If normal login/session activity changed the previous checkpoint,
+            # do not admit stale data. Under the explicit conditional approval
+            # create a distinct pre-upgrade set during this SAME hold.
+            try:
+                sha=a["held_freshness"](m,record,backup,held)
+                checkpoint=m["backup_set"].verify(backup,s["OLD_RECORD"],a["MANIFEST"])
+                mark("EXISTING_CHECKPOINT_MATCH")
+            except RuntimeError as exc:
+                if str(exc)!="Fresh checkpoint differs; separate recapture or reconciliation required":
+                    raise
+                mark("CONDITIONAL_CHECKPOINT_ATTEMPTED")
+                sets=work/"sets";sets.mkdir(mode=0o700);local.syncdir(work)
+                m["first_capture"].capacity(sets,m["first_capture"].allowance(record))
+                mount=m["nas_mount"].NasMount()
+                with mount.mount("ro") as remote:
+                    mount.assert_mount(remote,"ro")
+                    m["first_capture"].capacity(remote,m["first_capture"].allowance(record))
+                def native_dump(path):
+                    held()
+                    local.native_dump(adapter.ids["db"],record["database"],path,work/"native-dump.log")
+                    held()
+                metadata={"target":s["OLD_RECORD"],"maintenance_run":ACTIVATION,"enrolled_record":record,
+                          "consistency":"exclusive activation hold; native global read lock; attachment hold"}
+                site=Path(record["volumes"]["sites"])/t.SITE
+                backup,checkpoint=local.produce(sets,site,s["OLD_RECORD"],"pre-upgrade",metadata,held,native_dump,m["backup_set"].verify)
+                write("new-local-receipt.json",local.encode(checkpoint))
+                held()
+                result=m["publish_nas"].publish(backup,checkpoint,mount.mount,mount.assert_mount)
+                need(result==checkpoint,"New NAS receipt mismatch")
+                write("new-nas-receipt.json",local.encode(result))
+                held()
+                sha=a["held_freshness"](m,record,backup,held)
+                mark("CONDITIONAL_CHECKPOINT_NAS_PASS")
+            write("cutover-checkpoint.json",local.encode({"receipt":checkpoint,"normalized_sql":sha}))
+            print("PASS: Current held SQL, configuration, files and recoverable checkpoint",flush=True)
+            rt=r["Runtime"](t,sc,s,mg,record,base,write,mark)
+            def quiet():
+                need(datetime.now(timezone.utc)<end,"Maintenance authorization expired")
+                rt.check()
+                sql=("SELECT @@event_scheduler; SELECT COUNT(*) FROM information_schema.EVENTS WHERE STATUS='ENABLED'; "
+                     "SELECT COUNT(*) FROM information_schema.INNODB_TRX; "
+                     "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID<>CONNECTION_ID() AND COMMAND NOT IN ('Sleep','Daemon');")
+                out=t.command(t.D+("exec","-i",adapter.ids["db"],"sh","-c",
+                    'export MYSQL_PWD="$(cat /run/secrets/mariadb-root-password)"; exec mariadb --protocol=socket -uroot --binary-mode -N'),sql.encode())
+                need(out=="OFF\n0\n0\n0","Unexpected active database transaction or event")
+            def dump(exclude=()):
+                quiet()
+                cmd=list(m["capture_local"].dump_command(adapter.ids["db"],record["database"]))
+                # The exact native command ends in --databases "$1", in one
+                # shell string. Add only known static table identifiers.
+                need(set(exclude)<=set(CHANGED),"Unexpected dump exclusion")
+                if exclude:
+                    need(re.fullmatch("[A-Za-z0-9_]{1,64}",record["database"]),"Wrong schema")
+                    i=cmd.index("sh")+2
+                    opts=" ".join("--ignore-table='"+record["database"]+"."+name+"'" for name in exclude)
+                    need(cmd[i].count('--databases "$1"')==1,"Unexpected native dump command")
+                    cmd[i]=cmd[i].replace('--databases "$1"',opts+' --databases "$1"')
+                q=subprocess.run(cmd,capture_output=True,timeout=900)
+                need(q.returncode==0,"Native SQL comparison failed")
+                quiet()
+                return a["normalized"](q.stdout)
+            initial=dump()
+            need(hashlib.sha256(initial).hexdigest()==sha,"Held baseline changed")
+            for name in t.APPS:
+                quiet()
+                rt.start(name)
+            need(dump()==initial,"Candidate startup changed SQL before metadata")
+            dbip=s["container"](t,adapter.ids["db"])["NetworkSettings"]["Networks"][t.NET]["IPAddress"]
+            def probe(label,source,expected,mode=None):
+                quiet()
+                cmd=t.D+("exec","-i","--user","1000:1000","--workdir",t.BENCH+"/sites","--env","FRAPPE_STREAM_LOGGING=1",
+                       rt.new["backend"],t.BENCH+"/env/bin/python","-B","-c",source,record["database"],dbip)
+                if mode:
+                    cmd+=(mode,)
+                q=subprocess.run(cmd,capture_output=True,timeout=300)
+                write(label+".log",q.stdout+b"\n"+q.stderr)
+                for line in q.stdout.decode(errors="replace").splitlines():
+                    if re.fullmatch(r"PASS: [A-Za-z0-9 ,/()_-]+|STOP: [A-Za-z0-9 ,/()_-]+",line):
+                        print(line,flush=True)
+                need(q.returncode==0 and expected.encode() in q.stdout.splitlines(),"Native phase stopped; private log retained")
+                quiet()
+            probe("metadata-check",n["METADATA"],"PASS: Native metadata baseline read only","check")
+            need(dump()==initial,"Read-only metadata check changed SQL")
+            protected=dump(CHANGED)
+            write("protected-sha256",(hashlib.sha256(protected).hexdigest()+"\n").encode())
+            mark("METADATA_APPLY_ATTEMPTED")
+            probe("metadata-apply",n["METADATA"],"PASS: Scoped metadata commit accepted","apply")
+            need(dump(CHANGED)==protected,"Unrelated SQL changed during metadata")
+            mark("METADATA_APPLY_PASS")
+            # Preserve metadata-inclusive database; patch may add only one
+            # exact native Patch Log row.
+            before_patch=dump(("tabPatch Log",))
+            mark("PATCH_ATTEMPTED")
+            probe("patch",n["PATCH"],"PASS: Scoped authentic patch accepted")
+            need(dump(("tabPatch Log",))==before_patch and dump(CHANGED)==protected,"Unrelated SQL changed during patch")
+            mark("PATCH_PASS")
+            after=dump()
+            probe("runtime-verify",n["VERIFY"],"PASS: Native candidate importer authorization smoke")
+            successor=rt.smoke()
+            need(dump()==after and all(a["files_match"](record,backup).values()),"Runtime smoke changed protected state")
+            mark("CANDIDATE_READY")
+            write("successor.json",local.encode(successor))
+            write("successor-binding.json",local.encode({"predecessor":s["OLD_RECORD"],"baseline":BASELINE,
+                 "successor":s["digest"](successor),"cutover_checkpoint":checkpoint,
+                 "post_metadata_sql":hashlib.sha256(after).hexdigest()}))
+            mark("SUCCESSOR_RECORDED")
+            quiet()
+            need(s["probe"](t,sc,record,base,rt.new,"inactive")==successor,"Successor changed")
+            mark("REOPEN_ATTEMPTED")
+            sc.run(("systemctl","start",t.SOCKET),timeout=30)
+            need(s["probe"](t,sc,record,base,rt.new,"active")==successor,"Public successor differs")
+            mg.public_ping(env["HOST"])
+            need(s["probe"](t,sc,record,base,rt.new,"active")==successor,"Public successor changed")
+            mark("PUBLIC_RESUMED")
+            write("PASS",b"scoped equipment activation complete; no import\n")
+            print("PASS: Candidate activated with exact protected SQL and durable successor identity",flush=True)
+            print("SUCCESSOR SHA256:",s["digest"](successor),flush=True)
+            print("REQUIRED: Named-user browser login; no equipment import performed",flush=True)
+        except BaseException:
+            try:
+                adapter.hold_on_failure()
+                print("HOLD: Ingress confirmed closed; preserve all journals and containers",flush=True)
+            except Exception:
+                print("HOLD: Ingress status unverified; immediate operator review required",flush=True)
+            raise
+
+if __name__=="__main__":
+    try:
+        main()
+    except (Exception,KeyboardInterrupt) as exc:
+        print("STOP:",str(exc) if type(exc) is RuntimeError else type(exc).__name__,flush=True)
+        print("HOLD: Preserve state; no blind retry or automatic database rollback",flush=True)
+        sys.exit(1)
