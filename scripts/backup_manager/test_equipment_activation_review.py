@@ -90,6 +90,17 @@ class ActivationReview(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             admission.normalized(b"no footer")
 
+    def test_oom_default_equivalence_only(self):
+        original={"OomKillDisable":None,"Privileged":False,"PortBindings":{},"RestartPolicy":{"Name":"no"}}
+        candidate=dict(original,OomKillDisable=False)
+        self.assertTrue(runtime.equivalent_host_config(original,candidate))
+        self.assertTrue(runtime.equivalent_host_config(candidate,original))
+        for changed in (dict(candidate,OomKillDisable=True),dict(candidate,OomKillDisable=0),
+                        dict(candidate,Privileged=True),dict(candidate,PortBindings={"80/tcp":[]}),
+                        dict(candidate,RestartPolicy={"Name":"always"}),dict(candidate,Extra=True)):
+            self.assertFalse(runtime.equivalent_host_config(original,changed))
+        self.assertFalse(runtime.equivalent_host_config(original,{k:v for k,v in candidate.items() if k!="OomKillDisable"}))
+
     def test_activation_scope(self):
         self.assertRegex(execute.ACTIVATION,r"^[0-9a-f]{32}$")
         self.assertIn("FRESH NAS BACKUP IF NEEDED",execute.CONFIRM)
