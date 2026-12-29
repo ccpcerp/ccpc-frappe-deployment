@@ -32,6 +32,12 @@ def equivalent_host_config(old,new):
     a["OomKillDisable"]=b["OomKillDisable"]=False
     return a==b
 
+def start_profile_equivalent(created,started,created_host,started_host):
+    """Only the create-to-start representation of the default OOM policy may vary."""
+    return ({k:v for k,v in created.items() if k!="host_sha256"}==
+            {k:v for k,v in started.items() if k!="host_sha256"}
+            and equivalent_host_config(created_host,started_host))
+
 def launch_plan(t,s,base,n):
     need(n in APPS and base["release"]==s["RELEASE"] and base["image"]==s["IMAGE"],"Wrong launch scope")
     cmd={"backend":["start.sh"],"websocket":["node",t.BENCH+"/apps/frappe/socketio.js"],
@@ -142,6 +148,12 @@ class Runtime:
                              stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
             return q.returncode==0
         self.sc.await_check(listening,timeout=90)
+        started=s["container"](t,cid)
+        actual=s["replacement"](t,n,started,self.base,cid,True)
+        need(start_profile_equivalent(self.profiles[n],actual,o["HostConfig"],started["HostConfig"]),
+             "Candidate profile changed during start")
+        # Pin the exact running representation from here onward.
+        self.profiles[n]=actual
         self.check()
         self.mark("START_"+n.upper()+"_PASS")
 
