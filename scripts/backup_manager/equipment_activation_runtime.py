@@ -19,6 +19,19 @@ def need(ok,msg):
     if not ok:
         raise RuntimeError(msg)
 
+def equivalent_host_config(old,new):
+    """Docker may materialize the default OOM-killer policy as false rather than null.
+    Require the field on both sides and compare every other field exactly.
+    Explicit true is not an acceptable default.
+    """
+    if set(old)!=set(new) or "OomKillDisable" not in old:
+        return False
+    if not all(v is None or v is False for v in (old["OomKillDisable"],new["OomKillDisable"])):
+        return False
+    a=dict(old); b=dict(new)
+    a["OomKillDisable"]=b["OomKillDisable"]=False
+    return a==b
+
 def launch_plan(t,s,base,n):
     need(n in APPS and base["release"]==s["RELEASE"] and base["image"]==s["IMAGE"],"Wrong launch scope")
     cmd={"backend":["start.sh"],"websocket":["node",t.BENCH+"/apps/frappe/socketio.js"],
@@ -111,9 +124,11 @@ class Runtime:
         self.new[n]=cid
         o=s["container"](t,cid)
         self.profiles[n]=s["replacement"](t,n,o,self.base,cid,False)
-        # Reuse exact original HostConfig; the explicit network IP is in
-        # EndpointSettings, not a reason to weaken the host security profile.
-        need(self.profiles[n]["host_sha256"]==self.base["old_apps"][n]["profile"]["host_sha256"],"Candidate host config differs")
+        # Preserve exact raw predecessor hash (including its default representation).
+        # Only compare null/false OOM default equivalence across the two versions.
+        prior=s["container"](t,self.base["old_apps"][n]["id"])
+        need(s["digest"](prior["HostConfig"])==self.base["old_apps"][n]["profile"]["host_sha256"]
+             and equivalent_host_config(prior["HostConfig"],o["HostConfig"]),"Candidate host config differs")
         self.check()
         self.mark("CREATE_"+n.upper()+"_PASS")
         self.mark("START_"+n.upper()+"_ATTEMPTED")
