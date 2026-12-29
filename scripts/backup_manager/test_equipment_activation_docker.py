@@ -71,7 +71,12 @@ def main():
                 print("SYNTHETIC HOSTCONFIG DIFFERENCES:",json.dumps({k:[old_host.get(k),new_host.get(k)] for k in sorted(set(old_host)|set(new_host)) if old_host.get(k)!=new_host.get(k)},sort_keys=True),flush=True)
             assert runtime.equivalent_host_config(old_host,new_host),"Actual HostConfig differs beyond approved OOM default"
             run("start",cid)
-            assert successor.replacement(t,n,inspect(cid),base,cid,True)==got
+            started=inspect(cid)
+            after=successor.replacement(t,n,started,base,cid,True)
+            if after!=got:
+                print("SYNTHETIC START PROFILE DIFFERENCES:",json.dumps({k:[got.get(k),after.get(k)] for k in sorted(set(got)|set(after)) if got.get(k)!=after.get(k)},sort_keys=True),flush=True)
+                print("SYNTHETIC START HOSTCONFIG DIFFERENCES:",json.dumps({k:[new_host.get(k),started["HostConfig"].get(k)] for k in sorted(set(new_host)|set(started["HostConfig"])) if new_host.get(k)!=started["HostConfig"].get(k)},sort_keys=True),flush=True)
+            assert after==got
         active=json.loads(run("network","inspect",net))[0]["Containers"]
         assert set(active)==set(new.values())
         for n in runtime.APPS:
