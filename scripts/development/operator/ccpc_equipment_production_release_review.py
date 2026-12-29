@@ -148,7 +148,7 @@ def main():
            ids["backend"],BENCH+"/env/bin/python","-B","-c",PROBE,ip)
     q=subprocess.run(cmd,input=json.dumps(rows,ensure_ascii=False).encode(),capture_output=True,timeout=90)
     for line in q.stdout.decode(errors="replace").splitlines():
-        if re.fullmatch(r"[A-Z][A-Z0-9 /_-]+: (?:PASS|HOLD|TRUE|FALSE|[0-9]+|OLD RELEASE|REVIEW CANDIDATE|OTHER)",line):
+        if re.fullmatch(r"[A-Z][A-Z0-9 /_-]+: (?:PASS|HOLD|TRUE|FALSE|[0-9]+|OLD RELEASE|REVIEW CANDIDATE|OTHER|[0-9a-f]{40}|[A-Za-z_][A-Za-z0-9_]* AT LINE [0-9]+)",line):
             print(line,flush=True)
     guard()
     need(q.returncode==0 and b"PRIVATE EQUIPMENT COMPARISON COMPLETE: PASS" in q.stdout.splitlines()
@@ -283,8 +283,14 @@ try:
     need(not any(v for k,v in c.items() if k.startswith("ccpc_intercompany_")),"Billing activation present")
     print("NATIVE SITE AND READ ONLY DB SESSION: PASS",flush=True)
     source=Path("../apps/ccpcerp/ccpc_erp/doctype/equipment_registry/equipment_registry.json").read_bytes()
-    need(hashlib.sha1(b"blob "+str(len(source)).encode()+b"\0"+source).hexdigest()=="956fc17244eca20c50ef093170822e48e7c933a9","Production source is not old release")
-    need(not frappe.get_meta("Equipment Registry",cached=False).allow_import,"Equipment import state changed")
+    blob=hashlib.sha1(("blob "+str(len(source))+chr(0)).encode()+source).hexdigest()
+    print("EQUIPMENT SOURCE BLOB:",blob,flush=True)
+    print("EQUIPMENT SOURCE:",{"956fc17244eca20c50ef093170822e48e7c933a9":"OLD RELEASE",
+           "b9ff26b8de5f665b97db552f58f0e72e2dee6ce8":"REVIEW CANDIDATE"}.get(blob,"OTHER"),flush=True)
+    enabled=bool(frappe.get_meta("Equipment Registry",cached=False).allow_import)
+    print("EQUIPMENT IMPORT ENABLED:","TRUE" if enabled else "FALSE",flush=True)
+    need(blob=="956fc17244eca20c50ef093170822e48e7c933a9","Production source is not old release")
+    need(not enabled,"Equipment import state changed")
     print("OLD RELEASE AND IMPORT DISABLED: PASS",flush=True)
     rows=json.load(sys.stdin)
     need(isinstance(rows,list) and len(rows)==111,"Wrong manifest")
@@ -352,6 +358,12 @@ try:
     need(missing+identical+conflicts==111,"Incomplete manifest comparison")
     print("COLLISION AND MASTER LINK GATE:","PASS" if not conflicts and not invalid else "HOLD",flush=True)
     print("PRIVATE EQUIPMENT COMPARISON COMPLETE: PASS",flush=True)
+except Exception as exc:
+    import traceback
+    frames=traceback.extract_tb(exc.__traceback__)
+    frame=next((x for x in reversed(frames) if x.filename=="<string>"),None)
+    print("NATIVE PROBE ERROR:",type(exc).__name__+" AT LINE "+str(frame.lineno if frame else 0),flush=True)
+    raise
 finally:
     if getattr(frappe.local,"db",None):
         frappe.db.rollback()
