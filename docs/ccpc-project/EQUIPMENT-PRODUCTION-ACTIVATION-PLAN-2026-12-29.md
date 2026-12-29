@@ -10,7 +10,7 @@
 
 ## Boundaries and outstanding approval
 
-Owner approved backup-only maintenance and image staging, not live activation/import. Named-user browser login after backup is pending; close browser tabs and exclude other writers when ready. A fresh separate activation authorization must specify temporary access interruption, exact three original application stops including one scoped websocket KILL only if the existing reviewed lifecycle requires it, replacement service creation, narrow metadata/patch operation, and verified reopening. Actual import requires separate authorization. No background scheduling, billing flags, broad bench migrate, destructive cleanup, re-enrollment by overwriting, or reverting to the pre-Phase-1 database.
+Owner subsequently approved the scoped application activation and confirmed named-user browser login after backup, as recorded in the rolling handoff. Actual import remains separately gated. Owner unavailable for server access until December 31 Philippine time; reported no site activity, which is not independent freshness evidence. At the live window, close browser tabs, establish exclusive maintenance and obtain the exact truthful local confirmation required by the reviewed runner, including the bounded websocket exception and conditional fresh NAS backup if necessary. Do not assume that prior approval alone establishes these runtime facts. No background scheduling, billing flags, broad bench migrate, destructive cleanup, re-enrollment by overwriting, or reverting to the pre-Phase-1 database.
 
 ## Ordered implementation and admission
 
@@ -27,6 +27,26 @@ Owner approved backup-only maintenance and image staging, not live activation/im
 
 Before metadata writes, reviewed same-original-app restart is the first recovery candidate, with original source, exact original IDs, verified route and current DB intact. After metadata writes, the actual offline original-image rollback retained metadata and 113 equipment rows; this is compatible image rollback, not a reversal of DB changes. Never restore stale data or remove new business records just to return to the old application image. A true database rollback needs separate owner authorization, current data capture/reconciliation and matching verified site/DB/config backup, with isolation and no admitted writers. Keep all partial receipts and artifacts; no blind retry or automatic cleanup. Operational identity must reflect whichever exact runtime is actually admitted.
 
-## Current status
+## Current status — December 30, 2026
 
-Admission library created and source readback verified. The production-specific mutating activation runner and successor identity/recovery integration are not yet accepted or runtime tested. No current live check beyond previously reported backup/staging; named login not yet confirmed. Do not execute this document as shell commands. All completed offline evidence retained; next implement/review successor probe and bounded activation runner, then obtain separate owner approval before any live switch.
+Verified deployment PR #47 head 8e7ed31616c4b39ba789fccd5ca9880207e0c0e8 and application PR #48 head e7882b2f80e55b8b94bc6edfb13ed0381a335a90; both remain open drafts. On exact test commit c6e52bf8a9b31c3e7e2f21a51b0b231b3c39d7c6:
+
+- [Equipment activation review 52539980658](https://github.com/ccpcerp/ccpc-frappe-deployment/actions/runs/52539980658), job 162554988476, completed success: synthetic scope/source/reconciliation checks and actual disposable Docker replacement configuration proof PASS.
+- [Background processing review 52539980751](https://github.com/ccpcerp/ccpc-frappe-deployment/actions/runs/52539980751), job 162554990574, completed success: identity, capture, enrollment and actual RQ regression PASS.
+- No new actual Frappe import/database integration evidence in these two runs. The accepted offline database rehearsal remains the actual database evidence.
+
+Reviewed current activation executor blob a3dcb3c105037a54a3361b5483da51758613ca7e and native import blob 42f90f5f775422cd7356a3ea7b51954391f5b030. Executor has separate metadata and patch attempt markers, protected SQL checks, successor binding before public reopening, and failure hold. Its resume-original mode is limited to attempts before replacement or metadata/patch changes. It has not been exercised end to end on production; recovery after replacement or metadata attempts and successor-aware backup/recovery remain unresolved. Do not treat the actual Docker configuration fixture as a complete cutover test. The native import supports an independently retained baseline, one transaction and read-only verification, but the larger production import orchestration submission was blocked and not committed. Do not circumvent that restriction or present the library as a complete production importer.
+
+### December 31 operator acceptance checklist (not an executable runbook)
+
+| Gate | Required evidence / decision |
+| --- | --- |
+| Before maintenance | Exact live predecessor, staged image, private manifest and current master links. Confirm original runtime and private journals. Any identity or attachment/configuration mismatch must be reviewed; current executor rejects attachment/config mismatch before hold, so conditional recapture is not a blanket override. |
+| Before activation writes | Exact held DB/config/attachment comparison against Dec29 checkpoint; reuse if matched. Otherwise obtain explicitly confirmed coordinated checkpoint and verified NAS readback. Preserve historical backups. |
+| Activation | Existing scoped approval plus required truthful local confirmation; exact three permission changes and authentic Department patch only. Retain protected-data checks and exact successor receipt. No import during activation. |
+| Activation acceptance | Verify HTTPS and named-user login; confirm protected records, two original equipment records, inactive background features and a reviewed recovery path for actual successor. |
+| Before import | Separate approval; supported and reviewed successor-aware import procedure, exclusive writer boundary, recoverable post-metadata state, private baseline and durable attempt evidence. No direct native-library invocation as a substitute for missing orchestration. |
+| Import acceptance | Exact 111 new rows and 1,998 business fields; preserve two originals and historical follows; total 113; independent reconciliation and normal service acceptance. |
+| Any ambiguous interruption | Preserve receipts, inspect actual runtime and database state, do not rerun a potentially committed import or automatically restore old data. |
+
+No production activation, import, database write, service change, merge or server access in this review. The current release is not accepted for live execution merely because CI passed. Keep remaining preparation bounded to equipment release; return to intercompany billing after acceptance. See rolling handoff for historical checkpoints and owner approvals.
