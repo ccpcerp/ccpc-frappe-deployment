@@ -139,8 +139,9 @@ def main():
             need((ep.get("IPAMConfig") or {}).get("IPv4Address")=="172.24.0.7"
                  and (not running or ep["IPAddress"]=="172.24.0.7"),"Unexpected frontend IP")
         return o
-    for n in appnames:
-        appcheck(ids[n],n,BASE,True,P+"-"+n)
+    original={n:appcheck(ids[n],n,BASE,True,P+"-"+n) for n in appnames}
+    addresses={n:original[n]["NetworkSettings"]["Networks"][NET]["IPAddress"] for n in appnames}
+    need(len(set(addresses.values()))==3 and all(re.fullmatch(r"172\.24\.0\.[0-9]{1,3}",a) for a in addresses.values()),"Original application IP inventory mismatch")
     for n in ("db","cache","queue","setup"):
         o=obj("inspect",ids[n]);h=o["HostConfig"]
         expected=DB if n=="db" else REDIS if n in ("cache","queue") else BASE
@@ -209,7 +210,7 @@ def main():
     def httpcheck(path,port=8080):
         conn=http.client.HTTPConnection("172.24.0.7",port,timeout=5)
         try:
-            conn.request("GET",path,headers={"Host":"ccpcerp.local","Connection":"close"})
+            conn.request("GET",path,headers={"Host":"ccpcerp.local","Origin":"http://ccpcerp.local","Connection":"close"})
             res=conn.getresponse()
             body=res.read(1024*1024)
             return res.status,body
@@ -243,8 +244,9 @@ def main():
               "--mount","type=volume,src="+P+"-sites,dst="+BENCH+"/sites",
               "--mount","type=volume,src="+P+"-logs,dst="+BENCH+"/logs",
               "--entrypoint","/usr/local/bin/entrypoint.sh"]
-        if n=="frontend":
-            opts+=["--ip","172.24.0.7"]
+        # Retain the original three guest IPs, avoiding allocation conflicts
+        # while preserving the frontend address and internal aliases.
+        opts+=["--ip",addresses[n]]
         for e in envs[n]:
             opts+=["--env",e]
         name=NAME+"-"+n
@@ -253,19 +255,30 @@ def main():
         need(re.fullmatch("[0-9a-f]{64}",cid) and cid not in allids|set(new.values()),"Unexpected replacement ID")
         new[n]=cid
         write(WORK/(n+".id"),(cid+"\n").encode())
-        appcheck(cid,n,IMAGE,False,name)
+        o=appcheck(cid,n,IMAGE,False,name)
+        need(sorted(o["Config"]["Env"])==sorted(original[n]["Config"]["Env"]),"Inherited application environment changed")
+        need((o["NetworkSettings"]["Networks"][NET].get("IPAMConfig") or {}).get("IPv4Address")==addresses[n],"Replacement IP mismatch")
         check_inventory(allids|set(new.values()),active)
         docker("start",cid)
         active.add(cid)
-        appcheck(cid,n,IMAGE,True,name)
+        o=appcheck(cid,n,IMAGE,True,name)
+        need(o["NetworkSettings"]["Networks"][NET]["IPAddress"]==addresses[n],"Replacement running IP mismatch")
         check_inventory(allids|set(new.values()),active)
     ready()
     for n in appnames:
         appcheck(new[n],n,IMAGE,True,NAME+"-"+n)
     print("PASS: Exact candidate backend websocket frontend and internal HTTP ping",flush=True)
     # Verify the websocket transport, not just the container state.
-    status,body=httpcheck("/socket.io/?EIO=4&transport=polling")
-    need(status==200 and body.startswith(b"0") and isinstance(json.loads(body[1:]).get("sid"),str),"SocketIO handshake failed")
+    end=time.monotonic()+60
+    while True:
+        try:
+            status,body=httpcheck("/socket.io/?EIO=4&transport=polling")
+            if status==200 and body.startswith(b"0") and isinstance(json.loads(body[1:]).get("sid"),str):
+                break
+        except (OSError,ValueError,http.client.HTTPException):
+            pass
+        need(time.monotonic()<end,"SocketIO handshake failed")
+        time.sleep(2)
     print("PASS: Native websocket polling handshake",flush=True)
     probe(new["backend"])
     need(dump()[1]==baseline,"Database changed during candidate runtime smoke")
