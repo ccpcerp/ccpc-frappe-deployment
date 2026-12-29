@@ -1,0 +1,102 @@
+"""Synthetic source and launch contract checks, no live service access."""
+import ast
+import hashlib
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+import equipment_activation_admission as admission
+import equipment_activation_execute as execute
+import equipment_activation_native as native
+import equipment_activation_runtime as runtime
+import equipment_successor_identity as successor
+
+class ActivationReview(unittest.TestCase):
+    def fixture(self):
+        t=SimpleNamespace(BENCH="/bench",PREFIX="synthetic",NET="synthetic_data",RUN=Path("/tmp/synthetic"))
+        s={"RELEASE":successor.RELEASE,"IMAGE":successor.IMAGE,"NAME":"synthetic-candidate"}
+        base={"release":s["RELEASE"],"image":s["IMAGE"],
+              "addresses":dict(zip(runtime.APPS,("172.22.0.5","172.22.0.6","172.22.0.7"))),
+              "old_apps":{}}
+        commands=(["start.sh"],["node","/bench/apps/frappe/socketio.js"],["nginx-entrypoint.sh"])
+        for n,cmd in zip(runtime.APPS,commands):
+            base["old_apps"][n]={"profile":{"command":cmd,"entrypoint":["/usr/local/bin/entrypoint.sh"],"user":"1000:1000","workdir":"/bench"}}
+        return t,s,base
+
+    def test_exact_pins(self):
+        root=Path(__file__).parent
+        names={"admission":"equipment_activation_admission.py","successor":"equipment_successor_identity.py",
+               "runtime":"equipment_activation_runtime.py","native":"equipment_activation_native.py"}
+        for k,path in names.items():
+            data=(root/path).read_bytes()
+            self.assertEqual(hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest(),execute.PINS[k])
+            compile(data,path,"exec")
+
+    def test_native_phases_compile_and_are_separate(self):
+        for name in ("METADATA","PATCH","VERIFY"):
+            compile(getattr(native,name),name,"exec")
+        self.assertIn('PASS: Native metadata baseline read only',native.METADATA)
+        self.assertNotIn('patch_handler.run_single(patchmodule=PATCH)',native.METADATA)
+        self.assertIn('PASS: Scoped metadata commit accepted',native.METADATA)
+        self.assertIn('PASS: Scoped authentic patch accepted',native.PATCH)
+        self.assertNotIn('db.set_value("DocType",DT',native.PATCH)
+        self.assertIn('SET SESSION TRANSACTION READ ONLY',native.VERIFY)
+        self.assertNotIn('db.commit()',native.VERIFY)
+
+    def test_only_three_services_and_exact_nocopy_mounts(self):
+        t,s,base=self.fixture()
+        for name in runtime.APPS:
+            plan=runtime.launch_plan(t,s,base,name)
+            self.assertEqual(plan[0],"create")
+            self.assertIn("--pull=never",plan)
+            self.assertIn("--restart=no",plan)
+            self.assertIn("--network-alias",plan)
+            self.assertIn("phase1-"+name,plan)
+            self.assertIn(base["addresses"][name],plan)
+            self.assertNotIn("--privileged",plan)
+            self.assertNotIn("-p",plan)
+            mounts=[plan[i+1] for i,v in enumerate(plan) if v=="--mount"]
+            self.assertEqual(len(mounts),2)
+            self.assertTrue(all(x.endswith("volume-nocopy") for x in mounts))
+            self.assertIn(s["IMAGE"],plan)
+        for name in ("db","redis-cache","redis-queue","worker","scheduler"):
+            with self.assertRaises(RuntimeError):
+                runtime.launch_plan(t,s,base,name)
+
+    def test_changed_source_and_command_refused(self):
+        t,s,base=self.fixture()
+        base["release"]="unexpected"
+        with self.assertRaises(RuntimeError):
+            runtime.launch_plan(t,s,base,"backend")
+        t,s,base=self.fixture()
+        base["old_apps"]["backend"]["profile"]["command"]=["other"]
+        with self.assertRaises(RuntimeError):
+            runtime.launch_plan(t,s,base,"backend")
+
+    def test_network_status_counter_changes_only(self):
+        net={"Internal":True,"Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.22.0.0/16"}]},
+             "Containers":{},"Status":{"IPAM":{"Subnets":{"172.22.0.0/16":{"IPsInUse":7,"DynamicIPsAvailable":65520}}}}}
+        baseline=successor.stable_network(net)
+        net["Status"]["IPAM"]["Subnets"]["172.22.0.0/16"]["IPsInUse"]=8
+        self.assertEqual(successor.stable_network(net),baseline)
+        net["Status"]["IPAM"]["Subnets"]["172.22.0.0/16"]["IPsInUse"]=-1
+        with self.assertRaises(RuntimeError):
+            successor.stable_network(net)
+
+    def test_dump_normalization_does_not_ignore_data(self):
+        x=b"INSERT INTO synthetic VALUES (1);\n-- Dump completed on 2026-12-29  8:00:00\n"
+        y=b"INSERT INTO synthetic VALUES (1);\n-- Dump completed on 2026-12-29  8:01:00\n"
+        self.assertEqual(admission.normalized(x),admission.normalized(y))
+        self.assertNotEqual(admission.normalized(x),admission.normalized(y.replace(b"(1)",b"(2)")))
+        with self.assertRaises(RuntimeError):
+            admission.normalized(b"no footer")
+
+    def test_activation_scope(self):
+        self.assertRegex(execute.ACTIVATION,r"^[0-9a-f]{32}$")
+        self.assertIn("FRESH NAS BACKUP IF NEEDED",execute.CONFIRM)
+        self.assertIn("NO IMPORT",execute.CONFIRM)
+        self.assertEqual(set(execute.CHANGED),{"tabDocType","tabDocPerm","tabCustom DocPerm","tabPatch Log"})
+        tree=ast.parse(Path(execute.__file__).read_text())
+        self.assertTrue(tree.body)
+
+if __name__=="__main__":
+    unittest.main()
