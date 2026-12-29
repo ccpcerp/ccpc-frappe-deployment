@@ -40,7 +40,8 @@ def pinned(path,blob):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("mode",choices=("check","execute","inspect"))
+    p.add_argument("mode",choices=("check","execute","inspect","resume-original"))
+    p.add_argument("--receipt-sha256")
     for k in ("admission","successor","runtime","native","final","recovered","review","launcher","manifest","csv"):
         p.add_argument(k)
     args=p.parse_args()
@@ -58,6 +59,9 @@ def main():
     def read(name):
         return json.loads(t.trusted_file(work/name))
     with sc.exclusive_lock(sc.LOCK),env["trust"]():
+        if args.mode=="resume-original":
+            resume_original(args,work,a,s,lib,old,epoch,env,m,write,read)
+            return
         if args.mode=="inspect":
             m["bound_run"].private(work)
             record=read("predecessor.json");base=read("baseline.json")
@@ -113,8 +117,9 @@ def main():
              "container_id":record["services"]["websocket"]["id"],"approved_at":start.isoformat(),
              "expires_at":end.isoformat(),"owner_approval_ref":SCOPE})
         write(wa.RECEIPT,receipt)
-        auth=wa.WebsocketAuthorization(work,ACTIVATION,s["OLD_RECORD"],record["services"]["websocket"]["id"],
-                                       hashlib.sha256(receipt).hexdigest())
+        auth_digest=hashlib.sha256(receipt).hexdigest()
+        auth=wa.WebsocketAuthorization(work,ACTIVATION,s["OLD_RECORD"],record["services"]["websocket"]["id"],auth_digest)
+        print("ACTIVATION RECEIPT SHA256:",auth_digest,flush=True)
         # Use the proven exact-original stop adapter and its explicit receipt.
         # ManualGates is the same concrete drain/writer verifier as backup;
         # the local confirmation above is independently scoped to activation.
@@ -152,7 +157,8 @@ def main():
                 mount=m["nas_mount"].NasMount()
                 with mount.mount("ro") as remote:
                     mount.assert_mount(remote,"ro")
-                    m["first_capture"].capacity(remote,m["first_capture"].allowance(record))
+                    space=os.statvfs(remote)
+                    need(space.f_bavail*space.f_frsize>=m["first_capture"].allowance(record),"Insufficient NAS planning capacity")
                 def native_dump(path):
                     held()
                     local.native_dump(adapter.ids["db"],record["database"],path,work/"native-dump.log")
@@ -261,6 +267,65 @@ def main():
             except Exception:
                 print("HOLD: Ingress status unverified; immediate operator review required",flush=True)
             raise
+
+
+def resume_original(args,work,a,s,lib,old,epoch,env,m,write,read):
+    """Only pre-replacement recovery; never remove containers or revert SQL."""
+    t=m["active_target"];sc=m["service_control"];mg=m["manual_gates"];local=m["capture_local"]
+    m["bound_run"].private(work)
+    need(isinstance(args.receipt_sha256,str) and re.fullmatch("[0-9a-f]{64}",args.receipt_sha256),"Supply independently recorded activation receipt hash")
+    record=read("predecessor.json");base=read("baseline.json")
+    need(sc.record_id(record)==s["OLD_RECORD"] and s["digest"](base)==BASELINE and old["configure"](epoch,env,m)==record,"Predecessor recovery identity changed")
+    journal=work/"journal"
+    m["bound_run"].private(journal)
+    phases=sorted(p.name for p in journal.iterdir())
+    need(any(x.endswith("-HOLD_ATTEMPTED") for x in phases)
+         and not any(any(k in x for k in ("CREATE_","METADATA_","PATCH_","REOPEN_","PUBLIC_RESUMED")) for x in phases),"Replacement or write attempt exists; separate recovery review required")
+    need(not any((work/(n+".id")).exists() for n in t.APPS)
+         and not (work/"successor.json").exists()
+         and not os.path.lexists(work/"original-recovery"),"Prior recovery or replacement exists")
+    ids={n:v["id"] for n,v in record["services"].items()}
+    wa=m["websocket_authorization"]
+    auth=wa.WebsocketAuthorization(work,ACTIVATION,s["OLD_RECORD"],ids["websocket"],args.receipt_sha256)
+    auth.verify_historical(s["OLD_RECORD"],ids["websocket"])
+    stopped=tuple(n for n in reversed(t.APPS) if not s["container"](t,ids[n])["State"]["Running"])
+    need(t.probe(stopped,"inactive")==record,"Original runtime not in exact held state")
+    need(set(t.docker("ps","-aq","--no-trunc").splitlines())==set(base["fixed"])|{ids[n] for n in t.APPS},"Unexpected recovery objects")
+    need(all(s["fixed"](s["container"](t,cid))==v for cid,v in base["fixed"].items()),"Retained data or history changed")
+    for n in t.APPS:
+        o=s["container"](t,ids[n]);prior=base["old_apps"][n]
+        need(o["State"]["StartedAt"]==prior["started"] and s["profile"](o,t.NET)==prior["profile"],"Original runtime profile changed")
+        if n not in stopped:
+            m["verified_lifecycle"].snapshot(ids[n],n,record)
+    mg.quiet_snapshot(record)
+    env["confirm"]("APPROVE ORIGINAL APPLICATION RESUME "+ACTIVATION+"; NO REPLACEMENT OR DB RESTORE; NO OTHER USERS OR WRITERS")
+    need(t.probe(stopped,"inactive")==record,"Held identity changed")
+    end=datetime.now(timezone.utc)+timedelta(minutes=30)
+    ops=mg.ManualGates(record,auth,env["HOST"],mg.SCOPE,"Explicit original application resume before replacement",end)
+    gates=m["bound_run"].BoundGates(record,auth,ops)
+    adapter=m["verified_lifecycle"].VerifiedLifecycle(record,gates)
+    adapter.stopped=stopped
+    rec=m["hold_resume"].Journal(work/"original-recovery")
+    rec.mark("ORIGINAL_RESUME_ATTEMPTED")
+    try:
+        adapter.assert_held(ids,stopped)
+        for n in t.APPS:
+            if n not in adapter.stopped:
+                continue
+            rec.mark("START_"+n.upper()+"_ATTEMPTED")
+            adapter.start_app(m["hold_resume"].start_plan(ids,n),ids[n])
+            adapter.assert_held(ids,adapter.stopped)
+            rec.mark("START_"+n.upper()+"_PASS")
+        adapter.assert_ready(ids)
+        rec.mark("REOPEN_ATTEMPTED")
+        adapter.open_ingress()
+        adapter.assert_public(ids)
+        rec.mark("PUBLIC_RESUMED")
+        write("ORIGINAL_RESUMED",b"original runtime resumed before replacement; no database restoration\n")
+        print("PASS: Exact original application resumed without replacement or database restore",flush=True)
+    except BaseException:
+        adapter.hold_on_failure()
+        raise
 
 if __name__=="__main__":
     try:
