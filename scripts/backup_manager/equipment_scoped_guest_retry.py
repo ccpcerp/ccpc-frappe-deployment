@@ -157,9 +157,9 @@ def main():
     need(len(old)==cp["bytes"] and len(old)<=128*1024**2
          and hashlib.sha256(old).hexdigest()==cp["sha256"],"Prior checkpoint digest mismatch")
     def stable(b):
-        lines=b.splitlines(keepends=True)
-        need(lines and re.fullmatch(rb"-- Dump completed on [0-9-]+ [0-9:]+\r?\n?",lines[-1]),"Missing exact dump completion footer")
-        return b"".join(lines[:-1])
+        footer=re.search(rb"(?m)^-- Dump completed on [0-9]{4}-[0-9]{2}-[0-9]{2} +[0-9]{1,2}:[0-9]{2}:[0-9]{2}\r?\n?\Z",b)
+        need(footer is not None,"Missing exact dump completion footer")
+        return b[:footer.start()]
     need(stable(old)==stable(dump),"Database differs from original checkpoint; preserve")
     write(WORK/"checkpoint-compare.json",json.dumps({"original_sha256":cp["sha256"],"normalized_sha256":hashlib.sha256(stable(dump)).hexdigest()},sort_keys=True).encode())
     print("PASS: Existing checkpoint verified and entire native dump unchanged",flush=True)
