@@ -7,6 +7,7 @@ import unittest
 import equipment_activation_admission as admission
 import equipment_activation_execute as execute
 import equipment_activation_native as native
+import equipment_activation_import_native as import_native
 import equipment_activation_runtime as runtime
 import equipment_successor_identity as successor
 
@@ -110,6 +111,28 @@ class ActivationReview(unittest.TestCase):
         self.assertFalse(runtime.start_profile_equivalent(p,dict(q,aliases=[]),before,after))
         self.assertFalse(runtime.start_profile_equivalent(p,q,before,dict(after,Privileged=True)))
         self.assertFalse(runtime.start_profile_equivalent(p,q,before,dict(after,OomKillDisable=True)))
+
+    def test_production_import_native_scope(self):
+        source=import_native.PROBE
+        tree=ast.parse(source)
+        compile(tree,"production-import-native","exec")
+        self.assertIn('mode in ("check","apply","verify")',source)
+        self.assertNotIn('CCPC-INVALID-DEPARTMENT-REHEARSAL',source)
+        self.assertNotIn('insert(rows[0])',source)
+        self.assertIn('db.sql("SET SESSION TRANSACTION READ ONLY")',source)
+        self.assertIn('db.sql("SET SESSION TRANSACTION READ WRITE")',source)
+        self.assertIn('with patch.object(db,"commit",side_effect=refuse_commit)',source)
+        self.assertIn('need(count==1998',source)
+        self.assertIn('need(len(original)==2',source)
+        self.assertIn('need(len(found)==113',source)
+        self.assertIn('socket.gethostbyname(c.db_host)==sys.argv[3]',source)
+        self.assertIn('follow_engine==engines',source)
+        self.assertIn('doc.insert()',source)
+        self.assertNotIn('ignore_permissions',source)
+        commits=[node for node in ast.walk(tree) if isinstance(node,ast.Call)
+                 and isinstance(node.func,ast.Attribute) and node.func.attr=="commit"]
+        self.assertEqual(len(commits),1)
+        self.assertIn("Fresh duplicate batch admission refused",source)
 
     def test_activation_scope(self):
         self.assertRegex(execute.ACTIVATION,r"^[0-9a-f]{32}$")
