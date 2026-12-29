@@ -282,7 +282,7 @@ try:
     need(db.sql("SELECT @@tx_read_only")[0][0]==1,"Read-only session not established")
     need(not any(v for k,v in c.items() if k.startswith("ccpc_intercompany_")),"Billing activation present")
     print("NATIVE SITE AND READ ONLY DB SESSION: PASS",flush=True)
-    source=Path("../apps/ccpcerp/ccpc_erp/doctype/equipment_registry/equipment_registry.json").read_bytes()
+    source=Path("/home/frappe/frappe-bench/apps/ccpcerp/ccpcerp/ccpc_erp/doctype/equipment_registry/equipment_registry.json").read_bytes()
     blob=hashlib.sha1(("blob "+str(len(source))+chr(0)).encode()+source).hexdigest()
     print("EQUIPMENT SOURCE BLOB:",blob,flush=True)
     print("EQUIPMENT SOURCE:",{"956fc17244eca20c50ef093170822e48e7c933a9":"OLD RELEASE",
