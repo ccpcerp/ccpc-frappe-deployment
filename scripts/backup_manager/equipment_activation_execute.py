@@ -16,7 +16,7 @@ import sys
 
 PINS={"admission":"5106dfdf8c4009177c96c17df0dd6c726c2fb14c",
       "successor":"c524acd017f294fb925aa69e2cb0d633fcf8c10c",
-      "runtime":"1314892a1acfe255d8d0bf39148ef7f2a2999b8b",
+      "runtime":"9557f805d97234b0e40b293e601a2235db16cd5e",
       "native":"dc9294de26390e374588933cdf05fb39797adf8d"}
 BASELINE="a3df13c68fcea944cfb4841d18ed2c15455ea541e55a8f1e3e98388a8265b1bb"
 ACTIVATION="a9f2c30d6b0847e3a1c54e729d8b6f10"
