@@ -1,6 +1,6 @@
-"""Pinned native Frappe probes derived from actual offline PASS. Library only.
-Activation caller must establish exact candidate container, exclusive ingress hold,
-current recoverable checkpoint and protected full SQL parity; no direct CLI.
+"""Native Frappe probes derived from actual offline PASS. Library only.
+Caller must establish exact candidate, exclusive ingress hold and recoverable checkpoint.
+Separate metadata and patch calls permit durable attempt records before either commit.
 """
 
 METADATA=r"""
@@ -153,6 +153,124 @@ try:
     print("ATTEMPT: Three metadata flags commit",flush=True)
     db.commit()
     print("PASS: Three exact import flags and effective named user rights",flush=True)
+    print("PASS: Scoped metadata commit accepted",flush=True)
+except Exception as e:
+    print("STOP: "+(str(e) if type(e) is RuntimeError else type(e).__name__),flush=True)
+    raise
+finally:
+    if getattr(frappe.local,"db",None):
+        frappe.db.rollback()
+    frappe.destroy()
+"""
+
+PATCH=r"""
+import hashlib
+import inspect
+import json
+import os
+import socket
+import sys
+from pathlib import Path
+from unittest.mock import patch
+import frappe
+from frappe.utils import logger
+if os.environ.get("FRAPPE_STREAM_LOGGING")!="1" or logger.stream_logging!="1":
+    raise RuntimeError("Native stream logging not enabled")
+
+DT="Equipment Registry"
+PATCH="ccpcerp.patches.v1_0.create_department_accounting_dimension"
+def need(ok,msg):
+    if not ok:
+        raise RuntimeError(msg)
+def blob(path):
+    b=Path(path).read_bytes()
+    return hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()
+def fail(*a,**kw):
+    raise RuntimeError("Unexpected Department repair mutation")
+def normalize(x):
+    return json.loads(json.dumps(x,default=str,sort_keys=True))
+
+frappe.init(site="ccpcerp.local",sites_path=".")
+try:
+    c=frappe.conf
+    need(c.db_name==sys.argv[1] and c.db_host=="phase1-db" and socket.gethostbyname(c.db_host)==sys.argv[2]
+         and c.redis_cache=="redis://phase1-cache:6379" and c.redis_queue==c.redis_socketio=="redis://phase1-queue:6379"
+         and c.pause_scheduler==c.disable_scheduler==1 and not any(v for k,v in c.items() if k.startswith("ccpc_intercompany_")),"Wrong production configuration")
+    frappe.connect()
+    frappe.set_user("Administrator")
+    db=frappe.db
+    need(db.sql("SELECT DATABASE()")[0][0]==c.db_name,"Wrong site database")
+    root=Path("../apps/ccpcerp")
+    for name,h in {
+        "ccpcerp/ccpc_erp/doctype/equipment_registry/equipment_registry.json":"b9ff26b8de5f665b97db552f58f0e72e2dee6ce8",
+        "ccpcerp/setup.py":"98f99219c095a41bcba5a23c8ecb2ec2f4e4ab0b",
+        "ccpcerp/patches.txt":"61db5e7615d2369ce144a036f7ba5be2e078498a",
+        "ccpcerp/patches/v1_0/create_department_accounting_dimension.py":"983ca3ea184ab781d201a3c84433883a89a70e9b"
+    }.items():
+        need(blob(root/name)==h,"Candidate source mismatch")
+    from ccpcerp.setup import ensure_equipment_import_permission
+    from ccpcerp.patches.v1_0 import create_department_accounting_dimension as repair
+    from frappe.modules import patch_handler
+    from frappe.utils.background_jobs import get_queue
+    def queues():
+        return {n:tuple(sorted(get_queue(n).job_ids)) for n in ("short","default","long")}
+    def dimension():
+        targets=sorted(set(repair.get_doctypes_with_dimensions()))
+        need(len(targets)==53 and repair._existing_dimension() is not None
+             and repair._missing_fields(targets)==[] and "department" in repair.get_accounting_dimensions()
+             and repair._budget_options().count("Department")==1,"Department metadata incomplete")
+    def manager(rows):
+        m=[r for r in rows if r.role=="System Manager" and r.permlevel==0 and not r.if_owner]
+        need(len(m)==1 and all(m[0].get(k) for k in ("read","create","write"))
+             and not any(r.get("import") for r in rows if r.name!=m[0].name),"Unexpected permission inventory")
+        return m[0]
+    def perms(dt):
+        return frappe.get_all(dt,filters={"parent":DT},fields=["*"],order_by="name")
+    def users():
+        return [u for u in frappe.get_all("User",filters={"enabled":1,"user_type":"System User"},pluck="name") if u not in ("Administrator","Guest")]
+    def access():
+        frappe.local.role_permissions.clear()
+        return {u:{k:bool(frappe.has_permission(DT,k,user=u,throw=False)) for k in ("read","create","write","import","delete","export")} for u in users()}
+    tables=("Equipment Registry","Company","Department","CCPC Section","Account","Warehouse","Item","Stock Entry",
+        "Stock Ledger Entry","GL Entry","Sales Invoice","Purchase Invoice","File","User","Has Role","User Permission",
+        "Role","Custom Field","Property Setter","DocType","DocField","DocPerm","Custom DocPerm","Accounting Dimension",
+        "Accounting Dimension Detail","Patch Log")
+    def snapshot():
+        result={}
+        for t in tables:
+            need(db.table_exists(t),"Protected table absent")
+            result[t]=normalize(db.sql("SELECT * FROM "+chr(96)+"tab"+t+chr(96)+" ORDER BY name",as_dict=True))
+        return result
+    def schema():
+        return normalize([db.sql("SELECT TABLE_NAME,COLUMN_NAME,ORDINAL_POSITION,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT,EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME,ORDINAL_POSITION"),db.sql("SELECT TABLE_NAME,INDEX_NAME,NON_UNIQUE,SEQ_IN_INDEX,COLUMN_NAME,SUB_PART,INDEX_TYPE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME,INDEX_NAME,SEQ_IN_INDEX")])
+    def transaction_mode(read_only):
+        # Frappe rollback() starts another transaction using the CURRENT
+        # default. Switch the default, then roll back again to start fresh.
+        # No writes are allowed before either transition.
+        need(not frappe.flags.read_only,"Unexpected framework read-only flag")
+        db.rollback()
+        db.sql("SET SESSION TRANSACTION "+("READ ONLY" if read_only else "READ WRITE"))
+        db.rollback()
+        need(db.sql("SELECT @@session.tx_read_only")[0][0]==int(read_only),"Transaction default mismatch")
+        need(db.sql("SELECT @@session.in_transaction")[0][0]==1,"Fresh transaction missing")
+    transaction_mode(True)
+    need(frappe.get_meta(DT,cached=False).allow_import and db.count("Property Setter",{"doc_type":DT,"property":"allow_import"})==0,"Unexpected updated metadata")
+    std,custom=perms("DocPerm"),perms("Custom DocPerm")
+    sm,cm=manager(std),manager(custom)
+    need(len(custom)==11 and sm.get("import") and cm.get("import"),"Unexpected updated import permissions")
+    need(db.count(DT)==2 and db.count("Company")==4 and db.count("Department")==53,"Production counts changed")
+    dimension()
+    need(patch_handler.get_patches_from_app("ccpcerp",patch_handler.PatchType.post_model_sync).count(PATCH)==1
+         and PATCH not in patch_handler.get_patches_from_app("ccpcerp",patch_handler.PatchType.pre_model_sync)
+         and not db.count("Patch Log",{"patch":PATCH}),"Unexpected Department patch history")
+    expected=snapshot()
+    columns=schema()
+    queued=queues()
+    after=access()
+    need(len(after)==6 and sum("System Manager" in frappe.get_roles(u) for u in after)==1
+         and all(v["import"]==("System Manager" in frappe.get_roles(u)) for u,v in after.items()),"Unexpected named permissions")
+    transaction_mode(False)
+    need(snapshot()==expected and schema()==columns and queues()==queued and access()==after,"Prepatch baseline changed")
     # The dimension was independently verified complete. Fence creation and
     # repair entry points; native handler must record actual no-op completion.
     print("ATTEMPT: Authentic native patch registration",flush=True)
@@ -166,7 +284,7 @@ try:
     need(final==expected and schema()==columns and queues()==queued and access()==after,"Unexpected post-patch change")
     need(patch_handler.run_single(patchmodule=PATCH) and db.count("Patch Log",{"patch":PATCH})==1,"Repeated patch registration changed")
     print("PASS: Native Department patch recorded exactly once with no DDL",flush=True)
-    print("PASS: Scoped candidate metadata and authentic patch accepted",flush=True)
+    print("PASS: Scoped authentic patch accepted",flush=True)
 except Exception as e:
     print("STOP: "+(str(e) if type(e) is RuntimeError else type(e).__name__),flush=True)
     raise
