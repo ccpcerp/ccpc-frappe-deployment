@@ -58,13 +58,17 @@ def main():
             cid=run(*opts,oldimage,*commands[n]);created.append(cid);run("start",cid)
             o=inspect(cid)
             base["addresses"][n]=o["NetworkSettings"]["Networks"][net]["IPAddress"]
-            base["old_apps"][n]={"id":cid,"profile":successor.profile(o,net),"started":o["State"]["StartedAt"]}
+            base["old_apps"][n]={"id":cid,"profile":successor.profile(o,net),"started":o["State"]["StartedAt"],"host":o["HostConfig"]}
         for n in reversed(runtime.APPS):
             run("stop","--time","2",base["old_apps"][n]["id"])
         new={}
         for n in runtime.APPS:
             cid=run(*runtime.launch_plan(t,scope,base,n));created.append(cid);new[n]=cid
             got=successor.replacement(t,n,inspect(cid),base,cid,False)
+            old_host=base["old_apps"][n]["host"]
+            new_host=inspect(cid)["HostConfig"]
+            if old_host!=new_host:
+                print("SYNTHETIC HOSTCONFIG DIFFERENCES:",json.dumps({k:[old_host.get(k),new_host.get(k)] for k in sorted(set(old_host)|set(new_host)) if old_host.get(k)!=new_host.get(k)},sort_keys=True),flush=True)
             assert got["host_sha256"]==base["old_apps"][n]["profile"]["host_sha256"],"Actual HostConfig differs"
             run("start",cid)
             assert successor.replacement(t,n,inspect(cid),base,cid,True)==got
