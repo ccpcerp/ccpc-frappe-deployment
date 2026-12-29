@@ -18,7 +18,7 @@ import time
 LAUNCHER=Path("/home/gani/.ccpc-equipment-media-I97ypn7j/media.py")
 LAUNCHER_BLOB="2028dc46734d23e2bf750b0452bcff4f94c5418b"
 SERIAL=Path("/home/gani/ccpc-restore-labs/ccpc-prod-rehearsal-20261202/runtime-equipment-4a049a62/serial.sock")
-SOURCE_BLOB="fef7449686c816bb1d6d232de8f9575f555c81f7"
+SOURCE_BLOB="da37d2db5d31fb57349381ba36eea8b7554cb9ca"
 
 def need(ok,msg):
     if not ok:
