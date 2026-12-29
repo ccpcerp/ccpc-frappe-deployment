@@ -76,7 +76,8 @@ def main():
             if after!=got:
                 print("SYNTHETIC START PROFILE DIFFERENCES:",json.dumps({k:[got.get(k),after.get(k)] for k in sorted(set(got)|set(after)) if got.get(k)!=after.get(k)},sort_keys=True),flush=True)
                 print("SYNTHETIC START HOSTCONFIG DIFFERENCES:",json.dumps({k:[new_host.get(k),started["HostConfig"].get(k)] for k in sorted(set(new_host)|set(started["HostConfig"])) if new_host.get(k)!=started["HostConfig"].get(k)},sort_keys=True),flush=True)
-            assert after==got
+            assert runtime.start_profile_equivalent(got,after,new_host,started["HostConfig"])
+            assert successor.replacement(t,n,inspect(cid),base,cid,True)==after
         active=json.loads(run("network","inspect",net))[0]["Containers"]
         assert set(active)==set(new.values())
         for n in runtime.APPS:
