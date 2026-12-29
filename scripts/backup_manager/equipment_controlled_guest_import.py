@@ -252,6 +252,7 @@ def main():
     probe("apply")
     need(dump("tabEquipment Registry","tabDocument Follow")==protected,"Unrelated database data changed")
     probe("verify")
+    need(dump("tabEquipment Registry","tabDocument Follow")==protected,"Unrelated database data changed after verification")
     verify_runtime()
     write(WORK/"PASS",b"exact private 111 record guest import and native reconciliation verified\n")
     print("PASS: All 32 containers and unrelated database tables preserved",flush=True)
@@ -304,7 +305,8 @@ try:
     need(hashlib.sha1(b"blob "+str(len(source)).encode()+b"\0"+source).hexdigest()=="b9ff26b8de5f665b97db552f58f0e72e2dee6ce8","Wrong candidate source")
     need(frappe.get_meta(DT,cached=False).allow_import and db.count("Department")==53 and db.count("Company")==4
          and db.count("Patch Log",{"patch":"ccpcerp.patches.v1_0.create_department_accounting_dimension","skipped":0})==1,"Accepted metadata changed")
-    need(db.sql("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s",(TABLE,))==(("InnoDB",),),"Nontransactional equipment table")
+    engines=db.sql("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s",(TABLE,))
+    need(len(engines)==1 and engines[0][0]=="InnoDB","Nontransactional equipment table")
     col=db.sql("SELECT CHARACTER_SET_NAME,COLLATION_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s AND COLUMN_NAME='equipment_number'",(TABLE,))
     need(len(col)==1 and all(re.fullmatch("[A-Za-z0-9_]+",v or "") for v in col[0]),"Invalid collation")
     charset,collation=col[0]
@@ -332,7 +334,7 @@ try:
     def follows():
         return db.sql("SELECT * FROM "+chr(96)+"tabDocument Follow"+chr(96)+" ORDER BY name",as_dict=True)
     def schema_state():
-        return ident(db.sql("SELECT TABLE_NAME,COLUMN_NAME,ORDINAL_POSITION,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT,EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME,ORDINAL_POSITION"))
+        return ident([db.sql("SELECT TABLE_NAME,COLUMN_NAME,ORDINAL_POSITION,COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT,EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME,ORDINAL_POSITION"),db.sql("SELECT TABLE_NAME,INDEX_NAME,NON_UNIQUE,SEQ_IN_INDEX,COLUMN_NAME,SUB_PART,INDEX_TYPE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() ORDER BY TABLE_NAME,INDEX_NAME,SEQ_IN_INDEX")])
     def compare_records(records):
         found={r.name:r for r in records}
         need(len(found)==113 and set(tags)<=set(found),"Wrong final equipment inventory")
