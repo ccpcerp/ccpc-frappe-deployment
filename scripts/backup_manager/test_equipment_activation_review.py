@@ -101,6 +101,16 @@ class ActivationReview(unittest.TestCase):
             self.assertFalse(runtime.equivalent_host_config(original,changed))
         self.assertFalse(runtime.equivalent_host_config(original,{k:v for k,v in candidate.items() if k!="OomKillDisable"}))
 
+    def test_start_profile_equivalence_only(self):
+        before={"OomKillDisable":False,"Privileged":False}
+        after=dict(before,OomKillDisable=None)
+        p={"host_sha256":"before","aliases":["phase1-backend"],"mounts":["sites","logs"]}
+        q=dict(p,host_sha256="after")
+        self.assertTrue(runtime.start_profile_equivalent(p,q,before,after))
+        self.assertFalse(runtime.start_profile_equivalent(p,dict(q,aliases=[]),before,after))
+        self.assertFalse(runtime.start_profile_equivalent(p,q,before,dict(after,Privileged=True)))
+        self.assertFalse(runtime.start_profile_equivalent(p,q,before,dict(after,OomKillDisable=True)))
+
     def test_activation_scope(self):
         self.assertRegex(execute.ACTIVATION,r"^[0-9a-f]{32}$")
         self.assertIn("FRESH NAS BACKUP IF NEEDED",execute.CONFIRM)
