@@ -28,3 +28,46 @@ Technical private acceptance of the tested scenario is complete. Do not repeat t
 ## Next independently releasable business priority
 
 Existing draft [PR 48](https://github.com/ccpcerp/ccpcerp/pull/48) exact head `e7882b2f80e55b8b94bc6edfb13ed0381a335a90` remains open and unmerged, base `8b05ebe6d71e57eea7e4c401b93dc9ab57e417e2`. Three commits/six files add Equipment Registry System Manager import metadata/reconciliation and native Department dimension repair without intercompany billing changes. Prior evidence: actual private full batch 111/111 and 1998/1998 field matches, six failure/retry cases, 17 retained DEVELOPMENT records and existing-site combined candidate acceptance (PR body). No production equipment collisions or current source identity verified by this billing test. Next review independently scoped production admission and current private import manifest/specification disposition, fresh backup/independent restore, actual existing metadata and collision classification, then separately authorized deployment/import. No equipment release action yet. Preventive maintenance is separate. Phase 4 automatic boot remains parallel, not installed.
+
+
+## December 30 continuation — business release readiness while server access is unavailable
+
+The owner directed resumption of GitHub-side billing development while the independently scoped Equipment Registry production activation/import waits for December 31. Retain all accepted A/B1/B2/B3 receipts. No live server operation, financial posting, source switch, merge, or actual production activation is implied.
+
+Rechecked hosted run 52249654685 (job success) and branch comparison: `fix/intercompany-correction-scoped-mapping-2026-12-28` is one commit ahead of frozen DEVELOPMENT `cf03e734be2b307249a0a15bd85a088f3d7b9777`, only `ccpcerp/ccpc_erp/intercompany_correction_drafts.py` changed (90 additions, 5 deletions). Preserve exact accepted candidate `502e017371ac51e924649388861c3fc6cf15e94c`. Compared with Equipment PR48 head `e7882b2f80e55b8b94bc6edfb13ed0381a335a90`, the billing branch is 91 commits ahead, zero behind, with 31 changed files including return workflows, billing DocTypes, page, stock integration and hooks. This is a separate application release, not a one-file upgrade from PRODUCTION; do not deploy or merge it with the Equipment release by default.
+
+### Proposed first live scope, subject to Finance and owner approval
+
+Historical D4 readiness (Dec26) found all 12 directional internal-party/account mappings pass; only CCPC↔RMC had dual-Company billing-role grants, and CCPC→RMC was the strongest proposed first direction. Dec28 actual copied-data preflight found one named Stockroom user, zero dual-Company Stockroom review actors, four preparation actors, one effective signed Expense group, two signed effective Center Departments, six requesting leaf Departments, 19 explicit Moving Average source Items, zero matching recharge UOMs and eight issuer leaf warehouses. These are historical DEVELOPMENT/copy observations, not current PRODUCTION facts. Do not widen permission or configure all company pairs to make a test pass.
+
+| Required gate | Evidence before live enablement |
+| --- | --- |
+| Direction | Owner/Finance chooses CCPC issuing → RMC requesting or another explicitly reviewed direction; reverse direction is separate. |
+| Tax | Finance confirms actual invoice tax treatment and any withholding or other required adjustments. The candidate asserts zero tax and no advances/payments/discount adjustments in its bounded scenario. If actual treatment differs, develop and test the required native tax workflow before any live posting; never disable a legitimate tax rule to fit the candidate. |
+| Valuation | Source stock issue at recorded Moving Average issue value, verified signed/effective issuer expense and Department-only center mapping, exact frozen source evidence, not today's rate. |
+| Stockroom | Authorized named Stockroom actor with explicit both-company grants, independent requesting/issuing workflow actors and eligible departments/warehouse. Previously missing; use least scope, not blanket company access. |
+| Billing roles | Distinct enabled named preparer and Finance checker, explicit roles and both-Company grants, no ordinary invoice permission bypass or stockroom/billing role conflict. Reconfirm on actual target. |
+| Recharge masters | Finance-approved enabled nonstock item(s) and matching stock UOM. For multiple UOMs, explicit mapping to distinct recharge items. Existing test-UOM candidates not approved for live use. |
+| Month close | Use actual ended billing month and signed period evidence; no server-clock changes. December 2026 cannot be independently approved until the actual site date is after December 31. A closed calendar month alone does not establish eligible unclaimed sources or accounting period readiness. |
+| Historical October batch | Existing CCPC→RMC approved legacy batch with both invoice links and no new digest remains excluded. Inspect actual invoice/GL/PLE/source claim state separately, no retrofitted approvals, deletion or rebilling. |
+| Release | Review exact full diff from current admitted production source, unique-index collision and schema prerequisites, recovery checkpoint, isolated existing-site upgrade evidence, separately approve deployment and narrowly scoped live activation. |
+
+### Source review: independent configuration gates
+
+At the accepted candidate, review pairs are separate for the issue path, monthly batch, independent approval, invoice draft and posting, correction request/draft/posting, and Desk UI. Exact keys verified in source:
+
+- `ccpc_intercompany_issue_review_pairs`
+- `ccpc_intercompany_batch_review_pairs`
+- `ccpc_intercompany_approval_review_pairs`
+- `ccpc_intercompany_invoice_draft_review_pairs`
+- `ccpc_intercompany_invoice_post_review_pairs`
+- `ccpc_intercompany_correction_review_pairs`
+- `ccpc_intercompany_correction_draft_review_pairs`
+- `ccpc_intercompany_correction_post_review_pairs`
+- `ccpc_intercompany_ui_review_pairs`
+
+Each is default-deny absent an explicitly matching directed pair, as checked in the corresponding service; UI visibility alone is not write authority. Recharge settings `ccpc_intercompany_recharge_review_item` and `ccpc_intercompany_recharge_review_items_by_uom` are mutually exclusive when using the UOM mapping; every source UOM must be covered, with distinct items for distinct UOMs. This is a source reference, not an activation configuration or operator command. Do not turn on keys before actual acceptance and separate authorization.
+
+### Next decision
+
+The release-critical question that can be resolved without server access is the intended Finance tax/withholding treatment for the first real intercompany material recharge. Do not assume a zero-tax policy from synthetic tests, PHP currency or the relationship between companies. Keep the Equipment release untouched. If actual policy fits the accepted scope, proceed to current live read-only readiness and candidate release review when access returns. If it does not, implement/test only the missing financial behavior against that approved policy using synthetic hosted data before live enablement. No further repeat of accepted synthetic scenarios merely to increase test counts.
