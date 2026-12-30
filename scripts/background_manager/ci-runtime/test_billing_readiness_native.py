@@ -63,6 +63,15 @@ def fixture():
     connect()
     require(set(frappe.get_installed_apps()) == {"frappe", "erpnext", "ccpcerp"},
             "Exact candidate installation incomplete")
+    # Reuse the native setup-wizard reference initialization already accepted
+    # by the historical DEVELOPMENT upgrade fixture. These are synthetic
+    # runner-local masters, not live Company or warehouse changes.
+    from erpnext.setup.setup_wizard.operations.install_fixtures import get_preset_records
+    for preset in get_preset_records("Philippines"):
+        if preset.get("doctype") in ("Warehouse Type", "Stock Entry Type"):
+            if not frappe.db.exists(preset["doctype"], preset["name"]):
+                frappe.get_doc(preset).insert()
+    require(frappe.db.exists("Warehouse Type", "Transit"), "Missing native Transit preset")
     companies = []
     for name, abbr in (("CI Readiness Issuer", "CIRI"), ("CI Readiness Buyer", "CIRB")):
         companies.append(frappe.get_doc(dict(doctype="Company", company_name=name, abbr=abbr,
