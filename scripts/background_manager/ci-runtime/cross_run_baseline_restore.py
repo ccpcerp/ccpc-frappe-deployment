@@ -180,6 +180,21 @@ finally:
                 need(result.returncode==0 and "CCPC_CROSS_RUNTIME_PASS" in result.stdout.splitlines(),"Native runtime probe failed")
                 need(sql("SELECT COUNT(*) FROM "+quote("tabUser"),DATABASES[1])=="0","Second database mutated")
                 print("PASS: actual cross-run Frappe accounts, HTTP authentication, Redis and executed background job; second database unchanged",flush=True)
+                if os.environ.get("CCPC_BILLING_READINESS_NATIVE_REVIEW") == "1":
+                    # Focused native readiness, no repeated invoice/return lifecycle.
+                    probe=Path(os.environ["CCPC_UPGRADE_PROBE"]).with_name("test_billing_readiness_native.py")
+                    review_env=dict(child)
+                    review_env.pop("CI_DB_ROOT_PASSWORD",None)
+                    result=subprocess.run([str(bench/"env/bin/python"),"-B",str(probe)],
+                        cwd=sites,env=review_env,capture_output=True,text=True,timeout=600)
+                    print("\n".join(line for line in result.stdout.splitlines() if line.startswith(("CCPC_READINESS_","CCPC_BILLING_READINESS_NATIVE_"))),flush=True)
+                    if result.returncode:
+                        print("Readiness synthetic fixture error:",result.stderr[-3500:],flush=True)
+                    need(result.returncode==0 and "CCPC_BILLING_READINESS_NATIVE_PASS" in result.stdout.splitlines(),
+                         "Native billing readiness failed")
+                    need(snapshot(DATABASES[1])==second,"Readiness changed independent control")
+                    print("CCPC_BILLING_READINESS_ISOLATION_PASS: independent control unchanged",flush=True)
+                    return
                 if os.environ.get("CCPC_HISTORICAL_DEV_REVIEW") == "1":
                     # Targeted additional coverage only: reuse reconstructed seed,
                     # independent control, and native runtime initialization.
