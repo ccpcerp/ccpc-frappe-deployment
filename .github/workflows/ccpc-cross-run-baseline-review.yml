@@ -7,7 +7,9 @@ on:
         default: false
   push:
     branches: [review/production-background-processing-2026-12-11]
-    paths: [.github/workflows/ccpc-cross-run-baseline-review.yml]
+    paths:
+      - .github/workflows/ccpc-cross-run-baseline-review.yml
+      - scripts/background_manager/ci-runtime/test_billing_readiness_native.py
 permissions:
   contents: read
   actions: read
@@ -353,7 +355,7 @@ jobs:
           "$BENCH_DIR/env/bin/python" -m pip install --timeout 20 --retries 1 playwright==1.56.0
           "$BENCH_DIR/env/bin/python" -m playwright install chromium
 
-      - name: Verify selected historical direct upgrade or full native regression
+      - name: Verify focused native readiness, historical upgrade or full regression
         env:
           CCPC_CI_DB_ID: ${{ job.services.mariadb.id }}
           CCPC_BROWSER_PROBE: ${{ github.workspace }}/scripts/background_manager/ci-runtime/test_withdrawal_returns_browser.py
