@@ -22,6 +22,8 @@ jobs:
       # This push review targets the earlier historical source gap only.
       # Same-run fallback callers retain the accepted full regression path.
       CCPC_HISTORICAL_DEV_REVIEW: ${{ github.event_name == 'push' && !inputs.same_run_fallback && '1' || '0' }}
+      # Focused push-only native readiness; reusable fallback retains its existing behavior.
+      CCPC_BILLING_READINESS_NATIVE_REVIEW: ${{ github.event_name == 'push' && !inputs.same_run_fallback && '1' || '0' }}
       CCPC_CORRECTION_FINAL_REVIEW: configuration-drift
       CCPC_ORDINARY_ACCOUNTING_REVIEW: '1'
       CCPC_POPULATED_MIGRATION_REVIEW: '1'
@@ -309,14 +311,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          pin=bf7cad04de0d21703fa2d92108604a2a12b02672
+          if [[ "$CCPC_BILLING_READINESS_NATIVE_REVIEW" == 1 ]]; then
+            pin=502e017371ac51e924649388861c3fc6cf15e94c
+          fi
           dir="$RUNNER_TEMP/ccpc-background-pinned-sources/ccpcerp"
           git init --quiet "$dir"
-          git -C "$dir" fetch --quiet --no-tags --depth=1 https://github.com/ccpcerp/ccpcerp.git bf7cad04de0d21703fa2d92108604a2a12b02672
+          git -C "$dir" fetch --quiet --no-tags --depth=1 https://github.com/ccpcerp/ccpcerp.git "$pin"
           git -C "$dir" switch --quiet --create ci-candidate FETCH_HEAD
-          test "$(git -C "$dir" rev-parse HEAD)" = bf7cad04de0d21703fa2d92108604a2a12b02672
+          test "$(git -C "$dir" rev-parse HEAD)" = "$pin"
           cd "$BENCH_DIR"
           bench get-app --skip-assets --branch ci-candidate ccpcerp "file://$dir"
-          test "$(git -C apps/ccpcerp rev-parse HEAD)" = bf7cad04de0d21703fa2d92108604a2a12b02672
+          test "$(git -C apps/ccpcerp rev-parse HEAD)" = "$pin"
           echo "PASS: exact CCPC application source installed in disposable Bench"
 
       - name: Verify Withdrawal Slip return dialog JavaScript
