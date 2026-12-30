@@ -31,7 +31,7 @@ def native_item_reader(frappe, *, expected_site, expected_db):
     session_user = frappe.session.user
 
     def guard():
-        _need(frappe.local.site == expected_site and frappe.db is expected_db
+        _need(frappe.local.site == expected_site and frappe.local.db is expected_db
               and frappe.session.user == session_user, "Native context changed")
 
     guard()
@@ -65,7 +65,7 @@ def review_admitted_snapshot(frappe, *, expected_site, expected_identity,
     """
     _need(_exact(expected_site) and frappe.local.site == expected_site,
           "Expected native site mismatch")
-    db = frappe.db
+    db = frappe.local.db
     actor = frappe.session.user
     _need(_exact(actor), "Initialized native session required")
     reader = native_item_reader(frappe, expected_site=expected_site, expected_db=db)
@@ -74,7 +74,7 @@ def review_admitted_snapshot(frappe, *, expected_site, expected_identity,
                                   intended_item_codes=intended_item_codes,
                                   approved_by_uom=approved_by_uom,
                                   item_can_read=reader)
-    _need(frappe.local.site == expected_site and frappe.db is db
+    _need(frappe.local.site == expected_site and frappe.local.db is db
           and frappe.session.user == actor, "Native context changed")
     # Do not promote a cache-backed decision to actual live acceptance.
     result["native_permission_observation"] = True
