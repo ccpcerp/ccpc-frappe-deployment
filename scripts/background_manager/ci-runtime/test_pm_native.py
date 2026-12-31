@@ -1,5 +1,6 @@
 """Hosted-only real Frappe/MariaDB PM service probe on synthetic masters."""
 from datetime import timedelta
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -9,7 +10,7 @@ import frappe
 
 SITE = "ci-cross.localhost"
 DB = "ci_ccpc_cross_run_a"
-PIN = "9d72c4957d6f3573de0b36800a8b516607f27fcc"
+PIN = "e28d74db537808f79af1149bf0f0e115fb48cd18"
 PLANNER = "ci-pm-planner@example.invalid"
 WORKER = "ci-pm-worker@example.invalid"
 
@@ -82,6 +83,10 @@ def fixture():
                         equipment_description="Synthetic PM equipment " + str(i),
                         company=company, department=departments[0 if i < 4 else 1],
                         status="Active")).insert().name for i in range(5)]
+    require(frappe.db.exists("Role", "Lubrication Personnel"), "Missing PM role definition")
+    page = frappe.get_doc("Page", "ccpc-lubrication")
+    require({r.role for r in page.roles} == {"Maintenance Supervisor", "Lubrication Personnel"},
+            "Unexpected PM Page role restrictions")
     roles = ("Maintenance Supervisor", "Lubrication Personnel")
     for role in roles:
         if not frappe.db.exists("Role", role):
@@ -111,7 +116,7 @@ def fixture():
 
 
 def run():
-    from ccpcerp.ccpc_erp import pm_service as service
+    from ccpcerp.ccpc_erp import pm_service as service, pm_api as api
     from ccpcerp.ccpc_erp.pm_worklist import due_worklist
     from ccpcerp.ccpc_erp.pm_print import render_worklist
 
@@ -200,6 +205,29 @@ def run():
         finally:
             frappe.db.rollback()
 
+    # Exercise real Frappe endpoint functions and request argument transport;
+    # this is not an HTTP session/CSRF or browser test.
+    api_args = dict(company=company, department=departments[0], category="Greasing",
+                    through=today.isoformat(), include_overdue="true")
+    require(api.list_scopes() == [], "UI unexpectedly enabled")
+    rejects(lambda: api.get_worklist(**api_args), frappe.PermissionError)
+    frappe.conf.ccpc_pm_ui_review_scopes = [[company, departments[0]], [company, departments[1]]]
+    require(api.list_scopes() == [dict(company=company, department=departments[0])],
+            "Scope list leaked another Department")
+    require(len(api.get_worklist(**api_args)["rows"]) == 4, "API due list mismatch")
+    require("DUE FOR GREASING" in api.print_worklist(**api_args), "API print mismatch")
+    rejects(lambda: api.get_worklist(**dict(api_args, department=departments[1])), frappe.PermissionError)
+    write_args = dict(company=company, department=departments[0], category="Greasing",
+                      rows=json.dumps(selected))
+    rejects(lambda: api.save_completions(**dict(write_args, rows="not JSON")), frappe.ValidationError)
+    rejects(lambda: api.save_completions(**dict(write_args, rows=json.dumps(
+        [dict(selected[0], recorded_by="other")]))), frappe.ValidationError)
+    frappe.set_user(PLANNER)
+    rejects(lambda: api.save_completions(**write_args), frappe.PermissionError)
+    frappe.set_user(WORKER)
+    require(snapshot() == baseline, "API denials changed PM records")
+    print("CCPC_PM_NATIVE_API_SCOPE_PASS", flush=True)
+
     require(check_reports(4) == set(keys), "Initial departmental due list mismatch")
     print("CCPC_PM_NATIVE_WORKLIST_BEFORE_PASS", flush=True)
 
@@ -224,7 +252,7 @@ def run():
             "Native completion pair missing")
     frappe.db.rollback()
     require(snapshot() == baseline, "Service committed independently")
-    result = complete()
+    result = api.save_completions(**write_args)
     frappe.db.commit()
     for row_in in selected:
         key = row_in["schedule"]
@@ -244,6 +272,8 @@ def run():
                 "Unselected task changed")
     after = snapshot()
     rejects(complete, ValueError)
+    rejects(lambda: api.save_completions(**write_args), frappe.ValidationError)
+    print("CCPC_PM_NATIVE_API_SAVE_REPLAY_PASS", flush=True)
     require(snapshot() == after, "Replay changed history")
     print("CCPC_PM_NATIVE_COMPLETION_AND_REPLAY_PASS", flush=True)
     require(check_reports(2) == set(keys[2:]), "Completed rows did not leave the due list")
