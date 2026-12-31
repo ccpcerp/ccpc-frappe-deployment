@@ -9,7 +9,7 @@ import frappe
 
 SITE = "ci-cross.localhost"
 DB = "ci_ccpc_cross_run_a"
-PIN = "a328a086def2496c2e4d00fb9cec3eaac2941456"
+PIN = "9d72c4957d6f3573de0b36800a8b516607f27fcc"
 PLANNER = "ci-pm-planner@example.invalid"
 WORKER = "ci-pm-worker@example.invalid"
 
@@ -112,6 +112,8 @@ def fixture():
 
 def run():
     from ccpcerp.ccpc_erp import pm_service as service
+    from ccpcerp.ccpc_erp.pm_worklist import due_worklist
+    from ccpcerp.ccpc_erp.pm_print import render_worklist
 
     company, departments, equipment = fixture()
     before_business = protected()
@@ -162,6 +164,45 @@ def run():
     require(snapshot() == baseline, "Rejected PM operation changed data")
     print("CCPC_PM_NATIVE_PERMISSION_PASS", flush=True)
 
+    def report(category="Greasing", dept=departments[0], overdue=True):
+        return due_worklist(company=company, department=dept, category=category,
+                            through=today, start=today, include_overdue=overdue)
+
+    def check_reports(expected_greasing):
+        # A real read-only MariaDB transaction; native permissions may use caches.
+        frappe.db.rollback()
+        frappe.db.sql("START TRANSACTION READ ONLY")
+        try:
+            before = snapshot()
+            grease = report()
+            require(len(grease["rows"]) == expected_greasing
+                    and all(r["category"] == "Greasing" and r["overdue"] for r in grease["rows"]),
+                    "Unexpected greasing worklist")
+            require(not report(overdue=False)["rows"], "Overdue filter failed")
+            require(report()["rows"] == grease["rows"], "Repeat report changed rows")
+            for category in ("Change Oil", "Motor Greasing"):
+                data = report(category)
+                require(len(data["rows"]) == 1 and data["rows"][0]["category"] == category,
+                        "Category isolation failed")
+                html = render_worklist(data)
+                require("DUE FOR " + category.upper() in html
+                        and "Supervisor / Date" in html and "Actual completion date" in html
+                        and "Cycle 1 / Rev 1" in html and "@page{size:A4 landscape" in html,
+                        "Printable report contract failed")
+            if grease["rows"]:
+                test = dict(grease, rows=[dict(grease["rows"][0], equipment_description="<script>bad</script>")])
+                html = render_worklist(test)
+                require("<script>" not in html and "&lt;script&gt;" in html,
+                        "Print escaping failed")
+            rejects(lambda: report(dept=departments[1]), frappe.PermissionError)
+            require(snapshot() == before, "Report modified PM records")
+            return {r["schedule"] for r in grease["rows"]}
+        finally:
+            frappe.db.rollback()
+
+    require(check_reports(4) == set(keys), "Initial departmental due list mismatch")
+    print("CCPC_PM_NATIVE_WORKLIST_BEFORE_PASS", flush=True)
+
     # Exercise actual writes and rollback after a later row has been written.
     original = service._save_schedule
     calls = []
@@ -205,6 +246,9 @@ def run():
     rejects(complete, ValueError)
     require(snapshot() == after, "Replay changed history")
     print("CCPC_PM_NATIVE_COMPLETION_AND_REPLAY_PASS", flush=True)
+    require(check_reports(2) == set(keys[2:]), "Completed rows did not leave the due list")
+    require(snapshot() == after, "Post-completion report changed records")
+    print("CCPC_PM_NATIVE_WORKLIST_AFTER_AND_PRINT_PASS", flush=True)
 
     frappe.set_user("Administrator")
     doc = frappe.get_doc("CCPC PM Schedule", keys[0])
