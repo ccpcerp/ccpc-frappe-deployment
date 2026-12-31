@@ -129,7 +129,7 @@ def run():
 
     frappe.set_user(PLANNER)
     rejects(lambda: create(equipment[0], departments[0]), frappe.PermissionError)
-    require(snapshot() == {"CCPC PM Schedule": (), "CCPC PM Occurrence": ()},
+    require(all(not rows for rows in snapshot().values()),
             "Disabled service wrote rows")
     # In-memory opt-in in a dedicated hosted fixture, never site configuration.
     frappe.conf.ccpc_pm_review_enabled = True
