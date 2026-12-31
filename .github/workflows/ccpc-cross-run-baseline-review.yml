@@ -9,7 +9,7 @@ on:
     branches: [review/production-background-processing-2026-12-11]
     paths:
       - .github/workflows/ccpc-cross-run-baseline-review.yml
-      - scripts/background_manager/ci-runtime/test_billing_readiness_native.py
+      - scripts/background_manager/ci-runtime/test_pm_native.py
 permissions:
   contents: read
   actions: read
@@ -24,8 +24,9 @@ jobs:
       # This push review targets the earlier historical source gap only.
       # Same-run fallback callers retain the accepted full regression path.
       CCPC_HISTORICAL_DEV_REVIEW: ${{ github.event_name == 'push' && !inputs.same_run_fallback && '1' || '0' }}
-      # Focused push-only native readiness; reusable fallback retains its existing behavior.
-      CCPC_BILLING_READINESS_NATIVE_REVIEW: ${{ github.event_name == 'push' && !inputs.same_run_fallback && '1' || '0' }}
+      # Focused PM push review; reusable fallback retains its existing behavior.
+      CCPC_BILLING_READINESS_NATIVE_REVIEW: '0'
+      CCPC_PM_NATIVE_REVIEW: ${{ github.event_name == 'push' && !inputs.same_run_fallback && '1' || '0' }}
       CCPC_CORRECTION_FINAL_REVIEW: configuration-drift
       CCPC_ORDINARY_ACCOUNTING_REVIEW: '1'
       CCPC_POPULATED_MIGRATION_REVIEW: '1'
@@ -314,7 +315,9 @@ jobs:
         run: |
           set -euo pipefail
           pin=bf7cad04de0d21703fa2d92108604a2a12b02672
-          if [[ "$CCPC_BILLING_READINESS_NATIVE_REVIEW" == 1 ]]; then
+          if [[ "$CCPC_PM_NATIVE_REVIEW" == 1 ]]; then
+            pin=a328a086def2496c2e4d00fb9cec3eaac2941456
+          elif [[ "$CCPC_BILLING_READINESS_NATIVE_REVIEW" == 1 ]]; then
             pin=502e017371ac51e924649388861c3fc6cf15e94c
           fi
           dir="$RUNNER_TEMP/ccpc-background-pinned-sources/ccpcerp"
