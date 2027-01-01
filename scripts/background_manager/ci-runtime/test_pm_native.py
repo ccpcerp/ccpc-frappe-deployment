@@ -584,6 +584,47 @@ def run():
     require(snapshot()==identity_baseline and protected()==business_baseline,
             "Identity probe failed to preserve records")
     print("CCPC_PM_NATIVE_EQUIPMENT_IDENTITY_GUARD_PASS", flush=True)
+
+    # Extend the same synthetic fixture for a real authenticated Desk review.
+    # Keep two independent due tasks on one equipment and one on another.
+    from test_pm_browser import review as browser_review
+    frappe.conf.ccpc_pm_review_enabled = True
+    frappe.conf.ccpc_pm_ui_review_scopes = [[company, departments[0]]]
+    frappe.set_user(PLANNER)
+    browser_key = setup(dict(details, equipment=equipment[2], maintenance_point="Browser bearing",
+                             planned_quantity=12.5))
+    browser_other = setup(dict(details, equipment=equipment[3],
+                               maintenance_point="Browser separate bearing", planned_quantity=5))
+    frappe.db.commit()
+    frappe.set_user("Administrator")
+    frappe.conf.ccpc_pm_review_enabled = False
+    frappe.conf.pop("ccpc_pm_ui_review_scopes", None)
+    browser_business = protected()
+    before_other = frappe.db.sql(
+        "SELECT * FROM `tabCCPC PM Schedule` WHERE name<>%s ORDER BY name", (browser_key,))
+    before_history = frappe.db.sql("SELECT * FROM `tabCCPC PM Occurrence` ORDER BY name")
+    before_count = frappe.db.count("CCPC PM Schedule")
+    saved = browser_review(company=company, departments=departments, equipment=equipment,
+                           worker_user=WORKER, planner_user=PLANNER,
+                           selected_schedule=browser_key, untouched_schedules=[extra,browser_other],
+                           today=today, reconnect=connect)
+    require(len(saved)==1 and saved[0]["schedule"]==browser_key,
+            "Native browser saved unexpected activities")
+    occurrence = saved[0]["occurrence"]
+    require(frappe.db.count("CCPC PM Schedule")==before_count
+            and frappe.db.count("CCPC PM Occurrence")==len(before_history)+1
+            and frappe.db.sql("SELECT * FROM `tabCCPC PM Schedule` WHERE name<>%s ORDER BY name",
+                              (browser_key,))==before_other
+            and frappe.db.sql("SELECT * FROM `tabCCPC PM Occurrence` WHERE name<>%s ORDER BY name",
+                              (occurrence,))==before_history,
+            "Browser completion altered unselected schedules or existing history")
+    require(frappe.db.get_value("CCPC PM Schedule",browser_key,"occurrence_sequence")==2
+            and frappe.db.get_value("CCPC PM Schedule",browser_key,"next_due")==today+timedelta(days=30)
+            and frappe.db.get_value("CCPC PM Occurrence",occurrence,"recorded_by")==WORKER
+            and frappe.db.get_value("CCPC PM Occurrence",occurrence,"schedule")==browser_key
+            and protected()==browser_business,
+            "Browser completion failed exact schedule/history/business preservation")
+    print("CCPC_PM_NATIVE_BROWSER_DATABASE_PASS", flush=True)
     print("CCPC_PM_NATIVE_PASS", flush=True)
 
 
