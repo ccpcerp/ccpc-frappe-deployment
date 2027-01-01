@@ -3,6 +3,7 @@
 Synthetic populated site, exact old business columns, existing grants,
 configuration and patch inventory. No production target or release switch.
 """
+from collections import Counter, defaultdict
 import hashlib
 import json
 import os
@@ -68,6 +69,52 @@ def configuration():
     return hashlib.sha256((Path(SITE)/"site_config.json").read_bytes()).hexdigest()
 
 
+# Only standard UI metadata children may be regenerated. User, Role Profile,
+# custom metadata and all other parents remain exact, including audit fields.
+METADATA_PARENT_TYPES = {"Page", "Report", "Workspace", "Workspace Sidebar", "Desktop Icon"}
+GENERATED_FIELDS = {"name", "creation", "modified", "modified_by", "owner"}
+
+
+def role_groups(rows, columns):
+    groups = defaultdict(list)
+    for row in rows:
+        key = tuple(row[columns.index(k)] for k in ("parenttype", "parent", "parentfield"))
+        groups[key].append(row)
+    return groups
+
+
+def role_compare(before, after, columns, *, control=False, allowed=()):
+    """Compare all effective role fields and allow only proven metadata refreshes."""
+    a,b = role_groups(before,columns),role_groups(after,columns)
+    changed=[]
+    failures=[]
+    indexes=[i for i,k in enumerate(columns) if k not in GENERATED_FIELDS]
+    for key in sorted(set(a)|set(b),key=str):
+        old,new=a.get(key,[]),b.get(key,[])
+        if old==new:
+            continue
+        stable = Counter(tuple(row[i] for i in indexes) for row in old)==Counter(tuple(row[i] for i in indexes) for row in new)
+        # Log only synthetic fixture metadata identifiers and counts, not rows.
+        print("CCPC_PM_ROLE_DIFF:",json.dumps(dict(parenttype=key[0],
+              parent=key[1],parentfield=key[2],before=len(old),after=len(new),
+              non_generated_fields_equal=stable,control=control)),flush=True)
+        # Confirm the parent is standard, not a custom UI access definition.
+        standard=False
+        if key[0] in METADATA_PARENT_TYPES and key[2]=="roles":
+            field = {"Page":"standard","Report":"is_standard","Workspace":"public",
+                     "Workspace Sidebar":"standard","Desktop Icon":"standard"}[key[0]]
+            # Only Page/Report explicitly declare source-standard via Yes/No;
+            # for other parent kinds require an explicit standard flag.
+            if key[0]!="Workspace" and frappe.db.has_column(key[0],field):
+                standard=frappe.db.get_value(key[0],key[1],field) in ("Yes",1,True)
+        if stable and standard and (control or key in allowed):
+            changed.append(key)
+        else:
+            failures.append(key)
+    need(not failures,"Unapproved existing role row difference: "+str(len(failures))+" parent group(s)")
+    return changed
+
+
 def seed(path):
     from frappe.installer import install_app
     from frappe.migrate import SiteMigration
@@ -125,8 +172,26 @@ def seed(path):
     need(flt(frappe.db.get_value("Bin",{"item_code":item,"warehouse":warehouse},"stock_value"),2)==1250,
          "Synthetic stock valuation mismatch")
     columns=inventory()
-    data=dict(columns=columns,rows=capture(columns),roles=roles(),config=configuration(),
-              equipment=eq,company=company,department=dept)
+    first_rows=capture(columns)
+    first_roles=roles()
+    first_config=configuration()
+    frappe.db.rollback()
+    # Same exact old version, with native sync/hooks unchanged. Do not infer
+    # that a candidate-specific difference is routine just because it is metadata.
+    SiteMigration(skip_failing=False,skip_search_index=True,skip_fixtures=False).run(None)
+    connect()
+    need(inventory()==columns,"Old-pin repeat changed protected columns")
+    second_rows=capture(columns)
+    allowed_refresh=role_compare(first_rows["Has Role"],second_rows["Has Role"],
+                                 columns["Has Role"],control=True)
+    for dt in columns:
+        if dt!="Has Role":
+            need(first_rows[dt]==second_rows[dt],"Old-pin repeat changed protected rows: "+dt)
+    need(roles()==first_roles and configuration()==first_config,
+         "Old-pin repeat changed Role or configuration")
+    print("CCPC_PM_MIGRATION_OLD_REPEAT_PASS: exact user grants and source-standard role metadata refresh groups="+str(len(allowed_refresh)),flush=True)
+    data=dict(columns=columns,rows=second_rows,roles=roles(),config=configuration(),
+              allowed_refresh=allowed_refresh,equipment=eq,company=company,department=dept)
     frappe.db.rollback()
     fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
     with os.fdopen(fd,"w") as stream:
@@ -157,8 +222,8 @@ def migrate(path):
                 need(len(additions)==2 and {row[columns.index("role")] for row in additions}
                      =={"Maintenance Supervisor",ROLE},
                      "Unexpected new PM Page role definitions")
-                need([row for row in after[dt] if not is_pm_page(row)]==rows,
-                     "Existing non-PM Page or user role records changed")
+                role_compare(rows,[row for row in after[dt] if not is_pm_page(row)],columns,
+                             allowed={tuple(k) for k in data["allowed_refresh"]})
                 continue
             need(after[dt]==rows,"Protected existing rows changed: "+dt)
         need(roles()==data["roles"],"Existing Role records changed")
