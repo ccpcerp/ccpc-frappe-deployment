@@ -1,0 +1,259 @@
+"""Hosted synthetic Operational Asset registration and movement acceptance."""
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import subprocess
+import threading
+import time
+from unittest.mock import patch
+
+import frappe
+
+SITE = "ci-cross.localhost"
+DB = "ci_ccpc_cross_run_a"
+PIN = "124c853b838dfcde40709868ad54e0299b3ccf7a"
+USERS = ("ci-operational-a@example.invalid", "ci-operational-b@example.invalid")
+UNIT = "CCPC Operational Asset"
+LEDGER = "Equipment Asset Assignment"
+PROTECTED = ("Asset", "Company", "Department", "Equipment Registry", "Work Request",
+             "Job Order", "Stock Entry", "Stock Entry Detail", "Stock Ledger Entry",
+             "GL Entry", "Bin", "Sales Invoice", "Purchase Invoice",
+             "CCPC PM Schedule", "CCPC PM Occurrence", "CCPC Aircon Schedule",
+             "CCPC Aircon Occurrence", "User Permission", "Has Role", "Custom DocPerm")
+
+
+def need(ok, message):
+    if not ok:
+        raise AssertionError(message)
+
+
+def connect():
+    frappe.init(SITE, sites_path=".")
+    frappe.connect()
+    need(frappe.conf.db_name == DB and frappe.conf.db_host == "127.0.0.1"
+         and frappe.db.sql("SELECT DATABASE()")[0][0] == DB, "Wrong synthetic site")
+    need(frappe.conf.pause_scheduler and frappe.conf.disable_scheduler, "Scheduler not held")
+    need(not any(v for k,v in frappe.conf.items() if k.startswith(
+        ("ccpc_pm_", "ccpc_aircon_", "ccpc_intercompany_", "ccpc_operational_asset_"))),
+        "Unexpected persistent opt-in")
+    frappe.set_user("Administrator")
+
+
+def activate(company, actor=USERS[0]):
+    frappe.conf.ccpc_operational_asset_review_enabled = True
+    frappe.conf.ccpc_operational_asset_review_scopes = [[u, company] for u in USERS]
+    frappe.set_user(actor)
+
+
+def capture(tables):
+    return {dt: frappe.db.sql("SELECT * FROM `tab" + dt + "` ORDER BY name") for dt in tables}
+
+
+def reject(action, expected, message):
+    try:
+        action()
+    except expected as exc:
+        need(message in str(exc), "Unexpected rejection: "+str(exc))
+    else:
+        raise AssertionError("Unexpected successful operation")
+
+
+def fixture():
+    from frappe.installer import install_app
+    from erpnext.setup.setup_wizard.operations.install_fixtures import get_preset_records
+    need(set(frappe.get_installed_apps()) == {"frappe","erpnext"}, "Fresh seed required")
+    need(frappe.db.count("Company")==0 and frappe.db.count("Item")==0, "Nonempty business seed")
+    install_app("ccpcerp")
+    frappe.db.commit()
+    frappe.destroy()
+    connect()
+    for preset in get_preset_records("Philippines"):
+        if preset.get("doctype") in ("Warehouse Type","Stock Entry Type") and not frappe.db.exists(preset["doctype"],preset["name"]):
+            frappe.get_doc(preset).insert()
+    company=frappe.get_doc(dict(doctype="Company",company_name="CI Operational Plant",abbr="CIOP",
+        default_currency="PHP",country="Philippines",create_chart_of_accounts_based_on="Standard Template",
+        chart_of_accounts="Standard")).insert().name
+    depts=[frappe.get_doc(dict(doctype="Department",department_name="CI OP Area "+suffix,
+           company=company,is_group=0)).insert().name for suffix in ("A","B")]
+    eq=[frappe.get_doc(dict(doctype="Equipment Registry",equipment_number="CI-OP-"+str(i),
+        equipment_description="Synthetic operational position",company=company,department=depts[i%2],
+        physical_location="Synthetic building",status="Active")).insert().name for i in range(4)]
+    for actor in USERS:
+        frappe.get_doc(dict(doctype="User",email=actor,first_name="Synthetic assignment reviewer",
+             enabled=1,user_type="System User",send_welcome_email=0,
+             roles=[dict(role="System Manager")])).insert()
+        for kind,values in (("Company",[company]),("Department",depts)):
+            for value in values:
+                frappe.get_doc(dict(doctype="User Permission",user=actor,allow=kind,for_value=value,
+                                    apply_to_all_doctypes=1)).insert()
+    frappe.db.commit()
+    for actor in USERS:
+        frappe.clear_cache(user=actor)
+    frappe.db.rollback()
+    return company,eq
+
+
+def install(eq, unit, slot):
+    return dict(equipment=eq,operational_asset=unit,component_position=slot)
+
+
+def concurrent(company, eq, unit, commit_first):
+    """Observe a competing locking statement before releasing the first request."""
+    from ccpcerp.ccpc_erp import operational_assignment_service as service
+    ready,started,release,finished=[threading.Event() for _ in range(4)]
+    ids={}
+    def worker(index):
+        try:
+            connect()
+            activate(company, USERS[index])
+            frappe.db.sql("SET SESSION innodb_lock_wait_timeout=25")
+            ids[index]=int(frappe.db.sql("SELECT CONNECTION_ID()")[0][0])
+            if index:
+                started.set()
+            try:
+                result=service.apply_movement(company=company,close=[],
+                    install=[install(eq[index],unit,"Race motor")],reason="Synthetic concurrent install")
+            except ValueError as exc:
+                need(index==1 and "Physical asset has an overlapping assignment" in str(exc),
+                     "Unexpected concurrency denial")
+                frappe.db.rollback()
+                return "duplicate",None
+            if index==0:
+                ready.set()
+                need(release.wait(35),"Hold timed out")
+                if not commit_first:
+                    frappe.db.rollback()
+                    return "rollback",None
+            frappe.db.commit()
+            return "commit",result["installed"][0]
+        finally:
+            if index:
+                finished.set()
+            if getattr(frappe.local,"db",None):
+                frappe.db.rollback()
+            frappe.destroy()
+    frappe.db.rollback()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a=pool.submit(worker,0)
+        try:
+            need(ready.wait(25),"First installation did not reach hold")
+            b=pool.submit(worker,1)
+            need(started.wait(10) and ids[0]!=ids[1],"Independent connection missing")
+            deadline=time.monotonic()+12
+            seen=False
+            while time.monotonic()<deadline and not finished.is_set():
+                for proc in frappe.db.sql("SHOW FULL PROCESSLIST",as_dict=True):
+                    if int(proc.Id)==ids[1] and "FOR UPDATE" in str(proc.Info or "").upper() and int(proc.Time or 0)>=1:
+                        seen=True
+                        break
+                if seen:
+                    break
+                time.sleep(.1)
+            need(seen and not finished.is_set(),"No overlapping locking SQL observed")
+        finally:
+            release.set()
+        first,second=a.result(timeout=40),b.result(timeout=40)
+    frappe.db.rollback()
+    need(first[0]==("commit" if commit_first else "rollback")
+         and second[0]==("duplicate" if commit_first else "commit"),"Wrong concurrent result")
+    rows=frappe.get_all(LEDGER,filters={"operational_asset":unit},fields=["name","equipment","removed_on"])
+    need(len(rows)==1 and not rows[0].removed_on and rows[0].equipment==eq[0 if commit_first else 1],
+         "Concurrent movement produced unexpected history")
+
+
+def run():
+    from ccpcerp.ccpc_erp import operational_assignment_service as service
+    from ccpcerp.ccpc_erp.equipment_asset import get_current_equipment_asset
+    company,eq=fixture()
+    before=capture(PROTECTED)
+    def create(n):
+        return service.create_operational_asset(dict(asset_id=n,company=company,equipment_type="Motor"))
+    frappe.set_user(USERS[0])
+    reject(lambda:create("CI-OP-DENIED"),frappe.PermissionError,"review is disabled")
+    activate(company)
+    ids=["CI-OP-U"+str(i) for i in range(7)]
+    for n in ids:
+        need(create(n)==n,"Identity mismatch")
+    need(frappe.db.count(UNIT)==len(ids),"Wrong operational master count")
+    need(all(not r.native_asset and not r.serial_number for r in frappe.get_all(
+        UNIT,fields=["native_asset","serial_number"])),"Invented optional identity information")
+    reject(lambda:create(ids[0]),frappe.ValidationError,"ID already exists")
+    frappe.db.commit()
+    print("CCPC_OP_NATIVE_VALUATION_FREE_PASS",flush=True)
+    def move(close, rows):
+        return service.apply_movement(company=company,close=close,install=rows,reason="Synthetic movement")
+    result=move([], [install(eq[0],ids[0],"Drive Motor"),install(eq[0],ids[1],"Oil Pump"),
+                     install(eq[1],ids[2],"Drive Motor")])
+    first,pump,other=[frappe.db.get_value(LEDGER,{"operational_asset":n},"name") for n in ids[:3]]
+    need(len(result["installed"])==3 and frappe.db.count(LEDGER)==3,"Wrong initial occupancy")
+    need(get_current_equipment_asset(eq[0])==(None,None),"Legacy helper chose arbitrary component")
+    frappe.db.commit()
+    state=capture((UNIT,LEDGER))
+    reject(lambda:move([], [install(eq[2],ids[0],"Spare motor")]),ValueError,"Physical asset")
+    reject(lambda:move([], [install(eq[0],ids[3],"DRIVE MOTOR")]),ValueError,"Component position")
+    need(capture((UNIT,LEDGER))==state,"Rejected operation changed history")
+    print("CCPC_OP_NATIVE_MULTIPLE_COMPONENTS_PASS",flush=True)
+    # Actual first closure and first insert succeed before injected second insert fails.
+    original=service.write
+    inserts=[]
+    def fail_second(doc,**kwargs):
+        if doc.doctype==LEDGER and kwargs["insert"]:
+            inserts.append(doc.operational_asset)
+            if len(inserts)==2:
+                raise RuntimeError("Synthetic second installation fault")
+        return original(doc,**kwargs)
+    time.sleep(.05)
+    with patch.object(service,"write",side_effect=fail_second):
+        reject(lambda:move([first,other],[install(eq[0],ids[2],"Drive Motor"),
+            install(eq[1],ids[0],"Drive Motor")]),RuntimeError,"second installation fault")
+    need(len(inserts)==2 and capture((UNIT,LEDGER))==state,"Failed swap left partial state")
+    print("CCPC_OP_NATIVE_SWAP_ROLLBACK_PASS",flush=True)
+    swapped=move([first,other],[install(eq[0],ids[2],"Drive Motor"),install(eq[1],ids[0],"Drive Motor")])
+    need(len(swapped["closed"])==len(swapped["installed"])==2,"Incomplete swap")
+    need(frappe.db.count(LEDGER)==5 and not frappe.db.get_value(LEDGER,pump,"removed_on"),
+         "Unrelated pump changed")
+    for old,new in ((first,ids[0]),(other,ids[2])):
+        successor=frappe.db.get_value(LEDGER,{"operational_asset":new,"name":["in",swapped["installed"]]},
+                                     ["installed_on","equipment"],as_dict=True)
+        need(frappe.db.get_value(LEDGER,old,"removed_on")==successor.installed_on,"Movement interval gap")
+    stable=capture((UNIT,LEDGER))
+    reject(lambda:move([first],[]),frappe.ValidationError,"already closed")
+    need(capture((UNIT,LEDGER))==stable,"Stale closure changed history")
+    frappe.db.commit()
+    print("CCPC_OP_NATIVE_ATOMIC_SWAP_PASS",flush=True)
+    time.sleep(.05)
+    current=frappe.db.get_value(LEDGER,{"operational_asset":ids[2],"name":["in",swapped["installed"]]},"name")
+    replacement=move([current],[install(eq[0],ids[3],"Drive Motor")])
+    need(frappe.db.count(LEDGER)==6 and len(replacement["installed"])==1
+         and not frappe.db.get_value(LEDGER,pump,"removed_on"),"Replacement changed unrelated components")
+    frappe.db.commit()
+    print("CCPC_OP_NATIVE_REPLACEMENT_PASS",flush=True)
+    concurrent(company,eq[2:4],ids[4],True)
+    print("CCPC_OP_NATIVE_CONCURRENT_DUPLICATE_PASS",flush=True)
+    # Separate slot name for second independent race; remove first committed
+    # assignment through the genuine service before reusing its destination.
+    race=frappe.db.get_value(LEDGER,{"operational_asset":ids[4]},"name")
+    move([race],[])
+    frappe.db.commit()
+    concurrent(company,eq[2:4],ids[5],False)
+    print("CCPC_OP_NATIVE_CONCURRENT_ROLLBACK_PASS",flush=True)
+    need(capture(PROTECTED)==before,"Protected records changed")
+    need(frappe.db.count("Asset")==0,"Unexpected financial Asset created")
+    print("CCPC_OP_NATIVE_PROTECTED_PASS",flush=True)
+    print("CCPC_OP_NATIVE_PASS",flush=True)
+
+
+if __name__=="__main__":
+    need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
+         and os.environ.get("GITHUB_REPOSITORY")=="ccpcerp/ccpc-frappe-deployment"
+         and os.environ.get("GITHUB_REF")=="refs/heads/review/production-background-processing-2026-12-11"
+         and os.environ.get("CCPC_OPERATIONAL_NATIVE_REVIEW")=="1","Hosted review only")
+    need(Path.cwd()==Path(os.environ["BENCH_DIR"]).resolve()/"sites","Wrong working path")
+    need(subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip()==PIN,
+         "Wrong application pin")
+    connect()
+    try:
+        run()
+    finally:
+        frappe.db.rollback()
+        frappe.destroy()
