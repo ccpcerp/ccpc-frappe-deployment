@@ -10,7 +10,7 @@ import frappe
 
 SITE = "ci-cross.localhost"
 DB = "ci_ccpc_cross_run_a"
-PIN = "e28d74db537808f79af1149bf0f0e115fb48cd18"
+PIN = "2d0376cd9ec50cce3df35cc8814550fb1a5def90"
 PLANNER = "ci-pm-planner@example.invalid"
 WORKER = "ci-pm-worker@example.invalid"
 
@@ -85,6 +85,7 @@ def fixture():
                         status="Active")).insert().name for i in range(5)]
     require(frappe.db.exists("Role", "Lubrication Personnel"), "Missing PM role definition")
     page = frappe.get_doc("Page", "ccpc-lubrication")
+    require(page.title == "Lubrication Management", "Wrong visible page title")
     require({r.role for r in page.roles} == {"Maintenance Supervisor", "Lubrication Personnel"},
             "Unexpected PM Page role restrictions")
     roles = ("Maintenance Supervisor", "Lubrication Personnel")
@@ -279,6 +280,50 @@ def run():
     require(check_reports(2) == set(keys[2:]), "Completed rows did not leave the due list")
     require(snapshot() == after, "Post-completion report changed records")
     print("CCPC_PM_NATIVE_WORKLIST_AFTER_AND_PRINT_PASS", flush=True)
+
+    from ccpcerp.ccpc_erp.pm_history import equipment_history
+    # Another actual category completion on the same equipment, not a copied log.
+    api.save_completions(company=company, department=departments[0], category="Change Oil",
+                         rows=json.dumps([row(other[0], today)]))
+    frappe.db.commit()
+    after = snapshot()
+    hargs = dict(equipment=equipment[0], company=company, department=departments[0])
+    frappe.db.rollback()
+    frappe.db.sql("START TRANSACTION READ ONLY")
+    try:
+        data = api.get_equipment_history(**hargs)
+        require(len(data["rows"]) == 2 and len(data["schedules"]) == 3,
+                "Equipment history count mismatch")
+        require({x["category"] for x in data["rows"]} == {"Greasing","Change Oil"},
+                "Equipment history category mismatch")
+        require(data["rows"][0]["completed_on"] == today.isoformat(),
+                "History chronological order mismatch")
+        grease = api.get_equipment_history(**hargs, category="Greasing")
+        require(len(grease["rows"]) == 1 and grease["rows"][0]["performed_by"] == WORKER
+                and grease["rows"][0]["original_due"] == first.isoformat(),
+                "History evidence mismatch")
+        require(not api.get_equipment_history(**hargs, category="Motor Greasing")["rows"],
+                "Unfinished activity leaked into history")
+        require(len(api.get_equipment_history(**dict(hargs,equipment=equipment[1]))["rows"]) == 1,
+                "Other equipment isolation failed")
+        require(not api.get_equipment_history(**dict(hargs,equipment=equipment[2]))["rows"],
+                "Unfinished equipment has false history")
+        require(len(api.get_equipment_history(**hargs,start=today.isoformat())["rows"]) == 1,
+                "History date filter mismatch")
+        first_page = equipment_history(**hargs, page_size=1)
+        require(first_page["next_cursor"] is not None, "Missing history cursor")
+        second_page = equipment_history(**hargs,page_size=1,**first_page["next_cursor"])
+        require(len(second_page["rows"]) == 1 and second_page["next_cursor"] is None
+                and first_page["rows"] + second_page["rows"] == data["rows"],
+                "History paging duplicated or lost rows")
+        rejects(lambda: api.get_equipment_history(**dict(hargs,equipment=equipment[4])),
+                frappe.PermissionError)
+        rejects(lambda: api.get_equipment_history(**dict(hargs,department=departments[1],equipment=equipment[4])),
+                frappe.PermissionError)
+        require(snapshot() == after, "History view changed PM records")
+        print("CCPC_PM_NATIVE_EQUIPMENT_HISTORY_PASS", flush=True)
+    finally:
+        frappe.db.rollback()
 
     frappe.set_user("Administrator")
     doc = frappe.get_doc("CCPC PM Schedule", keys[0])
