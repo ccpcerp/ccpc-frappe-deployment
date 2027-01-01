@@ -13,6 +13,7 @@ on:
       - scripts/background_manager/ci-runtime/test_pm_browser.py
       - scripts/background_manager/ci-runtime/test_pm_existing_site_upgrade.py
       - scripts/background_manager/ci-runtime/test_operational_assignment_native.py
+      - scripts/background_manager/ci-runtime/test_operational_existing_site_upgrade.py
 permissions:
   contents: read
   actions: read
@@ -31,7 +32,8 @@ jobs:
       CCPC_BILLING_READINESS_NATIVE_REVIEW: '0'
       CCPC_PM_NATIVE_REVIEW: '0'
       CCPC_PM_MIGRATION_REVIEW: '0'
-      CCPC_OPERATIONAL_NATIVE_REVIEW: ${{ github.event_name == 'push' && !inputs.same_run_fallback && '1' || '0' }}
+      CCPC_OPERATIONAL_NATIVE_REVIEW: '0'
+      CCPC_OPERATIONAL_MIGRATION_REVIEW: ${{ github.event_name == 'push' && !inputs.same_run_fallback && '1' || '0' }}
       CCPC_CORRECTION_FINAL_REVIEW: configuration-drift
       CCPC_ORDINARY_ACCOUNTING_REVIEW: '1'
       CCPC_POPULATED_MIGRATION_REVIEW: '1'
@@ -320,7 +322,7 @@ jobs:
         run: |
           set -euo pipefail
           pin=bf7cad04de0d21703fa2d92108604a2a12b02672
-          if [[ "$CCPC_OPERATIONAL_NATIVE_REVIEW" == 1 ]]; then
+          if [[ "$CCPC_OPERATIONAL_NATIVE_REVIEW" == 1 || "$CCPC_OPERATIONAL_MIGRATION_REVIEW" == 1 ]]; then
             pin=9cec31d744b58062dbba2d6695d8754bd318eaec
           elif [[ "$CCPC_PM_NATIVE_REVIEW" == 1 || "$CCPC_PM_MIGRATION_REVIEW" == 1 ]]; then
             pin=d8fb168d0cea5f48e7deb1eb0d947f14bc040487
