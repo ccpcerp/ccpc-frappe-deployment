@@ -11,6 +11,7 @@ on:
       - .github/workflows/ccpc-cross-run-baseline-review.yml
       - scripts/background_manager/ci-runtime/test_pm_native.py
       - scripts/background_manager/ci-runtime/test_pm_browser.py
+      - scripts/background_manager/ci-runtime/test_pm_existing_site_upgrade.py
 permissions:
   contents: read
   actions: read
@@ -27,7 +28,8 @@ jobs:
       CCPC_HISTORICAL_DEV_REVIEW: ${{ github.event_name == 'push' && !inputs.same_run_fallback && '1' || '0' }}
       # Focused PM push review; reusable fallback retains its existing behavior.
       CCPC_BILLING_READINESS_NATIVE_REVIEW: '0'
-      CCPC_PM_NATIVE_REVIEW: ${{ github.event_name == 'push' && !inputs.same_run_fallback && '1' || '0' }}
+      CCPC_PM_NATIVE_REVIEW: '0'
+      CCPC_PM_MIGRATION_REVIEW: ${{ github.event_name == 'push' && !inputs.same_run_fallback && '1' || '0' }}
       CCPC_CORRECTION_FINAL_REVIEW: configuration-drift
       CCPC_ORDINARY_ACCOUNTING_REVIEW: '1'
       CCPC_POPULATED_MIGRATION_REVIEW: '1'
@@ -316,7 +318,7 @@ jobs:
         run: |
           set -euo pipefail
           pin=bf7cad04de0d21703fa2d92108604a2a12b02672
-          if [[ "$CCPC_PM_NATIVE_REVIEW" == 1 ]]; then
+          if [[ "$CCPC_PM_NATIVE_REVIEW" == 1 || "$CCPC_PM_MIGRATION_REVIEW" == 1 ]]; then
             pin=d8fb168d0cea5f48e7deb1eb0d947f14bc040487
           elif [[ "$CCPC_BILLING_READINESS_NATIVE_REVIEW" == 1 ]]; then
             pin=502e017371ac51e924649388861c3fc6cf15e94c
