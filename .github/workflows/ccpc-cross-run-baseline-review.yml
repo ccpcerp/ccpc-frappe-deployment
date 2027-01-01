@@ -10,6 +10,7 @@ on:
     paths:
       - .github/workflows/ccpc-cross-run-baseline-review.yml
       - scripts/background_manager/ci-runtime/test_pm_native.py
+      - scripts/background_manager/ci-runtime/test_pm_browser.py
 permissions:
   contents: read
   actions: read
@@ -340,7 +341,7 @@ jobs:
           node scripts/background_manager/ci-runtime/test_withdrawal_return_dialogs.cjs "$script"
 
       - name: Compile real Frappe, ERPNext and CCPC Desk assets
-        if: env.CCPC_HISTORICAL_DEV_REVIEW != '1'
+        if: env.CCPC_HISTORICAL_DEV_REVIEW != '1' || env.CCPC_PM_NATIVE_REVIEW == '1'
         timeout-minutes: 12
         shell: bash
         run: |
@@ -350,7 +351,7 @@ jobs:
           test -s sites/assets/assets.json
 
       - name: Install bounded Chromium browser test dependencies
-        if: env.CCPC_HISTORICAL_DEV_REVIEW != '1'
+        if: env.CCPC_HISTORICAL_DEV_REVIEW != '1' || env.CCPC_PM_NATIVE_REVIEW == '1'
         timeout-minutes: 8
         shell: bash
         run: |
