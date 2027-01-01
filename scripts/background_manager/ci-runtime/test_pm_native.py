@@ -10,7 +10,7 @@ import frappe
 
 SITE = "ci-cross.localhost"
 DB = "ci_ccpc_cross_run_a"
-PIN = "2d0376cd9ec50cce3df35cc8814550fb1a5def90"
+PIN = "a1f3d5757caf31810d4d41fcbfd35eb5898c018a"
 PLANNER = "ci-pm-planner@example.invalid"
 WORKER = "ci-pm-worker@example.invalid"
 
@@ -122,6 +122,10 @@ def run():
     from ccpcerp.ccpc_erp.pm_print import render_worklist
 
     company, departments, equipment = fixture()
+    uom = "CI PM Gram"
+    if not frappe.db.exists("UOM", uom):
+        frappe.get_doc(dict(doctype="UOM", uom_name=uom, enabled=1)).insert()
+    frappe.db.commit()
     before_business = protected()
     today = service._today()
     first = today - timedelta(days=2)
@@ -141,7 +145,27 @@ def run():
             "Disabled service wrote rows")
     # In-memory opt-in in a dedicated hosted fixture, never site configuration.
     frappe.conf.ccpc_pm_review_enabled = True
-    keys = [create(eq, departments[0]) for eq in equipment[:4]]
+    frappe.conf.ccpc_pm_ui_review_scopes = [[company, departments[0]]]
+    details = dict(equipment=equipment[0], category="Greasing", maintenance_point="Drive bearing",
+                   task_description="Synthetic task", instruction_reference="Synthetic quantity record",
+                   first_due=first.isoformat(), earliest_completion=earliest.isoformat(),
+                   recurrence_mode="Completion Based", interval_count=30, interval_unit="Days",
+                   lubricant_specification="Synthetic specification", planned_quantity=12.5,
+                   quantity_uom=uom)
+    def setup(data=details):
+        return api.setup_schedule(company=company, department=departments[0], details=json.dumps(data))
+    empty = snapshot()
+    rejects(lambda: setup(dict(details, planned_quantity=None)), frappe.ValidationError)
+    rejects(lambda: setup(dict(details, planned_quantity=0)), frappe.ValidationError)
+    frappe.set_user(WORKER)
+    rejects(setup, frappe.PermissionError)
+    frappe.set_user(PLANNER)
+    require(snapshot() == empty, "Rejected setup wrote records")
+    key = setup()
+    rejects(setup, frappe.ValidationError)
+    keys = [key] + [create(eq, departments[0]) for eq in equipment[1:4]]
+    frappe.conf.pop("ccpc_pm_ui_review_scopes", None)
+    print("CCPC_PM_NATIVE_QUANTITY_SETUP_PASS", flush=True)
     other = [create(equipment[0], departments[0], "Change Oil", "Reservoir"),
              create(equipment[0], departments[0], "Motor Greasing", "Motor bearing"),
              create(equipment[4], departments[1])]
@@ -229,6 +253,15 @@ def run():
     require(snapshot() == baseline, "API denials changed PM records")
     print("CCPC_PM_NATIVE_API_SCOPE_PASS", flush=True)
 
+    quantity_report = api.get_worklist(**api_args)
+    configured = next(r for r in quantity_report["rows"] if r["schedule"] == keys[0])
+    require(float(configured["planned_quantity"]) == 12.5 and configured["quantity_uom"] == uom,
+            "Required quantity not preserved in worklist")
+    html = api.print_worklist(**api_args)
+    require("Lubricant / required qty" in html
+            and "<strong>" + str(configured["planned_quantity"]) + " " + uom + "</strong>" in html
+            and "Quantity not configured" in html, "Required quantity print contract mismatch")
+    print("CCPC_PM_NATIVE_QUANTITY_PRINT_PASS", flush=True)
     require(check_reports(4) == set(keys), "Initial departmental due list mismatch")
     print("CCPC_PM_NATIVE_WORKLIST_BEFORE_PASS", flush=True)
 
@@ -268,6 +301,11 @@ def run():
                 and event.next_due_at_completion == current.next_due
                 and event.performed_by == WORKER and event.recorded_by == WORKER,
                 "Wrong historical completion")
+    saved_quantity = frappe.db.get_value("CCPC PM Occurrence", {"schedule":keys[0]},
+                                        ["planned_quantity_recorded","planned_quantity","quantity_uom"], as_dict=True)
+    require(saved_quantity.planned_quantity_recorded == 1
+            and float(saved_quantity.planned_quantity) == 12.5 and saved_quantity.quantity_uom == uom,
+            "Historical required quantity not preserved")
     for key in keys[2:] + other:
         require(frappe.db.get_value("CCPC PM Schedule", key, "next_due") == first,
                 "Unselected task changed")
