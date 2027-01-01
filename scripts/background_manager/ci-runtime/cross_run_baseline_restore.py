@@ -180,6 +180,43 @@ finally:
                 need(result.returncode==0 and "CCPC_CROSS_RUNTIME_PASS" in result.stdout.splitlines(),"Native runtime probe failed")
                 need(sql("SELECT COUNT(*) FROM "+quote("tabUser"),DATABASES[1])=="0","Second database mutated")
                 print("PASS: actual cross-run Frappe accounts, HTTP authentication, Redis and executed background job; second database unchanged",flush=True)
+                if os.environ.get("CCPC_PM_MIGRATION_REVIEW") == "1":
+                    # Separate PM-only upgrade from the accepted billing source.
+                    git=["git","-C",str(bench/"apps/ccpcerp")]
+                    old="502e017371ac51e924649388861c3fc6cf15e94c"
+                    new="d8fb168d0cea5f48e7deb1eb0d947f14bc040487"
+                    need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==new,
+                         "Unexpected PM migration candidate")
+                    need(not subprocess.check_output(git+["status","--porcelain"],text=True).strip(),
+                         "Disposable app checkout not clean")
+                    state_path=Path(os.environ["RUNNER_TEMP"])/"ccpc-pm-migration-state.json"
+                    need(not state_path.exists(),"Unexpected PM migration state")
+                    probe=Path(os.environ["CCPC_UPGRADE_PROBE"]).with_name("test_pm_existing_site_upgrade.py")
+                    review_env=dict(child)
+                    review_env.pop("CI_DB_ROOT_PASSWORD",None)
+                    try:
+                        subprocess.run(git+["fetch","--no-tags","--depth=1","https://github.com/ccpcerp/ccpcerp.git",old],check=True,timeout=90)
+                        need(subprocess.check_output(git+["rev-parse","FETCH_HEAD"],text=True).strip()==old,
+                             "PM migration source pin mismatch")
+                        for mode,pin,markers in (
+                            ("seed",old,("CCPC_PM_MIGRATION_BASELINE_PASS:",)),
+                            ("migrate",new,("CCPC_PM_MIGRATION_REPEAT_PASS:1:","CCPC_PM_MIGRATION_REPEAT_PASS:2:","CCPC_PM_MIGRATION_PASS"))):
+                            subprocess.run(git+["switch","--detach",pin],check=True,timeout=30)
+                            need(subprocess.check_output(git+["rev-parse","HEAD"],text=True).strip()==pin,
+                                 "PM migration checkout mismatch")
+                            result=subprocess.run([str(bench/"env/bin/python"),"-B",str(probe),mode,str(state_path)],
+                                cwd=sites,env=review_env,capture_output=True,text=True,timeout=600)
+                            print("\n".join(line for line in result.stdout.splitlines() if line.startswith("CCPC_PM_MIGRATION_")),flush=True)
+                            if result.returncode:
+                                print("PM migration error:",result.stderr[-3500:],flush=True)
+                            need(result.returncode==0 and all(any(line.startswith(m) for line in result.stdout.splitlines()) for m in markers),
+                                 "PM existing site migration failed: "+mode)
+                            need(snapshot(DATABASES[1])==second,"PM migration changed independent control")
+                        print("CCPC_PM_MIGRATION_ISOLATION_PASS: independent control unchanged",flush=True)
+                    finally:
+                        subprocess.run(git+["switch","--detach",new],check=True,timeout=30)
+                        state_path.unlink(missing_ok=True)
+                    return
                 if os.environ.get("CCPC_PM_NATIVE_REVIEW") == "1":
                     # First native PM persistence probe, isolated synthetic site.
                     probe=Path(os.environ["CCPC_UPGRADE_PROBE"]).with_name("test_pm_native.py")
