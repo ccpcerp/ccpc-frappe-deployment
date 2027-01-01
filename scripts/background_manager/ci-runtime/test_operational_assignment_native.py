@@ -11,7 +11,7 @@ import frappe
 
 SITE = "ci-cross.localhost"
 DB = "ci_ccpc_cross_run_a"
-PIN = "124c853b838dfcde40709868ad54e0299b3ccf7a"
+PIN = "9cec31d744b58062dbba2d6695d8754bd318eaec"
 USERS = ("ci-operational-a@example.invalid", "ci-operational-b@example.invalid")
 UNIT = "CCPC Operational Asset"
 LEDGER = "Equipment Asset Assignment"
@@ -161,6 +161,95 @@ def concurrent(company, eq, unit, commit_first):
          "Concurrent movement produced unexpected history")
 
 
+
+def repair_history(company, eq, ids):
+    """Persist actual Work Request and Job Order snapshots across movement."""
+    from ccpcerp.ccpc_erp import operational_assignment_service as service
+    from ccpcerp.ccpc_erp.doctype.work_request.work_request import make_job_order
+    from ccpcerp.ccpc_erp.operational_repair_snapshot import historical_snapshot
+    protected = tuple(t for t in PROTECTED if t not in ("Work Request", "Job Order"))
+    before = capture(protected)
+    pump = frappe.db.get_value(LEDGER, {"operational_asset": ids[1], "equipment": eq[0]}, "name")
+    motor = frappe.db.get_value(LEDGER, {"operational_asset": ids[3], "equipment": eq[0]}, "name")
+    need(pump and motor, "Repair component fixture missing")
+    def request(equipment, selection=None):
+        return frappe.get_doc(dict(doctype="Work Request", naming_series="WR-.##",
+            company=company, equipment=equipment, request_type="Equipment",
+            priority="2", maintenance_section="Mechanical", status="Open",
+            problem_description="Synthetic repair", affected_component_assignment=selection))
+    def standalone(equipment, selection=None):
+        return frappe.get_doc(dict(doctype="Job Order", company=company,
+            equipment=equipment, priority="2", status="Open",
+            problem_description="Synthetic repair", affected_component_assignment=selection))
+    def rejected(action, expected, message):
+        frappe.db.savepoint("repair_reject")
+        state=capture(("Work Request","Job Order",UNIT,LEDGER))
+        reject(action, expected, message)
+        frappe.db.rollback(save_point="repair_reject")
+        need(capture(("Work Request","Job Order",UNIT,LEDGER))==state,
+             "Rejected repair changed persisted records")
+    frappe.conf.ccpc_operational_asset_review_enabled=False
+    rejected(lambda:request(eq[0],pump).insert(),frappe.PermissionError,"review is disabled")
+    activate(company)
+    rejected(lambda:request(eq[1],pump).insert(),frappe.ValidationError,"not currently assigned")
+    general=request(eq[0]).insert()
+    general_job=standalone(eq[0]).insert()
+    need(not any(historical_snapshot(general).values()) and
+         not any(historical_snapshot(general_job).values()),"General repair inferred a component")
+    source=request(eq[0],pump)
+    source.operational_asset=ids[3]
+    source.component_position="Forged position"
+    source.insert()
+    direct=standalone(eq[0],motor).insert()
+    expected=dict(affected_component_assignment=pump,operational_asset=ids[1],
+                  component_position="Oil Pump")
+    need(historical_snapshot(frappe.get_doc("Work Request",source.name))==expected,
+         "Work Request snapshot was not derived from assignment")
+    need(historical_snapshot(frappe.get_doc("Job Order",direct.name))==dict(
+         affected_component_assignment=motor,operational_asset=ids[3],
+         component_position="Drive Motor"),"Standalone Job Order snapshot missing")
+    need(not source.asset and not direct.asset, "Operational repair invented financial Asset")
+    frappe.db.commit()
+    print("CCPC_OP_NATIVE_REPAIR_SELECTION_PASS",flush=True)
+    movement=service.apply_movement(company=company,close=[pump],
+         install=[install(eq[1],ids[1],"Oil Pump")],reason="Synthetic repair transfer")
+    new_assignment=movement["installed"][0]
+    frappe.db.commit()
+    rejected(lambda:request(eq[0],pump).insert(),frappe.ValidationError,"not currently assigned")
+    rejected(lambda:standalone(eq[0],new_assignment).insert(),frappe.ValidationError,"not currently assigned")
+    mapped=make_job_order(source.name)
+    mapped.status="Open"
+    mapped.insert()
+    frappe.db.commit()
+    source=frappe.get_doc("Work Request",source.name)
+    mapped=frappe.get_doc("Job Order",mapped.name)
+    need(historical_snapshot(source)==historical_snapshot(mapped)==expected,
+         "Mapped Job Order lost historical component identity")
+    need(source.job_order==mapped.name and mapped.work_request==source.name
+         and mapped.equipment==eq[0] and source.status=="Converted to Job Order",
+         "Work Request/Job Order relationship changed")
+    mapped.corrective_action="Synthetic repair completed"
+    mapped.save()
+    source.reload()
+    need(historical_snapshot(source)==historical_snapshot(mapped)==expected,
+         "Ordinary update changed historical snapshot")
+    frappe.db.commit()
+    print("CCPC_OP_NATIVE_REPAIR_HISTORY_PASS",flush=True)
+    def rewrite(dt,name,field,value):
+        doc=frappe.get_doc(dt,name)
+        doc.set(field,value)
+        doc.save()
+    rejected(lambda:rewrite("Work Request",source.name,"affected_component_assignment",new_assignment),
+             frappe.ValidationError,"snapshot cannot change")
+    rejected(lambda:rewrite("Job Order",mapped.name,"component_position","Other position"),
+             frappe.ValidationError,"snapshot cannot change")
+    rejected(lambda:rewrite("Job Order",general_job.name,"operational_asset",ids[1]),
+             frappe.ValidationError,"Incomplete historical component snapshot")
+    need(capture(protected)==before,"Repair fixture changed protected master or financial records")
+    need(frappe.db.count("Asset")==0,"Unexpected financial Asset created by repair")
+    print("CCPC_OP_NATIVE_REPAIR_IMMUTABLE_PASS",flush=True)
+
+
 def run():
     from ccpcerp.ccpc_erp import operational_assignment_service as service
     from ccpcerp.ccpc_erp.equipment_asset import get_current_equipment_asset
@@ -240,6 +329,7 @@ def run():
     need(capture(PROTECTED)==before,"Protected records changed")
     need(frappe.db.count("Asset")==0,"Unexpected financial Asset created")
     print("CCPC_OP_NATIVE_PROTECTED_PASS",flush=True)
+    repair_history(company,eq,ids)
     print("CCPC_OP_NATIVE_PASS",flush=True)
 
 

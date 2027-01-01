@@ -321,7 +321,7 @@ jobs:
           set -euo pipefail
           pin=bf7cad04de0d21703fa2d92108604a2a12b02672
           if [[ "$CCPC_OPERATIONAL_NATIVE_REVIEW" == 1 ]]; then
-            pin=124c853b838dfcde40709868ad54e0299b3ccf7a
+            pin=9cec31d744b58062dbba2d6695d8754bd318eaec
           elif [[ "$CCPC_PM_NATIVE_REVIEW" == 1 || "$CCPC_PM_MIGRATION_REVIEW" == 1 ]]; then
             pin=d8fb168d0cea5f48e7deb1eb0d947f14bc040487
           elif [[ "$CCPC_BILLING_READINESS_NATIVE_REVIEW" == 1 ]]; then
