@@ -5,14 +5,18 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import frappe
 
 SITE = "ci-cross.localhost"
 DB = "ci_ccpc_cross_run_a"
-PIN = "a1f3d5757caf31810d4d41fcbfd35eb5898c018a"
+PIN = "9b33f5f219dbef9fb6ad39c1cf0d691cb0cb6212"
 PLANNER = "ci-pm-planner@example.invalid"
 WORKER = "ci-pm-worker@example.invalid"
+WORKER2 = "ci-pm-worker-two@example.invalid"
 
 
 def require(ok, message):
@@ -100,7 +104,8 @@ def fixture():
     require(perm and perm.read and not any(perm[k] for k in ("write","create","delete")),
             "Unexpected synthetic equipment permissions")
     for actor, role, allowed in ((PLANNER, roles[0], departments),
-                                  (WORKER, roles[1], departments[:1])):
+                                  (WORKER, roles[1], departments[:1]),
+                                  (WORKER2, roles[1], departments[:1])):
         frappe.get_doc(dict(doctype="User", email=actor, first_name="Synthetic PM user",
                         enabled=1, user_type="System User", send_welcome_email=0,
                         roles=[dict(role=role)])).insert()
@@ -110,10 +115,88 @@ def fixture():
                                 for_value=value, apply_to_all_doctypes=1)).insert()
     frappe.db.commit()
     frappe.clear_cache(doctype="Equipment Registry")
-    for actor in (PLANNER, WORKER):
+    for actor in (PLANNER, WORKER, WORKER2):
         frappe.clear_cache(user=actor)
     frappe.db.rollback()
     return company, departments, equipment
+
+
+def concurrent_completion(company, department, winner_rows, contender_rows, commit_first):
+    """Hold real uncommitted writes; observe the competitor's DB locking SQL."""
+    from ccpcerp.ccpc_erp import pm_service as service, pm_api as api
+
+    ready = threading.Event()
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    identities = {}
+
+    def attempt(actor, rows, first):
+        try:
+            connect()
+            frappe.db.sql("SET SESSION innodb_lock_wait_timeout=20")
+            identities[actor] = int(frappe.db.sql("SELECT CONNECTION_ID()")[0][0])
+            frappe.conf.ccpc_pm_review_enabled = True
+            frappe.conf.ccpc_pm_ui_review_scopes = [[company, department]]
+            frappe.set_user(actor)
+            if not first:
+                started.set()
+            try:
+                result = api.save_completions(company=company, department=department,
+                             category="Greasing", rows=json.dumps(rows))
+            except frappe.ValidationError as exc:
+                frappe.db.rollback()
+                if first:
+                    raise
+                require("Inactive or stale maintenance occurrence" in str(exc),
+                        "Competitor failed for a reason other than stale occurrence")
+                return ("stale", None)
+            if first:
+                ready.set()
+                require(release.wait(30), "Winner hold exceeded bounded timeout")
+                if not commit_first:
+                    frappe.db.rollback()
+                    return ("rolled_back", result)
+            frappe.db.commit()
+            return ("committed", result)
+        finally:
+            if not first:
+                finished.set()
+            if getattr(frappe.local, "db", None):
+                frappe.db.rollback()
+            frappe.destroy()
+
+    # The parent has no outstanding locks and the fixture is already committed.
+    frappe.db.rollback()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(attempt, WORKER, winner_rows, True)
+        try:
+            require(ready.wait(20), "First request did not reach uncommitted write")
+            second = pool.submit(attempt, WORKER2, contender_rows, False)
+            require(started.wait(10), "Second request did not start")
+            require(identities[WORKER] != identities[WORKER2],
+                    "Concurrent requests reused a database connection")
+            deadline = time.monotonic() + 10
+            observed = False
+            while time.monotonic() < deadline and not finished.is_set():
+                processes = frappe.db.sql("SHOW FULL PROCESSLIST", as_dict=True)
+                for process in processes:
+                    if int(process.Id) == identities[WORKER2]:
+                        query = str(process.Info or "").upper()
+                        if "FOR UPDATE" in query and int(process.Time or 0) >= 1:
+                            observed = True
+                            break
+                if observed:
+                    break
+                time.sleep(0.1)
+            require(observed and not finished.is_set(),
+                    "No overlapping competing database locking statement observed")
+        finally:
+            release.set()
+        a = first.result(timeout=35)
+        b = second.result(timeout=35)
+    frappe.db.rollback()
+    return a, b
 
 
 def run():
@@ -259,7 +342,7 @@ def run():
             "Required quantity not preserved in worklist")
     html = api.print_worklist(**api_args)
     require("Lubricant / required qty" in html
-            and "<strong>" + str(configured["planned_quantity"]) + " " + uom + "</strong>" in html
+            and "<strong>12.5 " + uom + "</strong>" in html
             and "Quantity not configured" in html, "Required quantity print contract mismatch")
     print("CCPC_PM_NATIVE_QUANTITY_PRINT_PASS", flush=True)
     require(check_reports(4) == set(keys), "Initial departmental due list mismatch")
@@ -375,6 +458,56 @@ def run():
     require(snapshot() == after, "Direct document edit changed data")
     require(protected() == before_business, "PM altered protected business records")
     print("CCPC_PM_NATIVE_PROTECTED_HISTORY_PASS", flush=True)
+
+    # Additional independent due task on the same synthetic equipment.
+    # This also verifies the grouped print against actual MariaDB records.
+    frappe.set_user(PLANNER)
+    extra = create(equipment[2], departments[0], point="Independent tail bearing")
+    frappe.db.commit()
+    frappe.set_user(WORKER)
+    grouped = report()
+    require({r["schedule"] for r in grouped["rows"]} == {keys[2],keys[3],extra},
+            "Unexpected race fixture worklist")
+    html = render_worklist(grouped)
+    require(html.split("<tbody>")[1].count("<tr>") == 2
+            and "Equipment: 2" in html and "Outstanding activities: 3" in html,
+            "Actual grouped print count mismatch")
+    print("CCPC_PM_NATIVE_GROUPED_PRINT_PASS", flush=True)
+
+    old_count = frappe.db.count("CCPC PM Occurrence")
+    # First actor commits; competing batch must reject all selected rows.
+    winner, loser = concurrent_completion(company, departments[0],
+        [row(keys[2],today)], [row(keys[2],today),row(keys[3],today)], True)
+    require(winner[0] == "committed" and loser[0] == "stale",
+            "Concurrent duplicate admission failed")
+    require(frappe.db.count("CCPC PM Occurrence") == old_count+1,
+            "Concurrent completion count mismatch")
+    require(frappe.db.get_value("CCPC PM Schedule",keys[2],"occurrence_sequence")==2
+            and frappe.db.get_value("CCPC PM Schedule",keys[2],"next_due")==today+timedelta(days=30)
+            and frappe.db.get_value("CCPC PM Occurrence",{"schedule":keys[2]},"recorded_by")==WORKER,
+            "Winner did not advance exactly once")
+    require(frappe.db.get_value("CCPC PM Schedule",keys[3],"occurrence_sequence")==1
+            and not frappe.db.exists("CCPC PM Occurrence",{"schedule":keys[3]}),
+            "Losing batch changed another activity")
+    require({r["schedule"] for r in report()["rows"]}=={keys[3],extra},
+            "Grouped partial completion did not preserve remaining tasks")
+    print("CCPC_PM_NATIVE_CONCURRENT_COMMIT_AND_STALE_PASS", flush=True)
+
+    # First actor rolls back its successful uncommitted service operation.
+    # The second actor can then complete that same original occurrence once.
+    rolled, accepted = concurrent_completion(company, departments[0],
+        [row(keys[3],today)], [row(keys[3],today)], False)
+    require(rolled[0]=="rolled_back" and accepted[0]=="committed",
+            "Rollback did not allow the waiting request")
+    require(frappe.db.count("CCPC PM Occurrence")==old_count+2
+            and frappe.db.get_value("CCPC PM Schedule",keys[3],"occurrence_sequence")==2
+            and frappe.db.get_value("CCPC PM Schedule",keys[3],"next_due")==today+timedelta(days=30)
+            and frappe.db.get_value("CCPC PM Occurrence",{"schedule":keys[3]},"recorded_by")==WORKER2,
+            "Rolled-back request left duplicate history or wrong actor")
+    require({r["schedule"] for r in report()["rows"]}=={extra},
+            "Unfinished independent task lost")
+    require(protected()==before_business,"Concurrent PM changed protected business records")
+    print("CCPC_PM_NATIVE_CONCURRENT_ROLLBACK_AND_RETRY_PASS", flush=True)
     print("CCPC_PM_NATIVE_PASS", flush=True)
 
 
