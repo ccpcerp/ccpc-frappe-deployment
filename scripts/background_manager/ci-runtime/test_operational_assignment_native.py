@@ -271,8 +271,15 @@ def legacy_alias(company, eq, spare_unit):
     category=frappe.get_doc(dict(doctype="Asset Category",asset_category_name="CI Legacy Motors",
         non_depreciable_category=1,enable_cwip_accounting=0,
         accounts=[dict(company_name=company,fixed_asset_account=account)])).insert().name
-    group=frappe.db.get_value("Item Group",{"is_group":0},"name")
-    need(group and frappe.db.exists("UOM","Nos"),"Synthetic item reference missing")
+    # Reuse the accepted populated PM/stock fixture pattern: the cross-run
+    # baseline deliberately lacks a complete setup-wizard business dataset.
+    for dt,name,values in (("UOM","Nos",dict(uom_name="Nos",must_be_whole_number=1)),
+                           ("Item Group","CI Legacy Materials",dict(item_group_name="CI Legacy Materials",is_group=0))):
+        if not frappe.db.exists(dt,name):
+            frappe.get_doc(dict(doctype=dt,**values)).insert()
+    group="CI Legacy Materials"
+    need(frappe.db.exists("Item Group",group) and frappe.db.exists("UOM","Nos"),
+         "Synthetic item reference initialization failed")
     item=frappe.get_doc(dict(doctype="Item",item_code="CI-LEGACY-MOTOR",item_name="Synthetic legacy motor",
         item_group=group,stock_uom="Nos",is_stock_item=0,is_fixed_asset=1,asset_category=category)).insert()
     location=frappe.get_doc(dict(doctype="Location",location_name="CI Legacy Location",is_group=0)).insert().name
