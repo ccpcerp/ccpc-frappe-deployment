@@ -316,7 +316,7 @@ jobs:
           set -euo pipefail
           pin=bf7cad04de0d21703fa2d92108604a2a12b02672
           if [[ "$CCPC_PM_NATIVE_REVIEW" == 1 ]]; then
-            pin=e28d74db537808f79af1149bf0f0e115fb48cd18
+            pin=2d0376cd9ec50cce3df35cc8814550fb1a5def90
           elif [[ "$CCPC_BILLING_READINESS_NATIVE_REVIEW" == 1 ]]; then
             pin=502e017371ac51e924649388861c3fc6cf15e94c
           fi
