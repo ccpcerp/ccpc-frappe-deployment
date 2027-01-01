@@ -1,6 +1,6 @@
 # Lubrication Management — private source-record intake and admission
 
-Status: proposed intake procedure, 2027-01-01. No actual plant source record has been received or imported. Existing workbook format is not known; do not ask plant personnel to retype it into a new format merely for ERP intake. Application candidate d8fb168d0cea5f48e7deb1eb0d947f14bc040487; existing-site migration review pending. GitHub retains this generic procedure only, not real plant data.
+Status: proposed intake procedure, 2027-01-01. No actual plant source record has been received or imported. Existing workbook format is not known; do not ask plant personnel to retype it into a new format merely for ERP intake. Application candidate d8fb168d0cea5f48e7deb1eb0d947f14bc040487; hosted existing-site migration accepted at run 53096840764 from billing base 502e017371ac51e924649388861c3fc6cf15e94c; actual site admission and private rehearsal pending. See PM-DEVELOPMENT-RELEASE-GATES.md. GitHub retains this generic procedure only, not real plant data.
 
 ## 1. Original records first
 
