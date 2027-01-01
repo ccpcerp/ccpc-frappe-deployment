@@ -517,10 +517,10 @@ def run():
     identity_baseline = snapshot()
     business_baseline = protected()
 
-    def blocked(action, message):
+    def blocked(action, message, expected=frappe.ValidationError):
         try:
             action()
-        except frappe.ValidationError as exc:
+        except expected as exc:
             require(message in str(exc), "Unexpected equipment identity denial")
         else:
             raise AssertionError("Protected equipment identity change accepted")
@@ -560,7 +560,7 @@ def run():
                     ("CCPC PM Occurrence", result[0]["occurrence"])):
         blocked(lambda: rename_doc(dt, key, key+"-RENAMED", force=True,
                                    ignore_permissions=True, rebuild_search=False),
-                "Maintenance record identities cannot be renamed")
+                "Maintenance record identities cannot be renamed", frappe.PermissionError)
 
     # Ordinary descriptive corrections remain possible without changing PM.
     doc = frappe.get_doc("Equipment Registry", equipment[0])
