@@ -258,6 +258,88 @@ def repair_history(company, eq, ids):
     print("CCPC_OP_NATIVE_REPAIR_IMMUTABLE_PASS",flush=True)
 
 
+
+def legacy_alias(company, eq, spare_unit):
+    """Compatibility with actual native submitted Assets and legacy singleton history."""
+    from ccpcerp.ccpc_erp import operational_assignment_service as service
+    from ccpcerp.ccpc_erp.equipment_asset import get_current_equipment_asset
+    from frappe.utils import now_datetime, add_days, today
+    frappe.set_user("Administrator")
+    # Isolated synthetic financial fixture only: never infer a plant valuation.
+    account=frappe.db.get_value("Account",{"company":company,"account_type":"Fixed Asset","is_group":0},"name")
+    need(account,"Synthetic chart lacks fixed asset account")
+    category=frappe.get_doc(dict(doctype="Asset Category",asset_category_name="CI Legacy Motors",
+        non_depreciable_category=1,enable_cwip_accounting=0,
+        accounts=[dict(company_name=company,fixed_asset_account=account)])).insert().name
+    group=frappe.db.get_value("Item Group",{"is_group":0},"name")
+    need(group and frappe.db.exists("UOM","Nos"),"Synthetic item reference missing")
+    item=frappe.get_doc(dict(doctype="Item",item_code="CI-LEGACY-MOTOR",item_name="Synthetic legacy motor",
+        item_group=group,stock_uom="Nos",is_stock_item=0,is_fixed_asset=1,asset_category=category)).insert()
+    location=frappe.get_doc(dict(doctype="Location",location_name="CI Legacy Location",is_group=0)).insert().name
+    asset=frappe.get_doc(dict(doctype="Asset",asset_name="Synthetic legacy motor",item_code=item.name,
+        asset_category=category,company=company,location=location,asset_owner="Company",
+        asset_type="Existing Asset",purchase_date=add_days(today(),-30),available_for_use_date=add_days(today(),-30),
+        calculate_depreciation=0,net_purchase_amount=100,purchase_amount=100,asset_quantity=1)).insert()
+    asset.submit()
+    need(asset.docstatus==1,"Native Asset fixture not submitted")
+    dept=frappe.db.get_value("Equipment Registry",eq[0],"department")
+    positions=[frappe.get_doc(dict(doctype="Equipment Registry",equipment_number="CI-LEGACY-"+str(i),
+        equipment_description="Synthetic legacy position",company=company,department=dept,
+        physical_location="Synthetic building",status="Active")).insert().name for i in range(2)]
+    legacy=frappe.get_doc(dict(doctype=LEDGER,equipment=positions[0],asset=asset.name,
+        installed_on=now_datetime(),remarks="Original native singleton")).insert()
+    old=frappe.get_doc(dict(doctype="Work Request",naming_series="WR-.##",company=company,
+        equipment=positions[0],request_type="Equipment",priority="2",maintenance_section="Mechanical",
+        status="Open",problem_description="Synthetic legacy repair")).insert()
+    need(old.asset==asset.name and old.equipment_asset_assignment==legacy.name,
+         "Existing native snapshot missing")
+    # Native Asset read is not implied by review authority. Supply its normal
+    # accounting role only to the synthetic reviewer, never change DocPerms.
+    user=frappe.get_doc("User",USERS[0])
+    user.add_roles("Accounts User")
+    frappe.db.commit()
+    frappe.clear_cache(user=USERS[0])
+    activate(company)
+    protected=PROTECTED+("Asset Movement","Asset Movement Item","Item","Asset Category","Asset Category Account")
+    before=capture(protected)
+    def create(n):
+        return service.create_operational_asset(dict(asset_id=n,company=company,
+            equipment_type="Motor",native_asset=asset.name))
+    alias=create("CI-OP-LEGACY-ALIAS")
+    reject(lambda:create("CI-OP-LEGACY-DUPLICATE"),frappe.ValidationError,"already linked")
+    def move(close,rows):
+        return service.apply_movement(company=company,close=close,install=rows,reason="Synthetic alias review")
+    stable=capture((UNIT,LEDGER))
+    reject(lambda:move([], [install(positions[1],alias,"Drive Motor")]),ValueError,"Physical asset")
+    reject(lambda:move([], [install(positions[0],spare_unit,"Auxiliary Motor")]),ValueError,"legacy mapping")
+    need(capture((UNIT,LEDGER))==stable,"Blocked alias operation changed records")
+    need(get_current_equipment_asset(positions[0])==(legacy.name,asset.name),"Legacy singleton lookup changed")
+    print("CCPC_OP_NATIVE_LEGACY_BLOCK_PASS",flush=True)
+    # Explicit normal legacy closure, not a rewrite or inferred migration.
+    legacy=frappe.get_doc(LEDGER,legacy.name)
+    legacy.removed_on=now_datetime()
+    legacy.removal_reason="Synthetic explicit legacy closure"
+    legacy.save()
+    movement=move([], [install(positions[1],alias,"Drive Motor"),install(positions[0],spare_unit,"Auxiliary Motor")])
+    rows=frappe.get_all(LEDGER,filters={"operational_asset":alias},fields=["name","asset","equipment","removed_on"])
+    need(len(rows)==1 and rows[0].asset==asset.name and rows[0].equipment==positions[1]
+         and not rows[0].removed_on,"Native alias installation identity mismatch")
+    need(get_current_equipment_asset(positions[1])==(None,None),"Operational alias inferred as legacy snapshot")
+    state=capture((UNIT,LEDGER))
+    frappe.db.savepoint("alias_reverse")
+    reject(lambda:frappe.get_doc(dict(doctype=LEDGER,equipment=eq[2],asset=asset.name,
+          installed_on=now_datetime())).insert(),frappe.ValidationError,"overlaps")
+    frappe.db.rollback(save_point="alias_reverse")
+    need(capture((UNIT,LEDGER))==state,"Rejected reverse legacy installation changed history")
+    saved=frappe.get_doc("Work Request",old.name)
+    need(saved.asset==asset.name and saved.equipment_asset_assignment==legacy.name
+         and not saved.operational_asset,"Original legacy repair snapshot rewritten")
+    need(capture(protected)==before,"Legacy alias operation changed protected records")
+    need(frappe.db.count("Asset")==1,"Alias created a duplicate financial Asset")
+    frappe.db.commit()
+    print("CCPC_OP_NATIVE_LEGACY_ALIAS_PASS",flush=True)
+
+
 def run():
     from ccpcerp.ccpc_erp import operational_assignment_service as service
     from ccpcerp.ccpc_erp.equipment_asset import get_current_equipment_asset
@@ -338,6 +420,7 @@ def run():
     need(frappe.db.count("Asset")==0,"Unexpected financial Asset created")
     print("CCPC_OP_NATIVE_PROTECTED_PASS",flush=True)
     repair_history(company,eq,ids)
+    legacy_alias(company,eq,ids[6])
     print("CCPC_OP_NATIVE_PASS",flush=True)
 
 

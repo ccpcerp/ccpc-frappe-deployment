@@ -188,7 +188,8 @@ finally:
                         cwd=sites,env=review_env,capture_output=True,text=True,timeout=600)
                     markers=("VALUATION_FREE","MULTIPLE_COMPONENTS","SWAP_ROLLBACK","ATOMIC_SWAP",
                              "REPLACEMENT","CONCURRENT_DUPLICATE","CONCURRENT_ROLLBACK","PROTECTED",
-                             "REPAIR_SELECTION","REPAIR_HISTORY","REPAIR_IMMUTABLE")
+                             "REPAIR_SELECTION","REPAIR_HISTORY","REPAIR_IMMUTABLE",
+                             "LEGACY_BLOCK","LEGACY_ALIAS")
                     print("\n".join(line for line in result.stdout.splitlines() if line.startswith("CCPC_OP_NATIVE_")),flush=True)
                     if result.returncode:
                         print("Operational synthetic fixture error:",result.stderr[-3500:],flush=True)
