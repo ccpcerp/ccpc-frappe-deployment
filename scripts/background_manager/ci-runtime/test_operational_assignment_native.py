@@ -225,9 +225,17 @@ def repair_history(company, eq, ids):
     mapped=frappe.get_doc("Job Order",mapped.name)
     need(historical_snapshot(source)==historical_snapshot(mapped)==expected,
          "Mapped Job Order lost historical component identity")
-    need(source.job_order==mapped.name and mapped.work_request==source.name
-         and mapped.equipment==eq[0] and source.status=="Converted to Job Order",
-         "Work Request/Job Order relationship changed")
+    # Job Order uses Frappe's integer autoincrement primary key, whereas the
+    # Work Request backlink is a Link (varchar). Compare exact identities
+    # across these native representations, with independent field diagnostics.
+    need(source.job_order is not None and str(source.job_order)==str(mapped.name),
+         "Work Request backlink mismatch: "+repr((source.job_order,mapped.name)))
+    need(mapped.work_request==source.name,
+         "Job Order forward link mismatch: "+repr((mapped.work_request,source.name)))
+    need(mapped.equipment==eq[0],
+         "Job Order equipment mismatch: "+repr((mapped.equipment,eq[0])))
+    need(source.status=="Converted to Job Order",
+         "Work Request conversion status mismatch: "+repr(source.status))
     mapped.corrective_action="Synthetic repair completed"
     mapped.save()
     source.reload()
