@@ -139,10 +139,27 @@ def migrate(path):
     from ccpcerp.ccpc_erp import pm_service, pm_api
     data=json.loads(path.read_text())
 
-    def preserved():
+    def preserved(after_upgrade=False):
         need(inventory()==data["columns"], "Existing protected table columns changed")
         after=capture(data["columns"])
         for dt,rows in data["rows"].items():
+            if dt=="Has Role" and after_upgrade:
+                # Has Role is shared by User and Page. Admit exactly the two
+                # new standard Page children, preserving every historical row.
+                columns=data["columns"][dt]
+                def is_pm_page(row):
+                    return (row[columns.index("parenttype")]=="Page"
+                            and row[columns.index("parent")]=="ccpc-lubrication"
+                            and row[columns.index("parentfield")]=="roles")
+                need(not any(is_pm_page(row) for row in rows),
+                     "Unexpected PM Page roles in pre-upgrade baseline")
+                additions=[row for row in after[dt] if is_pm_page(row)]
+                need(len(additions)==2 and {row[columns.index("role")] for row in additions}
+                     =={"Maintenance Supervisor",ROLE},
+                     "Unexpected new PM Page role definitions")
+                need([row for row in after[dt] if not is_pm_page(row)]==rows,
+                     "Existing non-PM Page or user role records changed")
+                continue
             need(after[dt]==rows,"Protected existing rows changed: "+dt)
         need(roles()==data["roles"],"Existing Role records changed")
         need(configuration()==data["config"],"Site configuration changed")
@@ -153,7 +170,7 @@ def migrate(path):
     for attempt in (1,2):
         SiteMigration(skip_failing=False,skip_search_index=True,skip_fixtures=False).run(None)
         connect()
-        preserved()
+        preserved(after_upgrade=True)
         need(all(frappe.db.table_exists(dt) and frappe.db.count(dt)==0 for dt in PM_TABLES),
              "Missing or unexpectedly populated PM schema")
         pm_service._indexes()
