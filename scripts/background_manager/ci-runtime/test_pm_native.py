@@ -13,7 +13,7 @@ import frappe
 
 SITE = "ci-cross.localhost"
 DB = "ci_ccpc_cross_run_a"
-PIN = "9b33f5f219dbef9fb6ad39c1cf0d691cb0cb6212"
+PIN = "d8fb168d0cea5f48e7deb1eb0d947f14bc040487"
 PLANNER = "ci-pm-planner@example.invalid"
 WORKER = "ci-pm-worker@example.invalid"
 WORKER2 = "ci-pm-worker-two@example.invalid"
@@ -508,6 +508,82 @@ def run():
             "Unfinished independent task lost")
     require(protected()==before_business,"Concurrent PM changed protected business records")
     print("CCPC_PM_NATIVE_CONCURRENT_ROLLBACK_AND_RETRY_PASS", flush=True)
+
+    from frappe.model.rename_doc import rename_doc
+    from ccpcerp.ccpc_erp.doctype.equipment_registry.equipment_registry import has_protected_pm_records
+
+    frappe.db.rollback()
+    frappe.set_user("Administrator")
+    identity_baseline = snapshot()
+    business_baseline = protected()
+
+    def blocked(action, message):
+        try:
+            action()
+        except frappe.ValidationError as exc:
+            require(message in str(exc), "Unexpected equipment identity denial")
+        else:
+            raise AssertionError("Protected equipment identity change accepted")
+        finally:
+            frappe.db.rollback()
+        require(snapshot() == identity_baseline and protected() == business_baseline,
+                "Rejected identity change altered records")
+        frappe.db.rollback()
+
+    # Both equipment with completed history and equipment with only an open
+    # schedule must be protected, independently of PM review enablement.
+    frappe.conf.ccpc_pm_review_enabled = False
+    for eq in (equipment[0], equipment[4]):
+        def move_department():
+            doc = frappe.get_doc("Equipment Registry", eq)
+            doc.department = departments[1] if doc.department == departments[0] else departments[0]
+            doc.save(ignore_permissions=True)
+        blocked(move_department, "requires a reviewed transfer procedure")
+        blocked(lambda: rename_doc("Equipment Registry", eq, eq+"-RENAMED",
+                                   ignore_permissions=True, rebuild_search=False),
+                "cannot be renamed after maintenance")
+        blocked(lambda: frappe.delete_doc("Equipment Registry", eq, ignore_permissions=True),
+                "cannot be deleted")
+
+    # Section change within the same department also requires an explicit
+    # transfer procedure. The synthetic section is never committed.
+    def move_section():
+        section = frappe.get_doc(dict(doctype="CCPC Section", section_name="CI PM Section",
+                                     department=departments[0], company=company)).insert().name
+        doc = frappe.get_doc("Equipment Registry", equipment[0])
+        doc.section = section
+        doc.save(ignore_permissions=True)
+    blocked(move_section, "requires a reviewed transfer procedure")
+
+    # Even privileged native rename cannot change canonical PM names.
+    for dt, key in (("CCPC PM Schedule", keys[0]),
+                    ("CCPC PM Occurrence", result[0]["occurrence"])):
+        blocked(lambda: rename_doc(dt, key, key+"-RENAMED", force=True,
+                                   ignore_permissions=True, rebuild_search=False),
+                "Maintenance record identities cannot be renamed")
+
+    # Ordinary descriptive corrections remain possible without changing PM.
+    doc = frappe.get_doc("Equipment Registry", equipment[0])
+    doc.equipment_description = "Synthetic corrected description"
+    doc.save(ignore_permissions=True)
+    require(frappe.db.get_value("Equipment Registry",doc.name,"equipment_description")
+            == "Synthetic corrected description", "Ordinary equipment edit blocked")
+    require(snapshot() == identity_baseline, "Descriptive edit changed PM history")
+    frappe.db.rollback()
+
+    # No blanket freeze of equipment that has never been scheduled.
+    spare = frappe.get_doc(dict(doctype="Equipment Registry",equipment_number="CI-PM-SPARE",
+                               equipment_description="Synthetic unscheduled equipment",
+                               company=company,department=departments[0],status="Active")).insert()
+    require(not has_protected_pm_records(spare.name), "Unscheduled equipment falsely protected")
+    spare.department=departments[1]
+    spare.save(ignore_permissions=True)
+    require(frappe.db.get_value("Equipment Registry",spare.name,"department")==departments[1],
+            "Unscheduled department reassignment blocked")
+    frappe.db.rollback()
+    require(snapshot()==identity_baseline and protected()==business_baseline,
+            "Identity probe failed to preserve records")
+    print("CCPC_PM_NATIVE_EQUIPMENT_IDENTITY_GUARD_PASS", flush=True)
     print("CCPC_PM_NATIVE_PASS", flush=True)
 
 
