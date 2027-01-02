@@ -85,6 +85,69 @@ def main():
             assert not o["State"]["Running"] and o["State"]["StartedAt"]==p["started"]
             assert successor.profile(o,net)==p["profile"]
         print("PASS: Actual synthetic exact HostConfig, nocopy volumes, original service retention and replacement endpoints")
+        # Recovery-specific evidence: the production launch contract uses fixed
+        # candidate addresses, but original backend/websocket are dynamic.
+        # A stopped candidate must not prevent original services resuming.
+        # No deletion or recreation of any application in either direction.
+        oldids={n:base["old_apps"][n]["id"] for n in runtime.APPS}
+        inventory=set(created)
+        def running_ids():
+            return {cid for cid in inventory if inspect(cid)["State"]["Running"]}
+        def endpoints():
+            return json.loads(run("network","inspect",net))[0]["Containers"]
+        def stable_original(n):
+            o=inspect(oldids[n])
+            p=base["old_apps"][n]
+            assert runtime.start_profile_equivalent(p["profile"],successor.profile(o,net),p["host"],o["HostConfig"])
+            assert o["Image"]==oldimage and o["Id"]==oldids[n]
+        def unchanged_inventory():
+            assert set(run("ps","-aq","--no-trunc","--filter","name="+prefix).splitlines())==inventory
+            assert all(run("volume","inspect","--format","{{.Name}}",v)==v for v in vols)
+
+        # Full replacement rollback with every candidate retained.
+        for n in reversed(runtime.APPS):
+            run("stop","--time","2",new[n])
+        assert not running_ids() and not endpoints()
+        for n in runtime.APPS:
+            run("start",oldids[n])
+            stable_original(n)
+            assert not (running_ids() & set(new.values()))
+        assert running_ids()==set(oldids.values()) and set(endpoints())==set(oldids.values())
+        assert inspect(oldids["frontend"])["NetworkSettings"]["Networks"][net]["IPAddress"]==base["addresses"]["frontend"]
+        unchanged_inventory()
+        print("PASS: Actual retained original application restart after full replacement")
+
+        # A partial replacement has only the candidate backend running.
+        # All other candidate objects remain stopped and must not block recovery.
+        for n in reversed(runtime.APPS):
+            run("stop","--time","2",oldids[n])
+        assert not running_ids() and not endpoints()
+        run("start",new["backend"])
+        assert running_ids()=={new["backend"]} and set(endpoints())=={new["backend"]}
+        run("stop","--time","2",new["backend"])
+        assert not running_ids()
+        for n in runtime.APPS:
+            run("start",oldids[n])
+            stable_original(n)
+            assert not (running_ids() & set(new.values()))
+        assert running_ids()==set(oldids.values()) and set(endpoints())==set(oldids.values())
+        assert inspect(oldids["frontend"])["NetworkSettings"]["Networks"][net]["IPAddress"]==base["addresses"]["frontend"]
+        unchanged_inventory()
+        print("PASS: Actual partial replacement recovery with stopped candidates retained")
+
+        # Return to the same candidate IDs. The fixture proves only Docker
+        # recovery mechanics; not SQL, NAS, proxy or live recovery admission.
+        for n in reversed(runtime.APPS):
+            run("stop","--time","2",oldids[n])
+        assert not running_ids() and not endpoints()
+        for n in runtime.APPS:
+            run("start",new[n])
+            successor.replacement(t,n,inspect(new[n]),base,new[n],True)
+            assert not (running_ids() & set(oldids.values()))
+        assert running_ids()==set(new.values()) and set(endpoints())==set(new.values())
+        unchanged_inventory()
+        print("PASS: Actual candidate reactivation without container recreation")
+
     finally:
         for cid in reversed(created):
             run("rm","-f",cid)
