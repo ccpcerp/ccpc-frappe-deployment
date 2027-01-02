@@ -137,7 +137,13 @@ def main():
                 unchanged_inventory()
             def stop_candidate(self,n,cid):
                 assert cid==new[n]
-                run("stop","--time","2",cid)
+                code=recovery.bounded_candidate_stop(
+                    docker=("docker","--host","unix:///var/run/docker.sock"),
+                    name=n,cid=cid,candidates=new,running=running_ids(),
+                    inspect=inspect,run=lambda command,timeout:subprocess.check_output(command,timeout=timeout),
+                    guard=lambda:self.assert_held({cid}),attempted=set())
+                assert code in (0,137,143)
+                print("PASS: Actual bounded candidate stop policy",flush=True)
             def start_original(self,n,cid):
                 assert cid==oldids[n] and not (running_ids()&set(new.values()))
                 run("start",cid)

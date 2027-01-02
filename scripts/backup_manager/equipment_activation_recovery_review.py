@@ -175,10 +175,15 @@ def admit_prewrite_recovery(*, a,s,m,lib,old,epoch,env,work,assert_coordination)
     The caller must recheck after each later transition; a snapshot is not
     continuous writer enforcement.
     """
+    admitted,_,_,_,_,_=_prepare_prewrite_recovery(a=a,s=s,m=m,lib=lib,old=old,
+        epoch=epoch,env=env,work=work,assert_coordination=assert_coordination)
+    return admitted
+
+
+def _prepare_prewrite_recovery(*, a,s,m,lib,old,epoch,env,work,assert_coordination):
     import gzip
     import hashlib
     import json
-    import os
     from pathlib import Path
     import subprocess
 
@@ -238,16 +243,45 @@ def admit_prewrite_recovery(*, a,s,m,lib,old,epoch,env,work,assert_coordination)
     need(hashlib.sha256(sql).hexdigest()==cutover["normalized_sql"],"Cutover SQL digest differs")
 
     caddy=mg.caddy_guard()
-    def snapshot():
+    candidate_epochs={}
+    original_hosts={}
+    other_networks=None
+    def snapshot(expected=None,resumed=None):
+        nonlocal other_networks
+        resumed={} if resumed is None else resumed
         assert_coordination()
+        need(sorted(p.name for p in (work/"journal").iterdir())==names
+             and all(t.trusted_file(work/"journal"/n)==b"\n" for n in names)
+             and read("predecessor.json")==record and read("baseline.json")==base
+             and read("cutover-checkpoint.json")==cutover
+             and all(t.trusted_file(work/(n+".id")).decode().strip()==cid for n,cid in candidate.items())
+             and not any((work/n).exists() for n in ("metadata-recovery.json","protected-sha256","successor.json","PASS")),
+             "Activation evidence changed during recovery")
         s["proxy"](t,record,"inactive")
         need(mg.caddy_guard()==caddy,"Caddy identity changed")
         objects={cid:s["container"](t,cid) for cid in t.docker("ps","-aq","--no-trunc").splitlines()}
         need(all(obj["Id"]==cid for cid,obj in objects.items()),"Container identity mismatch")
         net=s["network"](t)
-        active=reconcile_prewrite_inventory(originals=original,candidates=candidate,
-            fixed=set(base["fixed"]),observed={cid:o["State"]["Running"] for cid,o in objects.items()},
-            endpoints=set(net["Containers"]),data=data)
+        states={cid:o["State"]["Running"] for cid,o in objects.items()}
+        if expected is None:
+            active=reconcile_prewrite_inventory(originals=original,candidates=candidate,
+                fixed=set(base["fixed"]),observed=states,endpoints=set(net["Containers"]),data=data)
+        else:
+            need(type(expected) is set and expected<=set(original.values())|set(candidate.values())
+                 and not (expected&set(original.values()) and expected&set(candidate.values()))
+                 and set(states)==set(original.values())|set(candidate.values())|set(base["fixed"])
+                 and all(type(v) is bool for v in states.values())
+                 and {cid for cid,v in states.items() if v}==data|expected
+                 and set(net["Containers"])==data|expected,
+                 "Unexpected recovery transition inventory")
+            need(set(resumed)=={n for n,cid in original.items() if cid in expected},
+                 "Original restart epochs not reconciled")
+            active=expected
+        others={n:s["digest"](json.loads(t.docker("network","inspect",n))[0])
+                for n in t.docker("network","ls","-q").splitlines() if n!=record["network_id"]}
+        if other_networks is None:
+            other_networks=others
+        need(others==other_networks,"Historical network changed")
         need(net["Id"]==record["network_id"] and s["digest"](s["stable_network"](net))==base["network"]
              and all(net["Containers"].get(cid)==v for cid,v in base["data_endpoints"].items())
              and s["volume_inventory"](t)==base["volumes"],"Recovery network or volume changed")
@@ -255,14 +289,37 @@ def admit_prewrite_recovery(*, a,s,m,lib,old,epoch,env,work,assert_coordination)
         for n,cid in original.items():
             o=objects[cid];p=base["old_apps"][n]
             need(o["Name"]==p["name"] and o["Image"]==p["image"]
-                 and o["State"]["StartedAt"]==p["started"]
-                 and s["profile"](o,t.NET)==p["profile"],"Original container drift")
+                 and not o["State"]["OOMKilled"]
+                 and o["State"]["StartedAt"]==resumed.get(n,p["started"]),
+                 "Original container drift")
+            got=s["profile"](o,t.NET)
+            if n not in resumed:
+                need(got==p["profile"],"Stopped original profile differs")
+                original_hosts.setdefault(n,dict(o["HostConfig"]))
+            else:
+                h=dict(o["HostConfig"]); prior=dict(original_hosts[n])
+                need(set(h)==set(prior) and "OomKillDisable" in h
+                     and all(v is None or v is False for v in (h["OomKillDisable"],prior["OomKillDisable"])),
+                     "Restarted original HostConfig scope differs")
+                h["OomKillDisable"]=prior["OomKillDisable"]=False
+                need(h==prior and {k:v for k,v in got.items() if k!="host_sha256"}==
+                     {k:v for k,v in p["profile"].items() if k!="host_sha256"},
+                     "Restarted original launch profile differs")
+                need(t.identity(o,n,cid)==record["services"][n],"Original active identity differs")
+                m["verified_lifecycle"].snapshot(cid,n,record)
+                ep=o["NetworkSettings"]["Networks"][t.NET]; e=net["Containers"][cid]
+                need(e["Name"]==o["Name"][1:] and e["IPv4Address"]==ep["IPAddress"]+"/16"
+                     and not e["IPv6Address"] and e["EndpointID"]==ep["EndpointID"]
+                     and e["MacAddress"]==ep["MacAddress"],"Original endpoint differs")
         for n,cid in candidate.items():
             o=objects[cid]
             s["replacement"](t,n,o,base,cid,cid in active)
+            epoch_key=(o["State"]["StartedAt"],o["RestartCount"])
+            candidate_epochs.setdefault(n,epoch_key)
+            need(candidate_epochs[n]==epoch_key,"Candidate unexpectedly restarted")
             # Exact predecessor HostConfig, except the already accepted
             # Docker default null/false OOM representation.
-            h=dict(o["HostConfig"]);prior=dict(objects[original[n]]["HostConfig"])
+            h=dict(o["HostConfig"]);prior=dict(original_hosts[n])
             need(set(h)==set(prior) and "OomKillDisable" in h
                  and all(v is None or v is False for v in (h["OomKillDisable"],prior["OomKillDisable"])),
                  "Candidate HostConfig scope differs")
@@ -275,6 +332,7 @@ def admit_prewrite_recovery(*, a,s,m,lib,old,epoch,env,work,assert_coordination)
                      and e["MacAddress"]==ep["MacAddress"],"Candidate endpoint differs")
         running={n:record["services"][n]["id"] for n in s["DATA"]}
         running.update({n:cid for n,cid in candidate.items() if cid in active})
+        running.update({n:cid for n,cid in original.items() if cid in active})
         allowed=set();addresses=set()
         for cid in running.values():
             addresses.add(objects[cid]["NetworkSettings"]["Networks"][t.NET]["IPAddress"])
@@ -293,14 +351,137 @@ def admit_prewrite_recovery(*, a,s,m,lib,old,epoch,env,work,assert_coordination)
         assert_coordination()
         return active
 
-    active=snapshot()
-    q=subprocess.run(m["capture_local"].dump_command(record["services"]["db"]["id"],record["database"]),
-                     capture_output=True,timeout=900)
-    need(q.returncode==0 and a["normalized"](q.stdout)==sql
-         and all(a["files_match"](record,backup).values()),"Held SQL or files differ from cutover")
-    need(snapshot()==active,"Recovery runtime changed during comparison")
-    need(bs.verify(backup,s["OLD_RECORD"],receipt["manifest"])==receipt,"Backup changed during comparison")
-    # Private return to a later reviewed caller, not a public receipt or
-    # execution permission. No actual NAS mount/re-read is done here.
-    return {"originals":original,"candidates":candidate,"running":active,
-            "checkpoint":receipt,"checkpoint_state":"MATCH","recovery_authorized":False}
+    def verify(expected=None,resumed=None):
+        active=snapshot(expected,resumed)
+        q=subprocess.run(m["capture_local"].dump_command(record["services"]["db"]["id"],record["database"]),
+                         capture_output=True,timeout=900)
+        need(q.returncode==0 and a["normalized"](q.stdout)==sql
+             and all(a["files_match"](record,backup).values()),"Held SQL or files differ from cutover")
+        need(snapshot(expected,resumed)==active,"Recovery runtime changed during comparison")
+        need(bs.verify(backup,s["OLD_RECORD"],receipt["manifest"])==receipt,"Backup changed during comparison")
+        return active
+    active=verify()
+    admitted={"originals":original,"candidates":candidate,"running":active,
+              "checkpoint":receipt,"checkpoint_state":"MATCH","recovery_authorized":False}
+    # Private in-memory context, not execution permission or NAS readback.
+    return admitted,verify,record,base,names,files
+
+
+def bounded_candidate_stop(*, docker, name, cid, candidates, running, inspect, run, guard, attempted):
+    """One approved 20-second Docker stop, exact candidate application only.
+
+    Possible forced fallback is deliberately bounded by the owner-approved
+    policy. No retry, extra signal or action on data services. Caller records
+    a durable attempt first, authenticates image/identity and writer hold in
+    guard, and independently verifies SQL/files before any later transition.
+    """
+    def need(ok,msg):
+        if not ok:
+            raise RuntimeError(msg)
+    need(docker==("docker","--host","unix:///var/run/docker.sock")
+         and name in APPS and candidates.get(name)==cid
+         and re.fullmatch("[0-9a-f]{64}",cid) and cid in running and cid not in attempted,
+         "Unexpected or repeated candidate stop")
+    guard()
+    first=inspect(cid)
+    need(first["Id"]==cid and first["State"]["Running"] is True
+         and not first["State"]["OOMKilled"],"Candidate stop state differs")
+    attempted.add(cid)
+    run(docker+("stop","--time","20",cid),timeout=45)
+    final=inspect(cid)
+    need(final["Id"]==cid and final["Image"]==first["Image"]
+         and final["State"]["StartedAt"]==first["State"]["StartedAt"]
+         and final["RestartCount"]==first["RestartCount"]
+         and final["State"]["Running"] is False and final["State"]["OOMKilled"] is False
+         and final["State"]["ExitCode"] in (0,137,143),
+         "Unexpected candidate stop outcome; preserve evidence")
+    return final["State"]["ExitCode"]
+
+
+def execute_prewrite_recovery_held(*, a,s,m,lib,old,epoch,env,work,assert_coordination):
+    """Review-library adapter for approved emergency prewrite recovery only.
+
+    No CLI, public reopen, activation, backup creation, import, database
+    restore or repeat. Caller must authenticate the pinned modules, acquire
+    the existing shared lock/trust scope, and maintain truthful exclusive
+    operator coordination. The separately approved policy is not current
+    host/maintenance authorization. Any failure leaves ingress held and
+    durable attempt evidence; no automatic escalation or restart.
+    """
+    import subprocess
+    from pathlib import Path
+    t=m["active_target"];sc=m["service_control"]
+    admitted,verify,record,base,names,files=_prepare_prewrite_recovery(
+        a=a,s=s,m=m,lib=lib,old=old,epoch=epoch,env=env,work=work,
+        assert_coordination=assert_coordination)
+    original=admitted["originals"];candidate=admitted["candidates"]
+    current=set(admitted["running"]);resumed={};attempted=set()
+    journal_path=work/"prewrite-recovery"
+    env["confirm"]("APPROVE HELD PREWRITE RECOVERY "+work.name+
+        "; EXACT CANDIDATE STOP 20 SECONDS POSSIBLE FORCED FALLBACK; "+
+        "NO OTHER USERS OR WRITERS; NO DB RESTORE OR REOPEN")
+    verify(current,resumed)
+    journal=None
+    def need(ok,msg):
+        if not ok:
+            raise RuntimeError(msg)
+    def mark(phase):
+        nonlocal journal
+        if journal is None:
+            need(phase=="PREWRITE_RECOVERY_ATTEMPTED" and not journal_path.exists(),
+                 "Recovery journal already exists")
+            journal=m["hold_resume"].Journal(journal_path)
+        journal.mark(phase)
+
+    class Adapter:
+        def admit(self,old_ids,new_ids,active):
+            need(old_ids==original and new_ids==candidate and active==current
+                 and not journal_path.exists(),"Recovery admission changed or replayed")
+            verify(current,resumed)
+        def assert_held(self,active):
+            need(active==current,"Recovery transition state differs")
+            verify(current,resumed)
+        def stop_candidate(self,n,cid):
+            code=bounded_candidate_stop(docker=t.D,name=n,cid=cid,candidates=candidate,
+                running=current,inspect=lambda v:s["container"](t,v),run=sc.run,
+                guard=lambda:verify(current,resumed),attempted=attempted)
+            current.remove(cid)
+            # Exit code recorded privately; 137 is allowed by the specific
+            # policy, not described as graceful. Never stop again.
+            local=m["capture_local"]
+            local.write(journal_path/(n+".exit"),(str(code)+"\n").encode())
+            local.syncdir(journal_path)
+        def start_original(self,n,cid):
+            need(cid==original.get(n) and cid not in current
+                 and not current&set(candidate.values()),"Unexpected original start")
+            verify(current,resumed)
+            before=s["container"](t,cid)
+            need(before["State"]["Running"] is False,"Original already running")
+            sc.run(t.D+("start",cid),timeout=60)
+            after=s["container"](t,cid)
+            need(after["State"]["Running"] is True and after["Id"]==cid
+                 and after["State"]["StartedAt"]!=before["State"]["StartedAt"],
+                 "Original restart not established")
+            resumed[n]=after["State"]["StartedAt"]
+            current.add(cid)
+            port={"backend":8000,"websocket":9000,"frontend":8080}[n]
+            probe="import socket,sys; s=socket.create_connection(('127.0.0.1',int(sys.argv[1])),2); s.close()"
+            def ready():
+                assert_coordination()
+                o=s["container"](t,cid)
+                need(o["State"]["Running"] and o["State"]["StartedAt"]==resumed[n],
+                     "Original restart epoch changed")
+                q=subprocess.run(t.D+("exec",cid,t.BENCH+"/env/bin/python","-B","-c",probe,str(port)),
+                    stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5)
+                return q.returncode==0
+            sc.await_check(ready,timeout=90)
+        def verify_original_held(self,old_ids,new_ids):
+            need(old_ids==original and new_ids==candidate and current==set(original.values()),
+                 "Original runtime not fully recovered")
+            verify(current,resumed)
+            # Do not reopen public ingress. TCP readiness plus exact original
+            # process identity and whole-SQL parity is held-state evidence.
+            # Native/HTTPS/named-user public admission is a separate step.
+    result=recover_prewrite_held(journal_names=names,receipts=files,originals=original,
+        candidates=candidate,running=current,adapter=Adapter(),mark=mark)
+    return result

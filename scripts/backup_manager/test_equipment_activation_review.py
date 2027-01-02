@@ -459,5 +459,48 @@ class ActivationReview(unittest.TestCase):
             with self.subTest(changes=changes),self.assertRaises(RuntimeError):
                 check(**dict(args,**changes))
 
+
+    def test_bounded_candidate_stop_scope_and_outcome(self):
+        cid="4"*64
+        candidates={"backend":cid}
+        initial={"Id":cid,"Image":"candidate","RestartCount":0,
+                 "State":{"Running":True,"OOMKilled":False,"StartedAt":"epoch"}}
+        final=dict(initial,State=dict(initial["State"],Running=False,ExitCode=137))
+        def exercise(**changes):
+            calls=[];attempted=set()
+            seen=[]
+            def inspect(v):
+                self.assertEqual(v,cid)
+                seen.append(v)
+                return initial if len(seen)==1 else final
+            def run(command,timeout):
+                calls.append((command,timeout))
+            args=dict(docker=("docker","--host","unix:///var/run/docker.sock"),name="backend",
+                      cid=cid,candidates=candidates,running={cid},inspect=inspect,
+                      run=run,guard=lambda:None,attempted=attempted)
+            return recovery.bounded_candidate_stop(**dict(args,**changes)),calls,attempted
+        code,calls,attempted=exercise()
+        self.assertEqual(code,137)
+        self.assertEqual(calls,[(("docker","--host","unix:///var/run/docker.sock","stop","--time","20",cid),45)])
+        self.assertEqual(attempted,{cid})
+        for changes in ({"name":"db"},{"cid":"5"*64},{"running":set()},
+                        {"attempted":{cid}},{"docker":("docker",)}):
+            with self.subTest(changes=changes),self.assertRaises(RuntimeError):
+                exercise(**changes)
+        def fail(command,timeout):
+            raise RuntimeError("uncertain stop")
+        with self.assertRaises(RuntimeError):
+            exercise(run=fail)
+        for state in (dict(final["State"],OOMKilled=True),
+                      dict(final["State"],Running=True),
+                      dict(final["State"],ExitCode=1)):
+            bad=dict(final,State=state)
+            seen=[]
+            def inspect(v):
+                seen.append(v)
+                return initial if len(seen)==1 else bad
+            with self.assertRaises(RuntimeError):
+                exercise(inspect=inspect)
+
 if __name__=="__main__":
     unittest.main()
