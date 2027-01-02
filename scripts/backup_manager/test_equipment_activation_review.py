@@ -432,5 +432,29 @@ class ActivationReview(unittest.TestCase):
             self.assertEqual(a.calls,[])
             self.assertEqual(marks,[])
 
+
+    def test_prewrite_recovery_exact_inventory(self):
+        original={n:str(i+1)*64 for i,n in enumerate(recovery.APPS)}
+        candidate={n:str(i+4)*64 for i,n in enumerate(recovery.APPS)}
+        fixed={str(i)*64 for i in (7,8,9)}|{"a"*64}
+        data={str(i)*64 for i in (7,8,9)}
+        active=data|{candidate["backend"]}
+        objects={cid:cid in active for cid in set(original.values())|set(candidate.values())|fixed}
+        args=dict(originals=original,candidates=candidate,fixed=fixed,observed=objects,
+                  endpoints=active,data=data)
+        check=recovery.reconcile_prewrite_inventory
+        self.assertEqual(check(**args),{candidate["backend"]})
+        for changes in (
+            {"observed":dict(objects,**{"b"*64:False})},
+            {"observed":{cid:v for cid,v in objects.items() if cid!=candidate["frontend"]}},
+            {"observed":dict(objects,**{original["backend"]:True})},
+            {"observed":dict(objects,**{"a"*64:True})},
+            {"endpoints":active|{candidate["websocket"]}},
+            {"endpoints":active-{candidate["backend"]}},
+            {"candidates":dict(candidate,backend=original["backend"])},
+        ):
+            with self.subTest(changes=changes),self.assertRaises(RuntimeError):
+                check(**dict(args,**changes))
+
 if __name__=="__main__":
     unittest.main()
