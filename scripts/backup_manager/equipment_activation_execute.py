@@ -13,11 +13,14 @@ import re
 import stat
 import subprocess
 import sys
+import time
 
 PINS={"admission":"5106dfdf8c4009177c96c17df0dd6c726c2fb14c",
       "successor":"c524acd017f294fb925aa69e2cb0d633fcf8c10c",
       "runtime":"db37c9ae00afc119d031f157c0640a0852ef4ce2",
       "native":"5e41ccb4f890650ece9a1d5126491ecaa05f73d2"}
+RECOVERY_PIN="f335b1a4c3a2a25fa337e9e9a0feda721051ee9b"
+RECOVERY_MODES=("review-prewrite","recover-prewrite-held","review-recovered-original","resume-recovered-public")
 BASELINE="a3df13c68fcea944cfb4841d18ed2c15455ea541e55a8f1e3e98388a8265b1bb"
 ACTIVATION="a9f2c30d6b0847e3a1c54e729d8b6f10"
 SCOPE="Equipment Registry scoped activation 2026-12-29; owner approval and local exclusive maintenance confirmation"
@@ -70,16 +73,119 @@ def compare_recovery_sql(*, a, protected, schema, expected_protected, expected_s
     return {"protected_sql":"MATCH","schema":"MATCH","recovery_authorized":False}
 
 
+def recovery_route(mode,category,files,completed):
+    """No implicit state conversion, post-write recovery, or replay."""
+    need(mode in RECOVERY_MODES and category=="PREWRITE_REPLACEMENT_REVIEW",
+         "Only authenticated prewrite replacement recovery is supported")
+    need(not ({"metadata-recovery.json","protected-sha256","schema-sha256",
+               "original-recovery","ORIGINAL_RESUMED","successor.json",
+               "successor-binding.json","PASS","recovered-public-admission"}&files),
+         "Metadata, previous public admission or incompatible recovery evidence exists")
+    if mode in ("review-prewrite","recover-prewrite-held"):
+        need("prewrite-recovery" not in files and not completed,
+             "Existing prewrite recovery attempt; do not repeat")
+    else:
+        need("prewrite-recovery" in files and completed,
+             "Completed held original recovery required")
+    return {"review-prewrite":"admit_prewrite_recovery",
+            "recover-prewrite-held":"execute_prewrite_recovery_held",
+            "review-recovered-original":"review_recovered_original",
+            "resume-recovered-public":"resume_recovered_original_public"}[mode]
+
+
+def recovery_dispatch(*, args,a,s,lib,old,epoch,env,m,work,recovery,lock_fd):
+    """Attended caller for the previously reviewed prewrite-only recovery.
+
+    The external approval reference is supplied by the operator and must
+    refer to genuine owner approval; it is not an authorization issuer.
+    The local confirmation and deadline are additional guards, not proof
+    of a continuous exclusive writer barrier. The selected recovery library
+    performs the state-specific receipt/identity/SQL/file checks.
+    """
+    t=m["active_target"];sc=m["service_control"];mg=m["manual_gates"]
+    need(type(args.receipt_sha256) is str and re.fullmatch("[0-9a-f]{64}",args.receipt_sha256),
+         "Supply independently retained activation receipt SHA256")
+    env["validate_ref"](args.recovery_approval_ref)
+    need(type(args.recovery_window_minutes) is int and 5<=args.recovery_window_minutes<=env["WINDOW"],
+         "Supply a bounded current recovery coordination window")
+    m["bound_run"].private(work)
+    m["bound_run"].private(work/"journal")
+    def journal_state():
+        markers=sorted(p.name for p in (work/"journal").iterdir())
+        need(all(t.trusted_file(work/"journal"/p)==b"\n" for p in markers),"Invalid activation journal")
+        files={p.name for p in work.iterdir()}
+        completed=False
+        if "prewrite-recovery" in files:
+            directory=work/"prewrite-recovery"
+            m["bound_run"].private(directory)
+            completed=(directory/"recovered-binding.json").is_file()
+        category=recovery["classify"](markers,files)["category"]
+        route=recovery_route(args.mode,category,files,completed)
+        return markers,files,route
+    initial=journal_state()
+    boot=epoch["boot_id"]()
+    caddy=mg.caddy_guard()
+    clock_start=time.monotonic()
+    deadline=datetime.now(timezone.utc)+timedelta(minutes=args.recovery_window_minutes)
+    start_lock=os.fstat(lock_fd)
+    def coordinate():
+        env["host_guard"]()
+        now=os.fstat(lock_fd)
+        path=sc.LOCK.lstat()
+        need(stat.S_ISREG(now.st_mode) and now.st_uid==0 and not now.st_mode&0o077
+             and now.st_nlink==1
+             and (now.st_dev,now.st_ino)==(start_lock.st_dev,start_lock.st_ino)==(path.st_dev,path.st_ino),
+             "Maintenance lock identity changed")
+        need(datetime.now(timezone.utc)<deadline
+             and time.monotonic()-clock_start<60*args.recovery_window_minutes
+             and epoch["boot_id"]()==boot and mg.caddy_guard()==caddy,
+             "Recovery coordination expired or boot/proxy identity changed")
+    coordinate()
+    env["confirm"]("CONFIRM CURRENT ATTENDED RECOVERY "+ACTIVATION+
+        "; MODE "+args.mode+"; OWNER APPROVAL "+args.recovery_approval_ref+
+        "; NO OTHER USERS OR WRITERS; NO DATABASE RESTORE OR IMPORT")
+    coordinate()
+    need(journal_state()==initial,"Recovery evidence changed during confirmation")
+    result=recovery[initial[2]](a=a,s=s,m=m,lib=lib,old=old,epoch=epoch,env=env,
+        work=work,receipt_sha256=args.receipt_sha256,assert_coordination=coordinate)
+    # Never print private IDs, receipt contents, fingerprints or operator
+    # reference from the returned context. Do not add post-success failure
+    # conditions outside the public adapter's own failure-hold scope.
+    if args.mode=="review-prewrite":
+        print("PASS: Held prewrite recovery admission; no service action",flush=True)
+    elif args.mode=="recover-prewrite-held":
+        print("PASS: Original application recovered; ingress remains held",flush=True)
+    elif args.mode=="review-recovered-original":
+        print("PASS: Recovered original held admission; no public reopen",flush=True)
+    else:
+        print("PASS: Recovered original public admission and named-login confirmation",flush=True)
+    print("NO IMPORT OR DATABASE RESTORE PERFORMED",flush=True)
+    return result
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("mode",choices=("check","execute","inspect","resume-original"))
+    p.add_argument("mode",choices=("check","execute","inspect","resume-original")+RECOVERY_MODES)
     p.add_argument("--receipt-sha256")
+    p.add_argument("--recovery-source")
+    p.add_argument("--recovery-approval-ref")
+    p.add_argument("--recovery-window-minutes",type=int)
     for k in ("admission","successor","runtime","native","final","recovered","review","launcher","manifest","csv"):
         p.add_argument(k)
     args=p.parse_args()
     need(os.geteuid()==0 and os.environ.get("SUDO_USER")=="ccpcadmin" and sys.flags.isolated and sys.dont_write_bytecode,"Wrong operator/mode")
     os.umask(0o077)
     a,s,r,n=(pinned(getattr(args,k),v) for k,v in PINS.items())
+    recovery=None
+    if args.mode in RECOVERY_MODES:
+        need(all(v is not None for v in (args.recovery_source,args.recovery_approval_ref,
+                                         args.recovery_window_minutes)),
+             "Recovery source and current coordination evidence required")
+        recovery=pinned(args.recovery_source,RECOVERY_PIN)
+    else:
+        need(all(v is None for v in (args.recovery_source,args.recovery_approval_ref,
+                                     args.recovery_window_minutes)),
+             "Recovery arguments require an explicit recovery mode")
     for probe in ("METADATA","PATCH","VERIFY","OBSERVE"):
         compile(n[probe],"<native-"+probe+">","exec")
     lib,old,epoch,env,m=a["prepare"](args.final,args.recovered,args.review,args.launcher)
@@ -90,7 +196,11 @@ def main():
         local.syncdir(work)
     def read(name):
         return json.loads(t.trusted_file(work/name))
-    with sc.exclusive_lock(sc.LOCK),env["trust"]():
+    with sc.exclusive_lock(sc.LOCK) as lock_fd,env["trust"]():
+        if args.mode in RECOVERY_MODES:
+            recovery_dispatch(args=args,a=a,s=s,lib=lib,old=old,epoch=epoch,env=env,m=m,
+                              work=work,recovery=recovery,lock_fd=lock_fd)
+            return
         if args.mode=="resume-original":
             resume_original(args,work,a,s,lib,old,epoch,env,m,write,read)
             return

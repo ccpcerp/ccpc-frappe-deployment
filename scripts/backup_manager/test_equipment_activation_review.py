@@ -599,5 +599,35 @@ class ActivationReview(unittest.TestCase):
         source=Path(execute.__file__).read_text()
         self.assertLess(source.index('write("schema-sha256"'),source.index('mark("METADATA_APPLY_ATTEMPTED")'))
 
+
+    def test_recovery_caller_pin_and_route(self):
+        raw=(Path(__file__).parent/"equipment_activation_recovery_review.py").read_bytes()
+        self.assertEqual(hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest(),
+                         execute.RECOVERY_PIN)
+        category="PREWRITE_REPLACEMENT_REVIEW"
+        clean={"predecessor.json","baseline.json","cutover-checkpoint.json","backend.id"}
+        recovered=clean|{"prewrite-recovery"}
+        route=execute.recovery_route
+        self.assertEqual(route("review-prewrite",category,clean,False),"admit_prewrite_recovery")
+        self.assertEqual(route("recover-prewrite-held",category,clean,False),"execute_prewrite_recovery_held")
+        self.assertEqual(route("review-recovered-original",category,recovered,True),"review_recovered_original")
+        self.assertEqual(route("resume-recovered-public",category,recovered,True),"resume_recovered_original_public")
+        for mode in execute.RECOVERY_MODES:
+            appropriate=recovered if mode in execute.RECOVERY_MODES[2:] else clean
+            done=appropriate==recovered
+            for bad in ("metadata-recovery.json","protected-sha256","schema-sha256",
+                        "successor.json","recovered-public-admission","PASS"):
+                with self.assertRaises(RuntimeError):
+                    route(mode,category,appropriate|{bad},done)
+            for other in ("METADATA_OUTCOME_REVIEW","PATCH_OUTCOME_REVIEW",
+                          "PUBLIC_ADMISSION_REVIEW","HOLD_UNRECONCILED"):
+                with self.assertRaises(RuntimeError):
+                    route(mode,other,appropriate,done)
+        for mode,files,done in (("recover-prewrite-held",recovered,False),
+                                ("resume-recovered-public",recovered,False),
+                                ("resume-recovered-public",clean,False)):
+            with self.assertRaises(RuntimeError):
+                route(mode,category,files,done)
+
 if __name__=="__main__":
     unittest.main()
