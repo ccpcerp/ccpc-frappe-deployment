@@ -38,6 +38,38 @@ def pinned(path,blob):
     exec(compile(data,str(path),"exec"),env)
     return env
 
+def comparison_dump_command(local,cid,schema,exclude=(),schema_only=False):
+    """Exact native dump with only reviewed static exclusions or all-table DDL.
+
+    Schema-only is a separate comparison, never a replacement for the full
+    checkpoint. Excluding metadata tables from data comparison also excludes
+    their DDL, so the independent all-table schema digest is essential.
+    """
+    need(type(schema_only) is bool and not(schema_only and exclude)
+         and type(exclude) is tuple and len(set(exclude))==len(exclude)
+         and set(exclude)<=set(CHANGED),"Unexpected SQL comparison scope")
+    cmd=list(local.dump_command(cid,schema))
+    if schema_only or exclude:
+        need(re.fullmatch("[A-Za-z0-9_]{1,64}",schema),"Wrong schema")
+        i=cmd.index("sh")+2
+        opts="--no-data" if schema_only else " ".join(
+            "--ignore-table='"+schema+"."+name+"'" for name in exclude)
+        need(cmd[i].count('--databases "$1"')==1,"Unexpected native dump command")
+        cmd[i]=cmd[i].replace('--databases "$1"',opts+' --databases "$1"')
+    return tuple(cmd)
+
+
+def compare_recovery_sql(*, a, protected, schema, expected_protected, expected_schema):
+    """Read-only evidence comparison; matching bytes do not authorize recovery."""
+    need(all(type(v) is str and re.fullmatch("[0-9a-f]{64}",v)
+             for v in (expected_protected,expected_schema)),"Missing prewrite SQL fingerprints")
+    need(hashlib.sha256(a["normalized"](protected)).hexdigest()==expected_protected,
+         "Protected SQL differs")
+    need(hashlib.sha256(a["normalized"](schema)).hexdigest()==expected_schema,
+         "Complete database schema differs")
+    return {"protected_sql":"MATCH","schema":"MATCH","recovery_authorized":False}
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("mode",choices=("check","execute","inspect","resume-original"))
@@ -92,7 +124,68 @@ def main():
                     observed=json.loads(lines[0].split(": ",1)[1])
                     need(t.prop(t.SOCKET,"ActiveState")=="inactive","Ingress changed during observation")
                     print("METADATA OBSERVATION:",n["compare_metadata_evidence"](read("metadata-recovery.json"),observed),flush=True)
-                    print("HOLD: Metadata comparison only; protected SQL and actual writer boundary still require review",flush=True)
+                    # The older receipt format did not record all-table DDL.
+                    # Never manufacture that baseline from a current dump.
+                    if all((work/name).is_file() for name in ("protected-sha256","schema-sha256")):
+                        need(not any((work/name).exists() for name in
+                            ("prewrite-recovery","original-recovery","recovered-public-admission","PASS")),
+                            "Prior recovery or public admission exists")
+                        need(args.receipt_sha256 is not None
+                             and re.fullmatch("[0-9a-f]{64}",args.receipt_sha256),
+                             "Independently recorded activation receipt digest required")
+                        auth=m["websocket_authorization"].WebsocketAuthorization(work,ACTIVATION,
+                            s["OLD_RECORD"],ids["websocket"],args.receipt_sha256)
+                        auth.verify_historical(s["OLD_RECORD"],ids["websocket"])
+                        journal=work/"journal"
+                        m["bound_run"].private(journal)
+                        markers=sorted(p.name for p in journal.iterdir())
+                        need(all(t.trusted_file(journal/name)==b"\n" for name in markers)
+                             and any(name.endswith("-METADATA_APPLY_ATTEMPTED") for name in markers)
+                             and not any("REOPEN_" in name or "PUBLIC_RESUMED" in name for name in markers),
+                             "No authenticated held metadata attempt")
+                        new={name:t.trusted_file(work/(name+".id")).decode().strip() for name in t.APPS}
+                        pinned_runtime=s["probe"](t,sc,record,base,new,"inactive")
+                        caddy=mg.caddy_guard()
+                        def guard():
+                            need(mg.caddy_guard()==caddy and s["probe"](t,sc,record,base,new,"inactive")==pinned_runtime
+                                 and sorted(p.name for p in journal.iterdir())==markers
+                                 and all(t.trusted_file(journal/name)==b"\n" for name in markers),
+                                 "Held metadata runtime or journal changed")
+                            auth.verify_historical(s["OLD_RECORD"],ids["websocket"])
+                            running={**{n:ids[n] for n in t.DATA},**new}
+                            allowed=set();addresses=set()
+                            for service,cid in running.items():
+                                o=s["container"](t,cid)
+                                addresses.add(o["NetworkSettings"]["Networks"][t.NET]["IPAddress"])
+                                lines=t.docker("top",cid,"-eo","pid").splitlines()
+                                need(lines and lines[0].strip()=="PID","Unexpected process inventory")
+                                allowed.update(int(x.strip()) for x in lines[1:])
+                            mg.host_quiet(addresses)
+                            mg.app_quiet(running)
+                            mg.writer_snapshot([Path(p) for p in record["volumes"].values()],allowed)
+                            sql=("SELECT @@event_scheduler; SELECT COUNT(*) FROM information_schema.EVENTS WHERE STATUS='ENABLED'; "
+                                 "SELECT COUNT(*) FROM information_schema.INNODB_TRX; "
+                                 "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID<>CONNECTION_ID() AND COMMAND NOT IN ('Sleep','Daemon');")
+                            out=t.command(t.D+("exec","-i",ids["db"],"sh","-c",
+                                'export MYSQL_PWD="$(cat /run/secrets/mariadb-root-password)"; exec mariadb --protocol=socket -uroot --binary-mode -N'),sql.encode())
+                            need(out=="OFF\n0\n0\n0","Unexpected database activity")
+                        guard()
+                        protected=t.trusted_file(work/"protected-sha256").decode().strip()
+                        schema=t.trusted_file(work/"schema-sha256").decode().strip()
+                        def snapshot(**kwargs):
+                            guard()
+                            q=subprocess.run(comparison_dump_command(local,ids["db"],record["database"],**kwargs),
+                                             capture_output=True,timeout=900)
+                            need(q.returncode==0,"Read-only metadata SQL comparison failed")
+                            guard()
+                            return q.stdout
+                        compare_recovery_sql(a=a,protected=snapshot(exclude=CHANGED),
+                            schema=snapshot(schema_only=True),expected_protected=protected,expected_schema=schema)
+                        need(t.trusted_file(work/"protected-sha256").decode().strip()==protected
+                             and t.trusted_file(work/"schema-sha256").decode().strip()==schema,
+                             "Prewrite evidence changed during review")
+                        print("PASS: Protected SQL and complete schema match prewrite evidence",flush=True)
+                    print("HOLD: Metadata comparison only; protected SQL and actual writer boundary still require review before any recovery",flush=True)
             if (work/"successor.json").is_file():
                 new={name:t.trusted_file(work/(name+".id")).decode().strip() for name in t.APPS}
                 successor=s["probe"](t,sc,record,base,new,t.prop(t.SOCKET,"ActiveState"))
@@ -202,18 +295,10 @@ def main():
                 out=t.command(t.D+("exec","-i",adapter.ids["db"],"sh","-c",
                     'export MYSQL_PWD="$(cat /run/secrets/mariadb-root-password)"; exec mariadb --protocol=socket -uroot --binary-mode -N'),sql.encode())
                 need(out=="OFF\n0\n0\n0","Unexpected active database transaction or event")
-            def dump(exclude=()):
+            def dump(exclude=(),schema_only=False):
                 quiet()
-                cmd=list(m["capture_local"].dump_command(adapter.ids["db"],record["database"]))
-                # The exact native command ends in --databases "$1", in one
-                # shell string. Add only known static table identifiers.
-                need(set(exclude)<=set(CHANGED),"Unexpected dump exclusion")
-                if exclude:
-                    need(re.fullmatch("[A-Za-z0-9_]{1,64}",record["database"]),"Wrong schema")
-                    i=cmd.index("sh")+2
-                    opts=" ".join("--ignore-table='"+record["database"]+"."+name+"'" for name in exclude)
-                    need(cmd[i].count('--databases "$1"')==1,"Unexpected native dump command")
-                    cmd[i]=cmd[i].replace('--databases "$1"',opts+' --databases "$1"')
+                cmd=comparison_dump_command(local,adapter.ids["db"],record["database"],
+                                            exclude=exclude,schema_only=schema_only)
                 q=subprocess.run(cmd,capture_output=True,timeout=900)
                 need(q.returncode==0,"Native SQL comparison failed")
                 quiet()
@@ -249,22 +334,28 @@ def main():
             need(read("metadata-recovery.json")==baseline,"Recovery evidence readback differs")
             need(dump()==initial,"Read-only metadata check changed SQL")
             protected=dump(CHANGED)
+            schema=dump(schema_only=True)
             write("protected-sha256",(hashlib.sha256(protected).hexdigest()+"\n").encode())
+            write("schema-sha256",(hashlib.sha256(schema).hexdigest()+"\n").encode())
+            need(dump()==initial and dump(schema_only=True)==schema,"Prewrite SQL or schema changed")
             mark("METADATA_APPLY_ATTEMPTED")
             probe("metadata-apply",n["METADATA"],"PASS: Scoped metadata commit accepted","apply")
-            need(dump(CHANGED)==protected,"Unrelated SQL changed during metadata")
+            need(dump(CHANGED)==protected and dump(schema_only=True)==schema,
+                 "Unrelated SQL or schema changed during metadata")
             mark("METADATA_APPLY_PASS")
             # Preserve metadata-inclusive database; patch may add only one
             # exact native Patch Log row.
             before_patch=dump(("tabPatch Log",))
             mark("PATCH_ATTEMPTED")
             probe("patch",n["PATCH"],"PASS: Scoped authentic patch accepted")
-            need(dump(("tabPatch Log",))==before_patch and dump(CHANGED)==protected,"Unrelated SQL changed during patch")
+            need(dump(("tabPatch Log",))==before_patch and dump(CHANGED)==protected
+                 and dump(schema_only=True)==schema,"Unrelated SQL or schema changed during patch")
             mark("PATCH_PASS")
             after=dump()
             probe("runtime-verify",n["VERIFY"],"PASS: Native candidate importer authorization smoke")
             successor=rt.smoke()
-            need(dump()==after and all(a["files_match"](record,backup).values()),"Runtime smoke changed protected state")
+            need(dump()==after and dump(schema_only=True)==schema
+                 and all(a["files_match"](record,backup).values()),"Runtime smoke changed protected state")
             mark("CANDIDATE_READY")
             write("successor.json",local.encode(successor))
             write("successor-binding.json",local.encode({"predecessor":s["OLD_RECORD"],"baseline":BASELINE,

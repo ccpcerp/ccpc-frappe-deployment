@@ -583,5 +583,21 @@ class ActivationReview(unittest.TestCase):
                 exercise(fail)
         exercise("https",True)
 
+
+    def test_metadata_recovery_schema_comparison_scope(self):
+        local=__import__("capture_local")
+        cmd=execute.comparison_dump_command(local,"1"*64,"fixture",exclude=execute.CHANGED)
+        for table in execute.CHANGED:
+            self.assertIn("--ignore-table='fixture."+table+"'",cmd[7])
+        ddl=execute.comparison_dump_command(local,"1"*64,"fixture",schema_only=True)
+        self.assertIn("--no-data",ddl[7])
+        self.assertNotIn("--ignore-table",ddl[7])
+        for kwargs in ({"exclude":("tabUser",)},{"exclude":("tabDocType","tabDocType")},
+                       {"exclude":execute.CHANGED,"schema_only":True}):
+            with self.assertRaises(RuntimeError):
+                execute.comparison_dump_command(local,"1"*64,"fixture",**kwargs)
+        source=Path(execute.__file__).read_text()
+        self.assertLess(source.index('write("schema-sha256"'),source.index('mark("METADATA_APPLY_ATTEMPTED")'))
+
 if __name__=="__main__":
     unittest.main()

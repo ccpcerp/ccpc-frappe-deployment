@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import backup_set
+import hashlib
+import equipment_activation_execute as activation
 import capture_local
 import equipment_activation_admission as admission
 import equipment_activation_successor_review as review
@@ -106,6 +108,36 @@ def main():
                 out.write(b"corrupt")
             reject(lambda:verify(**args))
             print("PASS: Actual SQL, configuration, public/private attachment drift, wrong target, same-directory and corrupt-copy rejection",flush=True)
+
+            # A separate synthetic metadata interruption boundary in the
+            # same disposable DB. Exact native dump options, no Frappe or
+            # production data. DDL changes in excluded tables must be caught.
+            for table in activation.CHANGED:
+                sql("CREATE TABLE ccpc_fixture.`"+table+"` (id INT PRIMARY KEY, flag INT NOT NULL); INSERT INTO ccpc_fixture.`"+table+"` VALUES(1,0)")
+            def evidence(**kwargs):
+                guard()
+                raw=call(*activation.comparison_dump_command(capture_local,cid,"ccpc_fixture",**kwargs)).stdout
+                guard()
+                return raw
+            def digest(raw):
+                return hashlib.sha256(admission.normalized(raw)).hexdigest()
+            expected={"expected_protected":digest(evidence(exclude=activation.CHANGED)),
+                      "expected_schema":digest(evidence(schema_only=True))}
+            def check_metadata():
+                return activation.compare_recovery_sql(a=vars(admission),
+                    protected=evidence(exclude=activation.CHANGED),schema=evidence(schema_only=True),**expected)
+            for table in activation.CHANGED[:3]:
+                sql("UPDATE ccpc_fixture.`"+table+"` SET flag=1 WHERE id=1")
+            sql("INSERT INTO ccpc_fixture.`tabPatch Log` VALUES(2,1)")
+            assert check_metadata()=={"protected_sql":"MATCH","schema":"MATCH","recovery_authorized":False}
+            sql("INSERT INTO ccpc_fixture.proof VALUES(4)")
+            reject(check_metadata)
+            sql("DELETE FROM ccpc_fixture.proof WHERE id=4")
+            assert check_metadata()["schema"]=="MATCH"
+            sql("ALTER TABLE ccpc_fixture.`tabDocType` ADD COLUMN unexpected INT")
+            assert digest(evidence(exclude=activation.CHANGED))==expected["expected_protected"]
+            reject(check_metadata)
+            print("PASS: Actual metadata-only changes preserve protected SQL and schema; unrelated rows and excluded-table DDL rejected",flush=True)
     finally:
         guard()
         call(*BASE,"rm","-f","-v",cid,timeout=60)
