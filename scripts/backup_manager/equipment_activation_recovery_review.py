@@ -76,3 +76,65 @@ def classify(journal_names, receipts):
     if "HOLD_ATTEMPTED" in phases:
         return {"category":"PRE_REPLACEMENT_REVIEW","reason":"Existing original-resume mode may be considered only after all its own admission and approval checks"}
     return {"category":"PREFLIGHT_ONLY_REVIEW","reason":"No recorded ingress hold attempt; verify current live state"}
+
+
+
+def recover_prewrite_held(*, journal_names, receipts, originals, candidates, running,
+                          adapter, mark):
+    """Bounded application-only recovery transition; ingress stays held.
+
+    No host adapter, CLI, authorization issuer, SQL write, restore, removal,
+    creation or reopen. The caller must authenticate durable receipts and
+    current exclusive maintenance, prove the exact unchanged cutover SQL and
+    files, separately obtain recovery approval, and retain a fresh durable
+    recovery journal. Adapter methods must fail closed on drift, enforce
+    per-service stop/start policy, and verify exact IDs, configuration,
+    endpoints, retained objects and writer boundary at every transition.
+
+    Do not invoke again following any attempted transition without separate
+    reconciliation. The adapter's admit method must reject prior recovery.
+    """
+    def need(ok,msg):
+        if not ok:
+            raise RuntimeError(msg)
+    category=classify(journal_names,receipts)["category"]
+    need(category=="PREWRITE_REPLACEMENT_REVIEW","Not a prewrite replacement recovery")
+    need(type(originals) is dict and set(originals)==set(APPS)
+         and type(candidates) is dict and set(candidates)<={n for n in APPS if n+".id" in receipts}
+         and set(candidates)=={n for n in APPS if n+".id" in receipts}
+         and bool(candidates),"Wrong recovery service inventory")
+    ids=list(originals.values())+list(candidates.values())
+    need(all(type(cid) is str and re.fullmatch("[0-9a-f]{64}",cid) for cid in ids)
+         and len(ids)==len(set(ids)),"Invalid or aliased recovery IDs")
+    need(type(running) is set and running<=set(candidates.values()),
+         "Unexpected running application during prewrite recovery")
+    # All original apps must have stopped before any create attempt. A
+    # resumed original or unexpected ID therefore requires separate review.
+    originals=dict(originals); candidates=dict(candidates); current=set(running)
+    adapter.admit(dict(originals),dict(candidates),set(current))
+    adapter.assert_held(set(current))
+    mark("PREWRITE_RECOVERY_ATTEMPTED")
+    for name in reversed(APPS):
+        if name not in candidates or candidates[name] not in current:
+            continue
+        cid=candidates[name]
+        adapter.assert_held(set(current))
+        mark("STOP_CANDIDATE_"+name.upper()+"_ATTEMPTED")
+        adapter.stop_candidate(name,cid)
+        current.remove(cid)
+        adapter.assert_held(set(current))
+        mark("STOP_CANDIDATE_"+name.upper()+"_PASS")
+    need(not current,"Candidate still active")
+    for name in APPS:
+        cid=originals[name]
+        adapter.assert_held(set(current))
+        mark("START_ORIGINAL_"+name.upper()+"_ATTEMPTED")
+        adapter.start_original(name,cid)
+        current.add(cid)
+        adapter.assert_held(set(current))
+        mark("START_ORIGINAL_"+name.upper()+"_PASS")
+    adapter.verify_original_held(dict(originals),dict(candidates))
+    adapter.assert_held(set(originals.values()))
+    mark("ORIGINAL_READY_HELD")
+    return {"state":"ORIGINAL_READY_HELD","public_reopen_authorized":False,
+            "database_restore_authorized":False}

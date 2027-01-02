@@ -373,5 +373,64 @@ class ActivationReview(unittest.TestCase):
         self.assertEqual(check(before={},observed=None,final_verified=True,writer_hold_verified=True)["category"],
                          "HOLD_UNRECONCILED")
 
+
+    def test_prewrite_recovery_sequence_and_failure_boundaries(self):
+        originals={n:str(i+1)*64 for i,n in enumerate(recovery.APPS)}
+        candidates={n:str(i+4)*64 for i,n in enumerate(recovery.APPS)}
+        seq=recovery.SEQUENCES[0]
+        phases=seq[:seq.index("START_FRONTEND_PASS")+1]
+        names=["%03d-%s"%(i,p) for i,p in enumerate(phases,1)]
+        files={"predecessor.json","baseline.json","cutover-checkpoint.json"}|{n+".id" for n in candidates}
+        class Adapter:
+            def __init__(self,fail=None):
+                self.running=set(candidates.values())
+                self.calls=[]; self.fail=fail
+            def admit(self,old,new,active):
+                assert old==originals and new==candidates and active==self.running
+            def assert_held(self,active):
+                assert active==self.running
+            def stop_candidate(self,n,cid):
+                assert cid==candidates[n] and cid in self.running
+                self.calls.append(("stop",n))
+                self.running.remove(cid)
+                if self.fail==("stop",n):
+                    raise RuntimeError("Interrupted stop after effect")
+            def start_original(self,n,cid):
+                assert cid==originals[n] and not self.running&set(candidates.values())
+                self.calls.append(("start",n))
+                self.running.add(cid)
+                if self.fail==("start",n):
+                    raise RuntimeError("Interrupted start after effect")
+            def verify_original_held(self,old,new):
+                assert self.running==set(old.values()) and new==candidates
+        expected=[("stop",n) for n in reversed(recovery.APPS)]+[("start",n) for n in recovery.APPS]
+        def run(adapter,marks,**changes):
+            args=dict(journal_names=names,receipts=files,originals=originals,candidates=candidates,
+                      running=set(candidates.values()),adapter=adapter,mark=marks.append)
+            return recovery.recover_prewrite_held(**dict(args,**changes))
+        a=Adapter();marks=[]
+        self.assertEqual(run(a,marks),{"state":"ORIGINAL_READY_HELD","public_reopen_authorized":False,
+                                      "database_restore_authorized":False})
+        self.assertEqual(a.calls,expected)
+        self.assertEqual(marks[-1],"ORIGINAL_READY_HELD")
+        for index,fail in enumerate(expected):
+            a=Adapter(fail);marks=[]
+            with self.subTest(fail=fail),self.assertRaises(RuntimeError):
+                run(a,marks)
+            self.assertEqual(a.calls,expected[:index+1])
+            self.assertTrue(marks[-1].endswith("_ATTEMPTED"))
+        for changes in (
+            {"running":set(originals.values())},
+            {"candidates":dict(candidates,backend=originals["backend"])},
+            {"receipts":files-{"frontend.id"}},
+            {"journal_names":names+["%03d-METADATA_APPLY_ATTEMPTED"%(len(names)+1)],
+             "receipts":files|{"protected-sha256"}},
+        ):
+            a=Adapter();marks=[]
+            with self.subTest(changes=changes),self.assertRaises(RuntimeError):
+                run(a,marks,**changes)
+            self.assertEqual(a.calls,[])
+            self.assertEqual(marks,[])
+
 if __name__=="__main__":
     unittest.main()

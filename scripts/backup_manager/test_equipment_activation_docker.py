@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import uuid
 import equipment_activation_runtime as runtime
 import equipment_successor_identity as successor
+import equipment_activation_recovery_review as recovery
 
 def run(*a):
     return subprocess.check_output(("docker","--host","unix:///var/run/docker.sock",*a),text=True,timeout=120).strip()
@@ -124,13 +125,42 @@ def main():
         assert not running_ids() and not endpoints()
         run("start",new["backend"])
         assert running_ids()=={new["backend"]} and set(endpoints())=={new["backend"]}
-        run("stop","--time","2",new["backend"])
-        assert not running_ids()
-        for n in runtime.APPS:
-            run("start",oldids[n])
-            stable_original(n)
-            assert not (running_ids() & set(new.values()))
+        # Drive the actual Docker transition through the reviewed recovery
+        # coordinator, not a separate handwritten sequence. The adapter is
+        # deliberately fixture-only; no production ingress/SQL assertions.
+        class FixtureRecovery:
+            def admit(self,old,candidates,active):
+                assert old==oldids and candidates==new and active==running_ids()
+                unchanged_inventory()
+            def assert_held(self,active):
+                assert running_ids()==active and set(endpoints())==active
+                unchanged_inventory()
+            def stop_candidate(self,n,cid):
+                assert cid==new[n]
+                run("stop","--time","2",cid)
+            def start_original(self,n,cid):
+                assert cid==oldids[n] and not (running_ids()&set(new.values()))
+                run("start",cid)
+                stable_original(n)
+            def verify_original_held(self,old,candidates):
+                assert running_ids()==set(old.values())
+                assert all(not inspect(cid)["State"]["Running"] for cid in candidates.values())
+                unchanged_inventory()
+        # The fixture has all candidates created but only one running after
+        # an interruption. Its journal represents the latest durable stage,
+        # not proof of the actual running set (which the adapter reconciles).
+        seq=recovery.SEQUENCES[0]
+        phases=seq[:seq.index("START_FRONTEND_PASS")+1]
+        journal=["%03d-%s"%(i,p) for i,p in enumerate(phases,1)]
+        receipts={"predecessor.json","baseline.json","cutover-checkpoint.json"}|{n+".id" for n in new}
+        marks=[]
+        result=recovery.recover_prewrite_held(journal_names=journal,receipts=receipts,
+            originals=oldids,candidates=new,running=running_ids(),adapter=FixtureRecovery(),mark=marks.append)
+        assert result=={"state":"ORIGINAL_READY_HELD","public_reopen_authorized":False,
+                        "database_restore_authorized":False}
+        assert marks[-1]=="ORIGINAL_READY_HELD"
         assert running_ids()==set(oldids.values()) and set(endpoints())==set(oldids.values())
+        print("PASS: Actual prewrite recovery coordinator retained both application sets and ended held")
         assert inspect(oldids["frontend"])["NetworkSettings"]["Networks"][net]["IPAddress"]==base["addresses"]["frontend"]
         unchanged_inventory()
         print("PASS: Actual partial replacement recovery with stopped candidates retained")
