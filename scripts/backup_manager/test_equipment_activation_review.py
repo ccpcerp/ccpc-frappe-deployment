@@ -725,5 +725,62 @@ print("PASS: Exact historical embedded lock and pinned recovery descriptor inter
         self.assertIn("PASS: Exact historical embedded lock",p.stdout)
 
 
+    def test_held_metadata_journal_and_outcome(self):
+        end=recovery.END
+        for sequence in recovery.SEQUENCES:
+            for index,phase in enumerate(end[:6]):
+                prefix=sequence[:sequence.index("METADATA_APPLY_ATTEMPTED")+index+1]
+                markers=["%03d-%s"%(i,n) for i,n in enumerate(prefix,1)]
+                self.assertEqual(execute.held_metadata_phase(markers),phase)
+                with self.assertRaises(RuntimeError):
+                    execute.held_metadata_phase(markers[1:])
+            with self.assertRaises(RuntimeError):
+                execute.held_metadata_phase(["%03d-%s"%(i,n) for i,n in enumerate(sequence,1)])
+        expected={
+            "METADATA_APPLY_ATTEMPTED":("ORIGINAL_METADATA","METADATA_COMMITTED_PATCH_ABSENT"),
+            "METADATA_APPLY_PASS":("METADATA_COMMITTED_PATCH_ABSENT",),
+            "PATCH_ATTEMPTED":("METADATA_COMMITTED_PATCH_ABSENT","METADATA_COMMITTED_PATCH_PRESENT"),
+            "PATCH_PASS":("METADATA_COMMITTED_PATCH_PRESENT",),
+            "CANDIDATE_READY":("METADATA_COMMITTED_PATCH_PRESENT",),
+            "SUCCESSOR_RECORDED":("METADATA_COMMITTED_PATCH_PRESENT",),
+        }
+        for phase,allowed in expected.items():
+            for observation in ("ORIGINAL_METADATA","METADATA_COMMITTED_PATCH_ABSENT",
+                                "METADATA_COMMITTED_PATCH_PRESENT","UNRECONCILED"):
+                if observation in allowed:
+                    self.assertEqual(execute.held_metadata_outcome(phase,observation),observation)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        execute.held_metadata_outcome(phase,observation)
+
+    def test_guarded_metadata_evidence_order_and_drift(self):
+        def run(fail=None,drift=False):
+            calls=[]
+            state={"fingerprint":"a"}
+            def event(name):
+                calls.append(name)
+                if name==fail:
+                    raise RuntimeError("synthetic stop")
+            def observe():
+                event("observe")
+                return dict(state)
+            def compare():
+                event("compare")
+                if drift:
+                    state["fingerprint"]="b"
+            kwargs=dict(guard=lambda:event("guard"),observe=observe,compare_sql=compare,
+                        classify=lambda _: "METADATA_COMMITTED_PATCH_PRESENT",phase="PATCH_PASS")
+            if fail or drift:
+                with self.assertRaises(RuntimeError):
+                    execute.guarded_metadata_evidence(**kwargs)
+            else:
+                self.assertEqual(execute.guarded_metadata_evidence(**kwargs),"METADATA_COMMITTED_PATCH_PRESENT")
+            return calls
+        self.assertEqual(run(),["guard","observe","guard","compare","guard","observe","guard"])
+        self.assertEqual(run(fail="guard"),["guard"])
+        self.assertEqual(run(fail="compare"),["guard","observe","guard","compare"])
+        self.assertEqual(run(drift=True),["guard","observe","guard","compare","guard","observe","guard"])
+
+
 if __name__=="__main__":
     unittest.main()
