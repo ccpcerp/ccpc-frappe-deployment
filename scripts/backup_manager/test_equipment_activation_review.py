@@ -502,5 +502,33 @@ class ActivationReview(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 exercise(inspect=inspect)
 
+
+    def test_completed_recovery_journal_exactness(self):
+        candidates={n:str(i+4)*64 for i,n in enumerate(recovery.APPS)}
+        active={candidates["backend"],candidates["websocket"]}
+        markers,stopped=recovery.completed_recovery_sequence(candidates,active)
+        self.assertEqual(stopped,{"backend","websocket"})
+        self.assertEqual(markers,[
+            "001-PREWRITE_RECOVERY_ATTEMPTED",
+            "002-STOP_CANDIDATE_WEBSOCKET_ATTEMPTED","003-STOP_CANDIDATE_WEBSOCKET_PASS",
+            "004-STOP_CANDIDATE_BACKEND_ATTEMPTED","005-STOP_CANDIDATE_BACKEND_PASS",
+            "006-START_ORIGINAL_BACKEND_ATTEMPTED","007-START_ORIGINAL_BACKEND_PASS",
+            "008-START_ORIGINAL_WEBSOCKET_ATTEMPTED","009-START_ORIGINAL_WEBSOCKET_PASS",
+            "010-START_ORIGINAL_FRONTEND_ATTEMPTED","011-START_ORIGINAL_FRONTEND_PASS",
+            "012-ORIGINAL_READY_HELD"])
+        exits={"backend":0,"websocket":137}
+        check=recovery.validate_completed_recovery_files
+        self.assertTrue(check(candidates,active,markers,exits))
+        for bad_markers,bad_exits in (
+            (markers[:-1],exits),(markers[::-1],exits),
+            (markers+["013-REOPEN_ATTEMPTED"],exits),
+            (markers,{"backend":0}),(markers,dict(exits,frontend=0)),
+            (markers,dict(exits,websocket=1)),(markers,dict(exits,backend=False)),
+        ):
+            with self.subTest(markers=bad_markers,exits=bad_exits),self.assertRaises(RuntimeError):
+                check(candidates,active,bad_markers,bad_exits)
+        with self.assertRaises(RuntimeError):
+            recovery.completed_recovery_sequence(candidates,{"9"*64})
+
 if __name__=="__main__":
     unittest.main()

@@ -415,7 +415,8 @@ def execute_prewrite_recovery_held(*, a,s,m,lib,old,epoch,env,work,assert_coordi
         a=a,s=s,m=m,lib=lib,old=old,epoch=epoch,env=env,work=work,
         assert_coordination=assert_coordination)
     original=admitted["originals"];candidate=admitted["candidates"]
-    current=set(admitted["running"]);resumed={};attempted=set()
+    current=set(admitted["running"]);initial_running=set(current)
+    resumed={};attempted=set()
     journal_path=work/"prewrite-recovery"
     env["confirm"]("APPROVE HELD PREWRITE RECOVERY "+work.name+
         "; EXACT CANDIDATE STOP 20 SECONDS POSSIBLE FORCED FALLBACK; "+
@@ -484,4 +485,183 @@ def execute_prewrite_recovery_held(*, a,s,m,lib,old,epoch,env,work,assert_coordi
             # Native/HTTPS/named-user public admission is a separate step.
     result=recover_prewrite_held(journal_names=names,receipts=files,originals=original,
         candidates=candidate,running=current,adapter=Adapter(),mark=mark)
+    verify(current,resumed)
+    need(t.probe((),"inactive")==record,"Recovered original native identity differs")
+    binding=completed_recovery_binding(s=s,t=t,record=record,base=base,original=original,
+        candidate=candidate,initial_running=initial_running,
+        activation_names=names,cutover=admitted["checkpoint"])
+    verify(current,resumed)
+    local=m["capture_local"]
+    local.write(journal_path/"recovered-binding.json",local.encode(binding))
+    local.syncdir(journal_path)
+    need(t.trusted_file(journal_path/"recovered-binding.json")==local.encode(binding),
+         "Recovered binding readback differs")
     return result
+
+
+def completed_recovery_sequence(candidate, initial_running):
+    """Exact terminal recovery journal; no incomplete sequence is accepted."""
+    if (type(candidate) is not dict or not 0<len(candidate)<=3
+        or not set(candidate)<=set(APPS)
+        or len(set(candidate.values()))!=len(candidate)
+        or not all(type(v) is str and re.fullmatch("[0-9a-f]{64}",v) for v in candidate.values())
+        or type(initial_running) is not set or not initial_running<=set(candidate.values())):
+        raise RuntimeError("Invalid completed recovery scope")
+    stopped=[n for n in reversed(APPS) if candidate.get(n) in initial_running]
+    phases=["PREWRITE_RECOVERY_ATTEMPTED"]
+    for n in stopped:
+        phases+=["STOP_CANDIDATE_"+n.upper()+"_ATTEMPTED","STOP_CANDIDATE_"+n.upper()+"_PASS"]
+    for n in APPS:
+        phases+=["START_ORIGINAL_"+n.upper()+"_ATTEMPTED","START_ORIGINAL_"+n.upper()+"_PASS"]
+    phases+=["ORIGINAL_READY_HELD"]
+    return ["%03d-%s"%(i,p) for i,p in enumerate(phases,1)],set(stopped)
+
+
+def completed_recovery_binding(*, s,t,record,base,original,candidate,initial_running,activation_names,cutover):
+    """Read-only final identity snapshot. The caller verifies held integrity."""
+    import json
+    def need(ok,msg):
+        if not ok:
+            raise RuntimeError(msg)
+    completed_recovery_sequence(candidate,initial_running)
+    data={record["services"][n]["id"] for n in s["DATA"]}
+    old=set(original.values()); new=set(candidate.values()); fixed=set(base["fixed"])
+    need(set(original)==set(APPS) and len(old)==3 and data<=fixed
+         and not(old&new or old&fixed or new&fixed),"Wrong recovered identity scope")
+    objects={cid:s["container"](t,cid) for cid in t.docker("ps","-aq","--no-trunc").splitlines()}
+    net=s["network"](t)
+    need(set(objects)==old|new|fixed and all(o["Id"]==cid for cid,o in objects.items())
+         and {cid for cid,o in objects.items() if o["State"]["Running"]}==old|data
+         and set(net["Containers"])==old|data,"Recovered runtime inventory differs")
+    need(all(s["fixed"](objects[cid])==v for cid,v in base["fixed"].items())
+         and net["Id"]==record["network_id"]
+         and s["digest"](s["stable_network"](net))==base["network"]
+         and all(net["Containers"].get(cid)==v for cid,v in base["data_endpoints"].items())
+         and s["volume_inventory"](t)==base["volumes"],"Recovered retained objects differ")
+    for n,cid in candidate.items():
+        s["replacement"](t,n,objects[cid],base,cid,False)
+    for n,cid in original.items():
+        need(t.identity(objects[cid],n,cid)==record["services"][n],"Recovered original identity differs")
+    return {"schema":1,"predecessor":s["OLD_RECORD"],"baseline":s["digest"](base),
+            "activation_journal":s["digest"](activation_names),"cutover":cutover,
+            "originals":original,"candidates":candidate,"initial_running":sorted(initial_running),
+            "container_fingerprints":{cid:s["fixed"](o) for cid,o in objects.items()},
+            "candidate_exits":{n:objects[cid]["State"]["ExitCode"] for n,cid in candidate.items()},
+            "endpoints":s["digest"](net["Containers"]),
+            "other_networks":{n:s["digest"](json.loads(t.docker("network","inspect",n))[0])
+                for n in t.docker("network","ls","-q").splitlines() if n!=record["network_id"]}}
+
+
+def validate_completed_recovery_files(candidate, initial_running, markers, exits):
+    expected,stopped=completed_recovery_sequence(candidate,initial_running)
+    if (markers!=expected or type(exits) is not dict or set(exits)!=stopped
+        or any(type(v) is not int or v not in (0,137,143) for v in exits.values())):
+        raise RuntimeError("Incomplete or inconsistent recovery journal")
+    return True
+
+
+def review_recovered_original(*, a,s,m,lib,old,epoch,env,work,assert_coordination):
+    """Read-only held admission after successful prewrite recovery.
+
+    Caller authenticates pinned modules, shared maintenance lock and current
+    operator coordination. No reopen, restart, import or restoration.
+    A missing receipt after an interruption is an explicit HOLD.
+    """
+    import gzip
+    import hashlib
+    import json
+    import subprocess
+    def need(ok,msg):
+        if not ok:
+            raise RuntimeError(msg)
+    t=m["active_target"];sc=m["service_control"];mg=m["manual_gates"];bs=m["backup_set"]
+    need(work==t.RUN/"a9f2c30d6b0847e3a1c54e729d8b6f10","Wrong activation directory")
+    for p in (work,work/"journal",work/"prewrite-recovery"):
+        m["bound_run"].private(p)
+    def read(p):
+        return json.loads(t.trusted_file(p))
+    names=sorted(p.name for p in (work/"journal").iterdir())
+    files={p.name for p in work.iterdir()}
+    need(classify(names,files)["category"]=="PREWRITE_REPLACEMENT_REVIEW"
+         and not ({"metadata-recovery.json","protected-sha256","original-recovery",
+                   "ORIGINAL_RESUMED","successor.json","PASS"}&files),
+         "Not a recovered prewrite release")
+    need(all(t.trusted_file(work/"journal"/n)==b"\n" for n in names),"Activation marker differs")
+    record=read(work/"predecessor.json");base=read(work/"baseline.json")
+    need(record==old["configure"](epoch,env,m) and sc.record_id(record)==s["OLD_RECORD"]
+         and s["digest"](base)=="a3df13c68fcea944cfb4841d18ed2c15455ea541e55a8f1e3e98388a8265b1bb",
+         "Wrong original enrollment")
+    original={n:base["old_apps"][n]["id"] for n in APPS}
+    need(all(original[n]==record["services"][n]["id"] for n in APPS),"Original IDs differ")
+    candidate={n:t.trusted_file(work/(n+".id")).decode().strip() for n in APPS if n+".id" in files}
+    cutover=read(work/"cutover-checkpoint.json")
+    need(type(cutover) is dict and set(cutover)=={"receipt","normalized_sql"},"Invalid cutover evidence")
+    receipt=cutover["receipt"]
+    historical=a["history"](lib,m,record)
+    old_receipt=bs.verify(historical,s["OLD_RECORD"],a["MANIFEST"])
+    if any(n.endswith("-EXISTING_CHECKPOINT_MATCH") for n in names):
+        need(receipt==old_receipt,"Historical checkpoint differs")
+        backup=historical
+    else:
+        need(receipt["class"]=="pre-upgrade" and receipt["target"]==s["OLD_RECORD"]
+             and type(receipt["run_id"]) is str and re.fullmatch("[0-9a-f]{32}",receipt["run_id"])
+             and receipt["run_id"]!=old_receipt["run_id"]
+             and read(work/"new-local-receipt.json")==read(work/"new-nas-receipt.json")==receipt,
+             "Conditional checkpoint differs")
+        backup=work/"sets"/receipt["run_id"]
+        m["bound_run"].private(work/"sets")
+        m["bound_run"].private(backup)
+    need(bs.verify(backup,s["OLD_RECORD"],receipt["manifest"])==receipt,"Cutover backup differs")
+    with gzip.open(backup/"database.sql.gz","rb") as f:
+        sql=a["normalized"](f.read(a["MAX_SQL"]+1))
+    need(hashlib.sha256(sql).hexdigest()==cutover["normalized_sql"],"Cutover SQL digest differs")
+    directory=work/"prewrite-recovery"
+    saved=read(directory/"recovered-binding.json")
+    need(type(saved.get("initial_running")) is list
+         and all(type(v) is str for v in saved["initial_running"])
+         and len(set(saved["initial_running"]))==len(saved["initial_running"]),"Invalid recovery running set")
+    initial=set(saved["initial_running"])
+    expected,stopped=completed_recovery_sequence(candidate,initial)
+    expected_files=set(expected)|{n+".exit" for n in stopped}|{"recovered-binding.json"}
+    caddy=mg.caddy_guard()
+    def guard():
+        assert_coordination()
+        need({p.name for p in directory.iterdir()}==expected_files
+             and sorted(p.name for p in (work/"journal").iterdir())==names
+             and all(t.trusted_file(work/"journal"/n)==b"\n" for n in names)
+             and read(work/"predecessor.json")==record and read(work/"baseline.json")==base
+             and read(work/"cutover-checkpoint.json")==cutover
+             and read(directory/"recovered-binding.json")==saved
+             and all(t.trusted_file(work/(n+".id")).decode().strip()==cid for n,cid in candidate.items()),
+             "Recovery evidence changed")
+        need(all(t.trusted_file(directory/n)==b"\n" for n in expected),"Recovery marker differs")
+        exits={}
+        for n in stopped:
+            raw=t.trusted_file(directory/(n+".exit"))
+            need(raw in (b"0\n",b"137\n",b"143\n"),"Recovery exit evidence differs")
+            exits[n]=int(raw)
+        validate_completed_recovery_files(candidate,initial,expected,exits)
+        need(mg.caddy_guard()==caddy and t.probe((),"inactive")==record,"Recovered target changed")
+        actual=completed_recovery_binding(s=s,t=t,record=record,base=base,original=original,
+            candidate=candidate,initial_running=initial,activation_names=names,cutover=receipt)
+        need(actual==saved and all(actual["candidate_exits"][n]==v for n,v in exits.items()),
+             "Recovered identity or stop receipt changed")
+        for n in APPS:
+            m["verified_lifecycle"].snapshot(original[n],n,record)
+        mg.quiet_snapshot(record)
+        query=("SELECT @@event_scheduler; SELECT COUNT(*) FROM information_schema.EVENTS WHERE STATUS='ENABLED'; "
+               "SELECT COUNT(*) FROM information_schema.INNODB_TRX; "
+               "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID<>CONNECTION_ID() AND COMMAND NOT IN ('Sleep','Daemon');")
+        out=t.command(t.D+("exec","-i",record["services"]["db"]["id"],"sh","-c",
+            'export MYSQL_PWD="$(cat /run/secrets/mariadb-root-password)"; exec mariadb --protocol=socket -uroot --binary-mode -N'),query.encode())
+        need(out=="OFF\n0\n0\n0","Unexpected database activity")
+        assert_coordination()
+    guard()
+    q=subprocess.run(m["capture_local"].dump_command(record["services"]["db"]["id"],record["database"]),
+                     capture_output=True,timeout=900)
+    need(q.returncode==0 and a["normalized"](q.stdout)==sql
+         and all(a["files_match"](record,backup).values()),"Recovered database or files differ")
+    guard()
+    need(bs.verify(backup,s["OLD_RECORD"],receipt["manifest"])==receipt,"Cutover backup changed")
+    return {"state":"ORIGINAL_READY_HELD","checkpoint":"MATCH","public_reopen_authorized":False,
+            "database_restore_authorized":False}
