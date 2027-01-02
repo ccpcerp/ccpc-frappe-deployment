@@ -11,6 +11,7 @@ import equipment_activation_native as native
 import equipment_activation_import_native as import_native
 import equipment_activation_runtime as runtime
 import equipment_successor_identity as successor
+import equipment_activation_recovery_review as recovery
 
 class ActivationReview(unittest.TestCase):
     def fixture(self):
@@ -201,6 +202,50 @@ class ActivationReview(unittest.TestCase):
         self.assertEqual(set(execute.CHANGED),{"tabDocType","tabDocPerm","tabCustom DocPerm","tabPatch Log"})
         tree=ast.parse(Path(execute.__file__).read_text())
         self.assertTrue(tree.body)
+
+    def test_recovery_classification_all_journal_prefixes(self):
+        for sequence in recovery.SEQUENCES:
+            for index in range(1,len(sequence)+1):
+                phases=sequence[:index]
+                names=["%03d-%s"%(i,p) for i,p in enumerate(phases,1)]
+                receipts={"predecessor.json","baseline.json"}
+                if any(p in phases for p in ("EXISTING_CHECKPOINT_MATCH","CONDITIONAL_CHECKPOINT_NAS_PASS")):
+                    receipts.add("cutover-checkpoint.json")
+                for name in recovery.APPS:
+                    if "CREATE_"+name.upper()+"_ATTEMPTED" in phases:
+                        receipts.add(name+".id")
+                if "METADATA_APPLY_ATTEMPTED" in phases:
+                    receipts.add("protected-sha256")
+                if "SUCCESSOR_RECORDED" in phases:
+                    receipts.update(("successor.json","successor-binding.json"))
+                if "PUBLIC_RESUMED" in phases:
+                    receipts.add("PASS")
+                if "REOPEN_ATTEMPTED" in phases: expected="PUBLIC_ADMISSION_REVIEW"
+                elif "SUCCESSOR_RECORDED" in phases: expected="SUCCESSOR_HELD_REVIEW"
+                elif "PATCH_ATTEMPTED" in phases: expected="PATCH_OUTCOME_REVIEW"
+                elif "METADATA_APPLY_ATTEMPTED" in phases: expected="METADATA_OUTCOME_REVIEW"
+                elif "CREATE_BACKEND_ATTEMPTED" in phases: expected="PREWRITE_REPLACEMENT_REVIEW"
+                elif "HOLD_ATTEMPTED" in phases: expected="PRE_REPLACEMENT_REVIEW"
+                else: expected="PREFLIGHT_ONLY_REVIEW"
+                self.assertEqual(recovery.classify(names,receipts)["category"],expected)
+
+    def test_recovery_holds_ambiguous_receipts_and_order(self):
+        seq=recovery.SEQUENCES[0]
+        names=lambda phases:["%03d-%s"%(i,p) for i,p in enumerate(phases,1)]
+        base={"predecessor.json","baseline.json"}
+        for journal,files in [
+            ([],base),(["002-PREFLIGHT_PASS"],base),
+            (["001-PREFLIGHT_PASS","001-PREFLIGHT_PASS"],base),
+            (names(("PREFLIGHT_PASS","INGRESS_HELD")),base),
+            (names(seq[:1]),set()),
+            (names(seq[:1]),base|{"backend.id"}),
+            (names(seq[:1]),base|{"PASS"}),
+            (names(seq[:seq.index("CREATE_BACKEND_ATTEMPTED")+1]),base|{"cutover-checkpoint.json"}),
+            (names(seq[:seq.index("CREATE_BACKEND_ATTEMPTED")+1]),base|{"backend.id"}),
+            (names(seq[:seq.index("METADATA_APPLY_ATTEMPTED")+1]),base|{"backend.id","websocket.id","frontend.id","cutover-checkpoint.json"}),
+            (names(seq[:seq.index("SUCCESSOR_RECORDED")+1]),base|{"backend.id","websocket.id","frontend.id","cutover-checkpoint.json","protected-sha256"}),
+        ]:
+            self.assertEqual(recovery.classify(journal,files)["category"],"HOLD_UNRECONCILED")
 
 if __name__=="__main__":
     unittest.main()

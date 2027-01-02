@@ -56,3 +56,20 @@ No production activation, import, database write, service change, merge or serve
 Operator output from ccpcerp-prod at 02:44 UTC confirms all eight source pins and all 15 embedded source pins; exact live predecessor, both historical backup receipts, staged candidate, complete original container profiles, native read-only session, old import disabled, 2 original equipment records and 111 new distinct tags, zero conflicting/duplicate tags or invalid Company/Department/Section links, configuration and both attachment sets MATCH, unchanged container/volume identities. Exact original baseline SHA256 a3df13c68fcea944cfb4841d18ed2c15455ea541e55a8f1e3e98388a8265b1bb matches December 29. No need to rerun the preflight merely for another historical report or repeat image staging/offline import rehearsal. Current held SQL freshness is still not established.
 
 The remaining recovery transition is targeted: actual disposable Docker original-service restart with full or partial replacement objects retained and candidate reactivation with the same IDs. This tests container lifecycle mechanics, not production recovery orchestration or current database freshness. A failed activation after any candidate creation/metadata attempt still requires a reviewed state-specific recovery route and durable identity binding. The existing resume-original mode must not be used for that case. Do not start live maintenance until an appropriate recovery route and successor-aware operational procedure are reviewed. Actual import remains separately gated.
+
+### Interruption decision table — review only
+
+The actual disposable Docker recovery run [53237725413](https://github.com/ccpcerp/ccpc-frappe-deployment/actions/runs/53237725413) passed full/partial original-service restart and same-ID candidate reactivation. The new pure journal classifier (equipment_activation_recovery_review.py) distinguishes the following states without performing any host or database action. A phase filename or receipt presence is not proof of its contents, of actual ingress state, or of SQL freshness.
+
+| Last observed boundary | Required review before recovery |
+| --- | --- |
+| Before replacement | Existing reviewed original-resume mode only if its exact gates pass. |
+| Candidate create attempt without durable ID | Reconcile actual inventory against the baseline; no guessed ID, removal, or retry. |
+| Replacement before metadata attempt | Authenticate held checkpoint and candidate/original IDs; separately review the original-image switch against actual live network and writers. |
+| Metadata attempt | Determine whether the three permission changes committed, reconcile protected SQL and preserve the current DB. |
+| Patch attempt | Determine actual native Patch Log and protected SQL; never blindly repeat the patch. |
+| Successor recorded, ingress held | Authenticate exact successor and current SQL before separately deciding on public admission. |
+| Reopening attempted or recorded | Establish actual proxy/HTTPS and successor state, then decide; never assume all users remained excluded. |
+| Missing, unknown, out-of-order evidence | HOLD; preserve journal and current state. |
+
+This is an operator decision aid and testable evidence classifier, not a live recovery executable. Production activation remains held pending reviewed state-specific execution and successor-aware backup/import arrangements. Do not repeat the already accepted synthetic Docker lifecycle absent a material change.
