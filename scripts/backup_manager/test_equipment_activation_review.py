@@ -283,7 +283,8 @@ class ActivationReview(unittest.TestCase):
         source=Path(execute.__file__).read_text()
         self.assertLess(source.index('write("metadata-recovery.json"'),source.index('mark("METADATA_APPLY_ATTEMPTED")'))
         self.assertIn('n["compare_metadata_evidence"]',source)
-        self.assertIn("protected SQL and actual writer boundary still require review",source)
+        self.assertIn("HOLD: Observation only; actual writer boundary and supported recovery require review",source)
+        self.assertIn("HOLD: Missing independent prewrite evidence; metadata outcome not reconciled",source)
 
     def test_successor_cutover_binding(self):
         # Synthetic evidence only, no live host or DB.
