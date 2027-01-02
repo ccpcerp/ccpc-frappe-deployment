@@ -1,0 +1,190 @@
+"""Hosted disposable native aircon schedule/completion and transfer review."""
+from datetime import timedelta
+import os
+from pathlib import Path
+import subprocess
+from unittest.mock import patch
+
+import frappe
+from frappe.utils import now_datetime
+from test_operational_assignment_native import (
+    connect, fixture, activate, capture, reject, need, install, USERS, UNIT, LEDGER, PROTECTED,
+)
+
+PIN = "2ebaa5571eb6e5d65dc00f5bda670d117d19648e"
+SCHEDULE = "CCPC Aircon Schedule"
+OCCURRENCE = "CCPC Aircon Occurrence"
+PERFORMER = "ci-aircon-performer@example.invalid"
+LOCATION = "Synthetic building"
+DESTINATION = "Synthetic staff house"
+
+
+def run():
+    from ccpcerp.ccpc_erp import aircon_service as service, aircon_asset_state as state
+    from ccpcerp.ccpc_erp import operational_assignment_service as movement
+
+    company,eq=fixture()
+    dept=frappe.db.get_value("Equipment Registry",eq[0],"department")
+    other_dept=frappe.db.get_value("Equipment Registry",eq[1],"department")
+    destination=frappe.get_doc("Equipment Registry",eq[2])
+    destination.physical_location=DESTINATION
+    destination.save()
+    if not frappe.db.exists("Role",service.PERFORMER):
+        frappe.get_doc(dict(doctype="Role",role_name=service.PERFORMER,desk_access=1)).insert()
+    # Existing native Equipment Registry read is independently required.
+    # This synthetic actor has the existing supervisor read role as well;
+    # dedicated least-privilege performer access is a separate review.
+    frappe.get_doc(dict(doctype="User",email=PERFORMER,first_name="Synthetic aircon reviewer",
+        enabled=1,user_type="System User",send_welcome_email=0,
+        roles=[dict(role=service.PERFORMER),dict(role=service.PLANNER)])).insert()
+    frappe.get_doc("User",USERS[0]).add_roles(service.PLANNER)
+    for kind,values in (("Company",[company]),("Department",[dept,other_dept])):
+        for value in values:
+            frappe.get_doc(dict(doctype="User Permission",user=PERFORMER,allow=kind,
+                for_value=value,apply_to_all_doctypes=1)).insert()
+    frappe.db.commit()
+    for actor in (PERFORMER,USERS[0]):
+        frappe.clear_cache(user=actor)
+    activate(company)
+    units=["CI-AIRCON-UNIT-A","CI-AIRCON-UNIT-B"]
+    for unit in units:
+        need(movement.create_operational_asset(dict(asset_id=unit,company=company,
+             equipment_type="Aircon"))==unit,"Wrong physical unit identity")
+    motor=movement.create_operational_asset(dict(asset_id="CI-AIRCON-MOTOR",company=company,
+        equipment_type="Motor"))
+    now=now_datetime()
+    day=now.date()
+    # Only synthetic fixture clock shifted; genuine admission, locks and writes.
+    with patch.object(movement,"now_datetime",return_value=now-timedelta(days=20)):
+        result=movement.apply_movement(company=company,close=[],install=[
+            install(eq[0],units[0],"Aircon"),install(eq[1],units[1],"Aircon"),
+            install(eq[3],motor,"Motor")],reason="Synthetic initial installation")
+    assignments={row.operational_asset:row.name for row in frappe.get_all(LEDGER,
+        filters={"name":["in",result["installed"]]},fields=["name","operational_asset"])}
+    frappe.db.commit()
+    protected=tuple(t for t in PROTECTED if t not in (SCHEDULE,OCCURRENCE))
+    before=capture(protected)
+    tracked=(SCHEDULE,OCCURRENCE,UNIT,LEDGER)
+    def rejected(action,error,message):
+        frappe.db.savepoint("ac_reject")
+        prior=capture(tracked)
+        reject(action,error,message)
+        frappe.db.rollback(save_point="ac_reject")
+        need(capture(tracked)==prior,"Rejected aircon operation changed persisted rows")
+    def configure(unit,position,assignment,location=LOCATION,interval=7):
+        return service.create_schedule(company=company,physical_location=location,
+            equipment=position,operational_asset=unit,assignment=assignment,
+            first_due=(day-timedelta(days=12)).isoformat(),
+            earliest_completion=(day-timedelta(days=15)).isoformat(),
+            interval_count=interval,interval_unit="Days",recurrence_mode="Completion Based")
+    rejected(lambda:configure(units[0],eq[0],assignments[units[0]]),
+             frappe.PermissionError,"review is disabled")
+    frappe.conf.ccpc_aircon_review_enabled=True
+    frappe.conf.ccpc_aircon_review_scopes=[[u,company,loc] for u in (USERS[0],PERFORMER)
+                                          for loc in (LOCATION,DESTINATION)]
+    rejected(lambda:configure(units[0],eq[0],assignments[units[0]],DESTINATION),
+             frappe.PermissionError,"outside selected physical location")
+    rejected(lambda:configure(motor,eq[3],assignments[motor]),frappe.ValidationError,"Select an Aircon")
+    first=configure(units[0],eq[0],assignments[units[0]])
+    second=configure(units[1],eq[1],assignments[units[1]],interval=14)
+    need(first==state.schedule_key(units[0]) and second==state.schedule_key(units[1]),
+         "Schedule not keyed to unit")
+    rejected(lambda:configure(units[0],eq[0],assignments[units[0]]),
+             frappe.ValidationError,"already has a cleaning schedule")
+    frappe.db.commit()
+    print("CCPC_AC_NATIVE_SETUP_PASS",flush=True)
+    def selection(schedule,position,assignment,completed):
+        doc=frappe.get_doc(SCHEDULE,schedule)
+        return dict(schedule=schedule,equipment=position,assignment=assignment,
+            sequence=doc.occurrence_sequence,revision=doc.revision,due=str(doc.next_due),
+            completed_on=completed.isoformat(),remarks="Synthetic cleaning")
+    def complete(rows,location=LOCATION):
+        return service.complete_selected(company=company,physical_location=location,
+                                         rows=rows,paper_reference="CI-PAPER")
+    a=selection(first,eq[0],assignments[units[0]],day-timedelta(days=10))
+    b=selection(second,eq[1],assignments[units[1]],day-timedelta(days=10))
+    rejected(lambda:complete([a]),frappe.PermissionError,"Missing explicit aircon role")
+    frappe.set_user(PERFORMER)
+    rejected(lambda:complete([a],DESTINATION),frappe.PermissionError,"outside selected physical location")
+    rejected(lambda:complete([a,dict(b,sequence=2)]),ValueError,"Inactive or stale")
+    real_write=service._write
+    counter=[0]
+    def fail_second(doc,insert):
+        if doc.doctype==OCCURRENCE:
+            counter[0]+=1
+            if counter[0]==2:
+                raise RuntimeError("Synthetic second completion failure")
+        return real_write(doc,insert)
+    with patch.object(service,"_write",side_effect=fail_second):
+        rejected(lambda:complete([a,b]),RuntimeError,"second completion failure")
+    need(counter[0]==2,"Failure did not reach second occurrence")
+    print("CCPC_AC_NATIVE_ROLLBACK_PASS",flush=True)
+    results=complete([a,b])
+    need(len(results)==2 and frappe.db.count(OCCURRENCE)==2,"Wrong completion count")
+    first_doc=frappe.get_doc(SCHEDULE,first)
+    second_doc=frappe.get_doc(SCHEDULE,second)
+    need(str(first_doc.next_due)==(day-timedelta(days=3)).isoformat()
+         and str(second_doc.next_due)==(day+timedelta(days=4)).isoformat(),"Wrong independent recurrence")
+    historical=frappe.get_doc(OCCURRENCE,frappe.db.get_value(OCCURRENCE,{"schedule":first},"name"))
+    need(historical.operational_asset==units[0] and historical.equipment_asset_assignment==assignments[units[0]]
+         and historical.equipment==eq[0] and historical.physical_location==LOCATION
+         and historical.department==dept and historical.recorded_by==PERFORMER,
+         "Historical completion context mismatch")
+    frappe.db.commit()
+    rejected(lambda:complete([a]),ValueError,"Inactive or stale")
+    need(capture(protected)==before,"Cleaning altered protected business records")
+    print("CCPC_AC_NATIVE_COMPLETION_PASS",flush=True)
+    old_evidence=capture((OCCURRENCE,))
+    old_schedule=capture((SCHEDULE,))
+    stale=selection(first,eq[0],assignments[units[0]],day-timedelta(days=2))
+    activate(company)
+    with patch.object(movement,"now_datetime",return_value=now-timedelta(days=5)):
+        new=movement.apply_movement(company=company,close=[assignments[units[0]]],
+            install=[install(eq[2],units[0],"Aircon")],reason="Synthetic unit transfer")["installed"][0]
+    frappe.db.commit()
+    need(capture((SCHEDULE,))==old_schedule and capture((OCCURRENCE,))==old_evidence,
+         "Movement rewrote aircon recurrence or history")
+    frappe.set_user(PERFORMER)
+    rejected(lambda:complete([stale]),frappe.ValidationError,"installation changed")
+    current=selection(first,eq[2],new,day-timedelta(days=2))
+    rejected(lambda:complete([current]),frappe.PermissionError,"outside selected physical location")
+    rejected(lambda:complete([dict(current,completed_on=(day-timedelta(days=5)).isoformat())],DESTINATION),
+             ValueError,"ambiguous")
+    done=complete([current],DESTINATION)[0]
+    latest=frappe.get_doc(OCCURRENCE,done["occurrence"])
+    need(latest.operational_asset==units[0] and latest.equipment==eq[2]
+         and latest.equipment_asset_assignment==new and latest.physical_location==DESTINATION,
+         "Transferred unit history incorrect")
+    need(str(frappe.get_doc(SCHEDULE,first).next_due)==(day+timedelta(days=5)).isoformat()
+         and frappe.db.count(SCHEDULE)==2 and frappe.db.count(OCCURRENCE)==3,"Transfer reset schedule")
+    need(frappe.db.sql("SELECT * FROM `tabCCPC Aircon Occurrence` WHERE name=%s",(historical.name,))[0]
+         in old_evidence[OCCURRENCE],"Previous completion changed")
+    frappe.db.commit()
+    print("CCPC_AC_NATIVE_TRANSFER_PASS",flush=True)
+    def alter():
+        doc=frappe.get_doc(OCCURRENCE,historical.name)
+        doc.remarks="Changed"
+        doc.save(ignore_permissions=True)
+    rejected(alter,frappe.PermissionError,"authorized service")
+    rejected(lambda:frappe.delete_doc(OCCURRENCE,historical.name,ignore_permissions=True),
+             frappe.PermissionError,"cannot be deleted")
+    need(capture(protected)==before and frappe.db.count("Asset")==0,
+         "Aircon maintenance changed protected records or invented financial Asset")
+    print("CCPC_AC_NATIVE_PROTECTED_PASS",flush=True)
+    print("CCPC_AC_NATIVE_PASS",flush=True)
+
+
+if __name__=="__main__":
+    need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
+         and os.environ.get("GITHUB_REPOSITORY")=="ccpcerp/ccpc-frappe-deployment"
+         and os.environ.get("GITHUB_REF")=="refs/heads/review/production-background-processing-2026-12-11"
+         and os.environ.get("CCPC_AIRCON_NATIVE_REVIEW")=="1","Hosted review only")
+    need(Path.cwd()==Path(os.environ["BENCH_DIR"]).resolve()/"sites","Wrong working path")
+    need(subprocess.check_output(["git","-C","../apps/ccpcerp","rev-parse","HEAD"],text=True).strip()==PIN,
+         "Wrong application pin")
+    connect()
+    try:
+        run()
+    finally:
+        frappe.db.rollback()
+        frappe.destroy()

@@ -180,6 +180,22 @@ finally:
                 need(result.returncode==0 and "CCPC_CROSS_RUNTIME_PASS" in result.stdout.splitlines(),"Native runtime probe failed")
                 need(sql("SELECT COUNT(*) FROM "+quote("tabUser"),DATABASES[1])=="0","Second database mutated")
                 print("PASS: actual cross-run Frappe accounts, HTTP authentication, Redis and executed background job; second database unchanged",flush=True)
+                if os.environ.get("CCPC_AIRCON_NATIVE_REVIEW") == "1":
+                    probe=Path(os.environ["CCPC_UPGRADE_PROBE"]).with_name("test_aircon_native.py")
+                    review_env=dict(child)
+                    review_env.pop("CI_DB_ROOT_PASSWORD",None)
+                    result=subprocess.run([str(bench/"env/bin/python"),"-B",str(probe)],
+                        cwd=sites,env=review_env,capture_output=True,text=True,timeout=600)
+                    markers=("SETUP","ROLLBACK","COMPLETION","TRANSFER","PROTECTED")
+                    print("\n".join(line for line in result.stdout.splitlines() if line.startswith("CCPC_AC_NATIVE_")),flush=True)
+                    if result.returncode:
+                        print("Aircon synthetic fixture error:",result.stderr[-3500:],flush=True)
+                    need(result.returncode==0 and "CCPC_AC_NATIVE_PASS" in result.stdout.splitlines()
+                         and all("CCPC_AC_NATIVE_"+m+"_PASS" in result.stdout.splitlines() for m in markers),
+                         "Native aircon review failed")
+                    need(snapshot(DATABASES[1])==second,"Aircon changed independent control")
+                    print("CCPC_AC_NATIVE_ISOLATION_PASS",flush=True)
+                    return
                 if os.environ.get("CCPC_OPERATIONAL_NATIVE_REVIEW") == "1":
                     probe=Path(os.environ["CCPC_UPGRADE_PROBE"]).with_name("test_operational_assignment_native.py")
                     review_env=dict(child)
