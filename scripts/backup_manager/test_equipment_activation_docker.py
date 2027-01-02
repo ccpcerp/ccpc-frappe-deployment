@@ -134,6 +134,12 @@ def main():
 
         # A partial replacement has only the candidate backend running.
         # All other candidate objects remain stopped and must not block recovery.
+        # The preceding full recovery restarted originals. Start the next
+        # independent synthetic scenario with their newly observed epochs,
+        # without relaxing the real adapter's immutable activation baseline.
+        for n in runtime.APPS:
+            stable_original(n)
+            base["old_apps"][n]["started"]=inspect(oldids[n])["State"]["StartedAt"]
         for n in reversed(runtime.APPS):
             run("stop","--time","2",oldids[n])
         assert not running_ids() and not endpoints()
