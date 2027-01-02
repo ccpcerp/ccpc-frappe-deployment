@@ -73,15 +73,15 @@ def main():
             (root/"common_site_config.json").write_text("{}")
             sets=root/"sets";sets.mkdir(mode=0o700)
             copies=root/"copies";copies.mkdir(mode=0o700)
-            def capture(target):
-                return capture_local.produce(sets,site,target,"pre-upgrade",
+            def capture(target,backup_class):
+                return capture_local.produce(sets,site,target,backup_class,
                     {"target":target,"fixture":True},guard,
                     lambda path: capture_local.native_dump(cid,"ccpc_fixture",path,root/(target+".log")),
                     backup_set.verify)
-            _,old=capture(OLD)
+            _,old=capture(OLD,"daily")
             sql("INSERT INTO ccpc_fixture.proof VALUES(2)")
             held_since=datetime.now(timezone.utc).isoformat()
-            path,new=capture(NEW)
+            path,new=capture(NEW,"pre-upgrade")
             remote=copies/path.name;shutil.copytree(path,remote)
             live=call(*capture_local.dump_command(cid,"ccpc_fixture")).stdout
             assert sql("SELECT COUNT(*) FROM ccpc_fixture.proof").stdout.strip()==b"2"

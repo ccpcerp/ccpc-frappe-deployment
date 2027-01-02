@@ -215,7 +215,7 @@ def admit_prewrite_recovery(*, a,s,m,lib,old,epoch,env,work,assert_coordination)
          "Invalid cutover evidence")
     receipt=cutover["receipt"]
     need(type(receipt) is dict and set(receipt)=={"manifest","target","run_id","class","captured_at"}
-         and receipt["target"]==s["OLD_RECORD"] and receipt["class"]=="pre-upgrade"
+         and receipt["target"]==s["OLD_RECORD"] and receipt["class"] in ("daily","pre-upgrade")
          and type(receipt["run_id"]) is str and re.fullmatch("[0-9a-f]{32}",receipt["run_id"])
          and type(receipt["manifest"]) is str and re.fullmatch("[0-9a-f]{64}",receipt["manifest"]),
          "Invalid recovery checkpoint receipt")
@@ -226,7 +226,7 @@ def admit_prewrite_recovery(*, a,s,m,lib,old,epoch,env,work,assert_coordination)
         backup=historical
     else:
         need(any(n.endswith("-CONDITIONAL_CHECKPOINT_NAS_PASS") for n in names)
-             and receipt["run_id"]!=historic_receipt["run_id"]
+             and receipt["class"]=="pre-upgrade" and receipt["run_id"]!=historic_receipt["run_id"]
              and read("new-local-receipt.json")==read("new-nas-receipt.json")==receipt,
              "Conditional checkpoint evidence mismatch")
         backup=work/"sets"/receipt["run_id"]

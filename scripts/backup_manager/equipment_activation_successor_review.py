@@ -46,7 +46,7 @@ def validate_binding(s,record,base,successor,binding,cutover,phases,original_rec
     need(type(receipt) is dict and set(receipt)=={"manifest","target","run_id","class","captured_at"}
          and hex64(receipt["manifest"]) and receipt["target"]==s["OLD_RECORD"]
          and type(receipt["run_id"]) is str and RUN.fullmatch(receipt["run_id"])
-         and receipt["class"]=="pre-upgrade","Wrong checkpoint receipt")
+         and receipt["class"] in ("daily","pre-upgrade"),"Wrong checkpoint receipt")
     need(datetime.fromisoformat(receipt["captured_at"]).utcoffset() is not None,"Checkpoint timezone missing")
     need("PUBLIC_RESUMED" in phases and "SUCCESSOR_RECORDED" in phases,"Incomplete activation")
     if "EXISTING_CHECKPOINT_MATCH" in phases:
@@ -54,7 +54,8 @@ def validate_binding(s,record,base,successor,binding,cutover,phases,original_rec
              "Wrong reused checkpoint")
         return "EXISTING"
     need("CONDITIONAL_CHECKPOINT_ATTEMPTED" in phases and "CONDITIONAL_CHECKPOINT_NAS_PASS" in phases
-         and receipt["run_id"]!=original_receipt["run_id"],"Conditional checkpoint not independently published")
+         and receipt["class"]=="pre-upgrade" and receipt["run_id"]!=original_receipt["run_id"],
+         "Conditional checkpoint not independently published")
     need(datetime.fromisoformat(receipt["captured_at"])>=datetime.fromisoformat(original_receipt["captured_at"]),
          "Conditional checkpoint predates original")
     return "CONDITIONAL"
@@ -158,16 +159,16 @@ def validate_fresh_checkpoint(*, successor_id, cutover, local, nas,
         need(result.utcoffset() is not None,"Checkpoint timezone missing")
         return result
 
-    def receipt(value):
+    def receipt(value,classes):
         need(type(value) is dict and set(value)=={"manifest","target","run_id","class","captured_at"}
              and hex64(value["manifest"]) and hex64(value["target"])
              and type(value["run_id"]) is str and RUN.fullmatch(value["run_id"])
-             and value["class"]=="pre-upgrade","Invalid checkpoint receipt")
+             and value["class"] in classes,"Invalid checkpoint receipt")
         return aware(value["captured_at"])
 
-    previous=receipt(cutover)
-    captured=receipt(local)
-    receipt(nas)
+    previous=receipt(cutover,("daily","pre-upgrade"))
+    captured=receipt(local,("pre-upgrade",))
+    receipt(nas,("pre-upgrade",))
     need(hex64(successor_id) and cutover["target"]!=successor_id
          and local["target"]==successor_id and nas==local,
          "Wrong successor checkpoint or NAS receipt")

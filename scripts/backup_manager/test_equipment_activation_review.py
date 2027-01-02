@@ -295,14 +295,14 @@ class ActivationReview(unittest.TestCase):
                "release":successor.RELEASE,"backup":successor.BACKUP,"manifest":successor.MANIFEST,
                "services":{**record["services"],**{n:{"id":n} for n in successor.APPS}}}
         original={"manifest":"1"*64,"target":successor.OLD_RECORD,"run_id":"2"*32,
-                  "class":"pre-upgrade","captured_at":"2026-12-29T08:22:23+00:00"}
+                  "class":"daily","captured_at":"2026-12-29T08:22:23.587255+00:00"}
         cutover={"receipt":original,"normalized_sql":"3"*64}
         binding={"predecessor":successor.OLD_RECORD,"baseline":successor_review.BASELINE,
                  "successor":s["digest"](saved),"cutover_checkpoint":original,"post_metadata_sql":"4"*64}
         validate=successor_review.validate_binding
         phases=recovery.SEQUENCES[0]
         self.assertEqual(validate(s,record,base,saved,binding,cutover,phases,original),"EXISTING")
-        new=dict(original,run_id="5"*32,manifest="6"*64,captured_at="2027-01-02T03:00:00+00:00")
+        new=dict(original,**{"class":"pre-upgrade"},run_id="5"*32,manifest="6"*64,captured_at="2027-01-02T03:00:00+00:00")
         self.assertEqual(validate(s,record,base,saved,dict(binding,cutover_checkpoint=new),
             dict(cutover,receipt=new),recovery.SEQUENCES[1],original),"CONDITIONAL")
         for bad_binding,bad_cutover,bad_phases in [
@@ -311,6 +311,8 @@ class ActivationReview(unittest.TestCase):
             (binding,dict(cutover,normalized_sql="bad"),phases),
             (binding,dict(cutover,receipt=new),phases),
             (dict(binding,cutover_checkpoint=new),dict(cutover,receipt=new),phases),
+            (dict(binding,cutover_checkpoint=dict(new,**{"class":"daily"})),
+             dict(cutover,receipt=dict(new,**{"class":"daily"})),recovery.SEQUENCES[1]),
             (binding,cutover,phases[:-1]),
             (binding,cutover,recovery.SEQUENCES[1]),
         ]:
@@ -329,8 +331,8 @@ class ActivationReview(unittest.TestCase):
 
     def test_fresh_successor_checkpoint_evidence(self):
         old={"manifest":"1"*64,"target":"2"*64,"run_id":"3"*32,
-             "class":"pre-upgrade","captured_at":"2026-12-29T08:22:23+00:00"}
-        fresh=dict(old,manifest="4"*64,target="5"*64,run_id="6"*32,
+             "class":"daily","captured_at":"2026-12-29T08:22:23.587255+00:00"}
+        fresh=dict(old,**{"class":"pre-upgrade"},manifest="4"*64,target="5"*64,run_id="6"*32,
                    captured_at="2027-01-02T04:02:00+00:00")
         state={k:"7"*64 for k in ("normalized_sql","configuration","public_files","private_files")}
         args=dict(successor_id=fresh["target"],cutover=old,local=fresh,nas=dict(fresh),
@@ -340,6 +342,7 @@ class ActivationReview(unittest.TestCase):
         self.assertEqual(check(**args),{"checkpoint_evidence":"MATCH","import_authorized":False})
         for changes in (
             {"local":old,"nas":old},
+            {"local":dict(fresh,**{"class":"daily"}),"nas":dict(fresh,**{"class":"daily"})},
             {"nas":dict(fresh,manifest="8"*64)},
             {"local":dict(fresh,target=old["target"]),"nas":dict(fresh,target=old["target"])},
             {"local":dict(fresh,run_id=old["run_id"]),"nas":dict(fresh,run_id=old["run_id"])},
