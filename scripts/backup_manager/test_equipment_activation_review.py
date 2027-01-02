@@ -2,6 +2,8 @@
 import ast
 import hashlib
 import json
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -628,6 +630,100 @@ class ActivationReview(unittest.TestCase):
                                 ("resume-recovered-public",clean,False)):
             with self.assertRaises(RuntimeError):
                 route(mode,category,files,done)
+
+    def test_exact_embedded_recovery_lock_contract(self):
+        # Fresh isolated process: load the exact historical embedded modules,
+        # not the similarly named standalone modules imported by the suite.
+        code=r"""
+import ast
+import hashlib
+import os
+from pathlib import Path
+import runpy
+import sys
+import tempfile
+
+root=Path(sys.argv[1])
+def git_blob(p):
+    b=p.read_bytes()
+    return hashlib.sha1(b"blob "+str(len(b)).encode()+b"\0"+b).hexdigest()
+
+bundle=root/"first_capture_bundle.py"
+assert git_blob(bundle)=="f3029ee076daf6879491ac9d7051b401c3c696f1"
+b=runpy.run_path(str(bundle),run_name="review_bundle")
+modules=b["load_modules"]()
+e=runpy.run_path(str(root/"equipment_activation_execute.py"),run_name="review_executor")
+helper=root/"hold_resume.py"
+assert git_blob(helper)==e["RECOVERY_LOCK_PIN"]
+embedded=next(s for n,p,s in b["SOURCES"] if n=="hold_resume")
+def lock_ast(source):
+    return next(n for n in ast.parse(source).body
+                if isinstance(n,ast.FunctionDef) and n.name=="exclusive_lock")
+old_ast=lock_ast(embedded)
+new_ast=lock_ast(helper.read_text())
+yields=[n for n in ast.walk(old_ast) if isinstance(n,ast.Yield)]
+assert len(yields)==1 and yields[0].value is None
+yields[0].value=ast.Name(id="fd",ctx=ast.Load())
+assert ast.dump(old_ast)==ast.dump(new_ast), "Lock checks changed beyond returned descriptor"
+sc=modules["service_control"]
+old=sc.exclusive_lock
+select=e["select_maintenance_lock"]
+assert select("check",None,modules) is old
+for mode in e["RECOVERY_MODES"]:
+    lock=select(mode,str(helper),modules)
+    assert sc.exclusive_lock is old
+    assert lock.__module__=="activation_library"
+    with tempfile.TemporaryDirectory(prefix="ccpc-lock-review-") as d:
+        path=Path(d)/"maintenance.lock"
+        fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        os.close(fd)
+        def rejects(fn, target, exception):
+            try:
+                with fn(target):
+                    raise AssertionError("Unexpected lock admission")
+            except exception:
+                pass
+        with old(path) as historic:
+            assert historic is None
+            rejects(lock,path,BlockingIOError)
+        with lock(path) as held:
+            assert type(held) is int
+            s=os.fstat(held)
+            p=path.lstat()
+            assert (s.st_dev,s.st_ino)==(p.st_dev,p.st_ino)
+            rejects(old,path,BlockingIOError)
+            rejects(lock,path,BlockingIOError)
+        try:
+            os.fstat(held)
+        except OSError:
+            pass
+        else:
+            raise AssertionError("Descriptor leaked")
+        with lock(path) as held2:
+            assert type(held2) is int
+        path.chmod(0o644)
+        rejects(lock,path,RuntimeError)
+        path.chmod(0o600)
+        alias=Path(d)/"alias"
+        alias.symlink_to(path)
+        rejects(lock,alias,OSError)
+        wrong=Path(d)/"wrong.py"
+        wrong.write_text("raise AssertionError('unreviewed source executed')")
+        for kind, source in (("review-prewrite",str(wrong)),("review-prewrite",None),
+                             ("check",str(helper))):
+            try:
+                select(kind,source,modules)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("Unexpected recovery source admission")
+print("PASS: Exact historical embedded lock and pinned recovery descriptor interoperate")
+"""
+        p=subprocess.run([sys.executable,"-I","-B","-c",code,str(Path(__file__).parent)],
+                         capture_output=True,text=True,timeout=30)
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertIn("PASS: Exact historical embedded lock",p.stdout)
+
 
 if __name__=="__main__":
     unittest.main()

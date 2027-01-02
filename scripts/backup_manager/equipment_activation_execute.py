@@ -20,6 +20,9 @@ PINS={"admission":"5106dfdf8c4009177c96c17df0dd6c726c2fb14c",
       "runtime":"db37c9ae00afc119d031f157c0640a0852ef4ce2",
       "native":"5e41ccb4f890650ece9a1d5126491ecaa05f73d2"}
 RECOVERY_PIN="f335b1a4c3a2a25fa337e9e9a0feda721051ee9b"
+# The historical embedded hold_resume yields None; pin the reviewed
+# descriptor-returning helper separately without replacing historical modules.
+RECOVERY_LOCK_PIN="bab7bbe40068a20744371a812e24b818f34cb6ac"
 RECOVERY_MODES=("review-prewrite","recover-prewrite-held","review-recovered-original","resume-recovered-public")
 BASELINE="a3df13c68fcea944cfb4841d18ed2c15455ea541e55a8f1e3e98388a8265b1bb"
 ACTIVATION="a9f2c30d6b0847e3a1c54e729d8b6f10"
@@ -40,6 +43,28 @@ def pinned(path,blob):
     env={"__name__":"activation_library","__file__":str(path)}
     exec(compile(data,str(path),"exec"),env)
     return env
+
+def select_maintenance_lock(mode, source, modules):
+    """Recovery needs the actual descriptor from the same existing lock.
+
+    Keep the historical backup bundle, its imported modules, and all other
+    activation modes unchanged. The separate exact helper imports private_dir
+    from the already authenticated embedded capture_local module.
+    """
+    sc=modules["service_control"]
+    if mode not in RECOVERY_MODES:
+        need(source is None,"Recovery lock source requires explicit recovery mode")
+        return sc.exclusive_lock
+    need(source is not None,"Supply exact reviewed descriptor-returning lock source")
+    need(sc.LOCK==modules["active_target"].RUN/"maintenance.lock"
+         and sc.exclusive_lock is modules["hold_resume"].exclusive_lock
+         and sys.modules.get("capture_local") is modules["capture_local"],
+         "Unexpected historical maintenance lock binding")
+    helper=pinned(source,RECOVERY_LOCK_PIN)
+    need(helper["private_dir"] is modules["capture_local"].private_dir,
+         "Recovery lock private directory guard not bound to authenticated module")
+    return helper["exclusive_lock"]
+
 
 def comparison_dump_command(local,cid,schema,exclude=(),schema_only=False):
     """Exact native dump with only reviewed static exclusions or all-table DDL.
@@ -103,6 +128,7 @@ def recovery_dispatch(*, args,a,s,lib,old,epoch,env,m,work,recovery,lock_fd):
     performs the state-specific receipt/identity/SQL/file checks.
     """
     t=m["active_target"];sc=m["service_control"];mg=m["manual_gates"]
+    need(type(lock_fd) is int and lock_fd>=0,"Recovery requires actual held maintenance lock descriptor")
     need(type(args.receipt_sha256) is str and re.fullmatch("[0-9a-f]{64}",args.receipt_sha256),
          "Supply independently retained activation receipt SHA256")
     env["validate_ref"](args.recovery_approval_ref)
@@ -168,6 +194,7 @@ def main():
     p.add_argument("mode",choices=("check","execute","inspect","resume-original")+RECOVERY_MODES)
     p.add_argument("--receipt-sha256")
     p.add_argument("--recovery-source")
+    p.add_argument("--recovery-lock-source")
     p.add_argument("--recovery-approval-ref")
     p.add_argument("--recovery-window-minutes",type=int)
     for k in ("admission","successor","runtime","native","final","recovered","review","launcher","manifest","csv"):
@@ -179,12 +206,12 @@ def main():
     recovery=None
     if args.mode in RECOVERY_MODES:
         need(all(v is not None for v in (args.recovery_source,args.recovery_approval_ref,
-                                         args.recovery_window_minutes)),
-             "Recovery source and current coordination evidence required")
+                                         args.recovery_window_minutes,args.recovery_lock_source)),
+             "Recovery sources and current coordination evidence required")
         recovery=pinned(args.recovery_source,RECOVERY_PIN)
     else:
         need(all(v is None for v in (args.recovery_source,args.recovery_approval_ref,
-                                     args.recovery_window_minutes)),
+                                     args.recovery_window_minutes,args.recovery_lock_source)),
              "Recovery arguments require an explicit recovery mode")
     for probe in ("METADATA","PATCH","VERIFY","OBSERVE"):
         compile(n[probe],"<native-"+probe+">","exec")
@@ -196,7 +223,8 @@ def main():
         local.syncdir(work)
     def read(name):
         return json.loads(t.trusted_file(work/name))
-    with sc.exclusive_lock(sc.LOCK) as lock_fd,env["trust"]():
+    maintenance_lock=select_maintenance_lock(args.mode,args.recovery_lock_source,m)
+    with maintenance_lock(sc.LOCK) as lock_fd,env["trust"]():
         if args.mode in RECOVERY_MODES:
             recovery_dispatch(args=args,a=a,s=s,lib=lib,old=old,epoch=epoch,env=env,m=m,
                               work=work,recovery=recovery,lock_fd=lock_fd)
