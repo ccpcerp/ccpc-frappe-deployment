@@ -3,6 +3,7 @@
 Actual MariaDB and local independent directories; no live ERPNext, NAS mount,
 production host, physical writer barrier or live recovery orchestration.
 """
+import gzip
 import os
 import re
 import json
@@ -80,7 +81,7 @@ def main():
                     {"target":target,"fixture":True},guard,
                     lambda path: capture_local.native_dump(cid,"ccpc_fixture",path,root/(target+".log")),
                     backup_set.verify)
-            _,old=capture(OLD,"daily")
+            old_path,old=capture(OLD,"daily")
             sql("INSERT INTO ccpc_fixture.proof VALUES(2)")
             held_since=datetime.now(timezone.utc).isoformat()
             path,new=capture(NEW,"pre-upgrade")
@@ -94,6 +95,32 @@ def main():
             verify=review.verify_checkpoint_artifacts
             assert verify(**args)=={"checkpoint_evidence":"MATCH","import_authorized":False}
             print("PASS: Actual successor-targeted MariaDB dump and verified independent filesystem copies, configuration and attachments",flush=True)
+            # The held post-metadata review must verify the actual retained
+            # predecessor artifact and files, without claiming current SQL
+            # equals its historical content after legitimate scoped writes.
+            with gzip.open(old_path/"database.sql.gz","rb") as f:
+                normalized=admission.normalized(f.read(admission.MAX_SQL+1))
+            cutover={"receipt":old,"normalized_sql":hashlib.sha256(normalized).hexdigest()}
+            cutover_args=dict(a=vars(admission),bs=backup_set,record={"volumes":{"sites":str(root)}},
+                              target=OLD,backup=old_path,cutover=cutover)
+            check_cutover=activation.verify_held_cutover_files
+            assert check_cutover(**cutover_args)=={"retained_checkpoint":"MATCH","current_files":"MATCH","recovery_authorized":False}
+            reject(lambda:check_cutover(**dict(cutover_args,target=NEW)))
+            reject(lambda:check_cutover(**dict(cutover_args,backup=path)))
+            reject(lambda:check_cutover(**dict(cutover_args,cutover=dict(cutover,normalized_sql="0"*64))))
+            for file in (site/"public/files/proof.txt",site/"private/files/proof.txt",site/"site_config.json"):
+                saved=file.read_bytes()
+                file.write_bytes(b'{"changed":true}' if file.suffix==".json" else b"changed")
+                reject(lambda:check_cutover(**cutover_args))
+                file.write_bytes(saved)
+            assert check_cutover(**cutover_args)["recovery_authorized"] is False
+            saved=(old_path/"database.sql.gz").read_bytes()
+            with (old_path/"database.sql.gz").open("ab") as out:
+                out.write(b"corrupt")
+            reject(lambda:check_cutover(**cutover_args))
+            (old_path/"database.sql.gz").write_bytes(saved)
+            assert check_cutover(**cutover_args)["retained_checkpoint"]=="MATCH"
+            print("PASS: Actual retained cutover backup, current config/attachments and SQL fingerprint binding; drift and corruption rejected",flush=True)
             reject(lambda:verify(**dict(args,local_path=path,nas_path=path)))
             reject(lambda:verify(**dict(args,successor_id=OLD)))
             for file in (site/"public/files/proof.txt",site/"private/files/proof.txt",site/"site_config.json"):

@@ -5,6 +5,7 @@ The conditional new checkpoint requires explicit local approval before hold.
 """
 import argparse
 from datetime import datetime, timezone, timedelta
+import gzip
 import hashlib
 import json
 import os
@@ -96,6 +97,35 @@ def compare_recovery_sql(*, a, protected, schema, expected_protected, expected_s
     need(hashlib.sha256(a["normalized"](schema)).hexdigest()==expected_schema,
          "Complete database schema differs")
     return {"protected_sql":"MATCH","schema":"MATCH","recovery_authorized":False}
+
+
+def verify_held_cutover_files(*, a, bs, record, target, backup, cutover):
+    """Read-only predecessor artifact and current file comparison.
+
+    Not current SQL equality after metadata, not a physical NAS readback,
+    not proof of a continuous writer boundary or recovery authority.
+    """
+    need(type(cutover) is dict and set(cutover)=={"receipt","normalized_sql"}
+         and type(cutover["normalized_sql"]) is str
+         and re.fullmatch("[0-9a-f]{64}",cutover["normalized_sql"]),
+         "Invalid cutover SQL evidence")
+    receipt=cutover["receipt"]
+    need(type(receipt) is dict and set(receipt)=={"manifest","target","run_id","class","captured_at"}
+         and receipt["target"]==target
+         and type(receipt["manifest"]) is str and re.fullmatch("[0-9a-f]{64}",receipt["manifest"])
+         and type(receipt["run_id"]) is str and re.fullmatch("[0-9a-f]{32}",receipt["run_id"])
+         and receipt["class"] in ("daily","pre-upgrade")
+         and backup.name==receipt["run_id"],"Invalid cutover backup binding")
+    need(bs.verify(backup,target,receipt["manifest"])==receipt,"Cutover backup differs")
+    with gzip.open(backup/"database.sql.gz","rb") as f:
+        normalized=a["normalized"](f.read(a["MAX_SQL"]+1))
+    need(hashlib.sha256(normalized).hexdigest()==cutover["normalized_sql"],
+         "Retained cutover SQL fingerprint differs")
+    files=a["files_match"](record,backup)
+    need(files=={"configuration":True,"public":True,"private":True},
+         "Current configuration or attachments differ from cutover")
+    need(bs.verify(backup,target,receipt["manifest"])==receipt,"Cutover backup changed during readback")
+    return {"retained_checkpoint":"MATCH","current_files":"MATCH","recovery_authorized":False}
 
 
 def held_metadata_phase(markers):
@@ -243,6 +273,7 @@ def main():
     p.add_argument("mode",choices=("check","execute","inspect","resume-original")+RECOVERY_MODES)
     p.add_argument("--receipt-sha256")
     p.add_argument("--recovery-source")
+    p.add_argument("--inspection-evidence-source")
     p.add_argument("--recovery-lock-source")
     p.add_argument("--recovery-approval-ref")
     p.add_argument("--recovery-window-minutes",type=int)
@@ -251,6 +282,11 @@ def main():
     args=p.parse_args()
     need(os.geteuid()==0 and os.environ.get("SUDO_USER")=="ccpcadmin" and sys.flags.isolated and sys.dont_write_bytecode,"Wrong operator/mode")
     os.umask(0o077)
+    need(args.inspection_evidence_source is None or args.mode=="inspect",
+         "Inspection evidence source is read-only inspection only")
+    inspection_evidence=None
+    if args.inspection_evidence_source is not None:
+        inspection_evidence=pinned(args.inspection_evidence_source,RECOVERY_PIN)
     a,s,r,n=(pinned(getattr(args,k),v) for k,v in PINS.items())
     recovery=None
     if args.mode in RECOVERY_MODES:
@@ -310,9 +346,12 @@ def main():
                     need(args.receipt_sha256 is not None
                          and re.fullmatch("[0-9a-f]{64}",args.receipt_sha256),
                          "Independently recorded activation receipt digest required")
-                    auth=m["websocket_authorization"].WebsocketAuthorization(work,ACTIVATION,
-                        s["OLD_RECORD"],ids["websocket"],args.receipt_sha256)
-                    auth.verify_historical(s["OLD_RECORD"],ids["websocket"])
+                    need(inspection_evidence is not None,"Supply exact reviewed read-only inspection evidence source")
+                    need(old["configure"](epoch,env,m)==record,"Predecessor enrollment differs")
+                    def authenticate():
+                        return inspection_evidence["authenticate_activation_receipt"](
+                            m=m,work=work,record=record,target_id=s["OLD_RECORD"],receipt_sha256=args.receipt_sha256)
+                    auth_binding=authenticate()
                     journal=work/"journal"
                     m["bound_run"].private(journal)
                     markers=sorted(p.name for p in journal.iterdir())
@@ -321,8 +360,27 @@ def main():
                          and not any("REOPEN_" in name or "PUBLIC_RESUMED" in name for name in markers),
                          "No authenticated held metadata attempt")
                     phase=held_metadata_phase(markers)
-                    evidence={name:t.trusted_file(work/name) for name in ("predecessor.json","baseline.json","metadata-recovery.json","protected-sha256","schema-sha256")}
+                    evidence={name:t.trusted_file(work/name) for name in ("predecessor.json","baseline.json","metadata-recovery.json","protected-sha256","schema-sha256","cutover-checkpoint.json")}
                     need(json.loads(evidence["predecessor.json"])==record and json.loads(evidence["baseline.json"])==base,"Baseline evidence changed")
+                    cutover=json.loads(evidence["cutover-checkpoint.json"])
+                    receipt=cutover["receipt"]
+                    historic=a["history"](lib,m,record)
+                    bs=m["backup_set"]
+                    original_receipt=bs.verify(historic,s["OLD_RECORD"],a["MANIFEST"])
+                    if any(name.endswith("-EXISTING_CHECKPOINT_MATCH") for name in markers):
+                        need(receipt==original_receipt,"Historical cutover receipt differs")
+                        backup=historic
+                    else:
+                        need(receipt["class"]=="pre-upgrade" and receipt["run_id"]!=original_receipt["run_id"]
+                             and type(receipt["run_id"]) is str and re.fullmatch("[0-9a-f]{32}",receipt["run_id"])
+                             and datetime.fromisoformat(receipt["captured_at"])>=datetime.fromisoformat(original_receipt["captured_at"]),
+                             "Invalid conditional cutover receipt")
+                        for name in ("new-local-receipt.json","new-nas-receipt.json"):
+                            evidence[name]=t.trusted_file(work/name)
+                            need(json.loads(evidence[name])==receipt,"Recorded conditional backup receipt differs")
+                        backup=work/"sets"/receipt["run_id"]
+                        m["bound_run"].private(work/"sets")
+                    m["bound_run"].private(backup)
                     new={name:t.trusted_file(work/(name+".id")).decode().strip() for name in t.APPS}
                     pinned_runtime=s["probe"](t,sc,record,base,new,"inactive")
                     caddy=mg.caddy_guard()
@@ -334,7 +392,7 @@ def main():
                              and all(t.trusted_file(work/(name+".id")).decode().strip()==value for name,value in new.items())
                              and not any((work/name).exists() for name in ("prewrite-recovery","original-recovery","recovered-public-admission","PASS")),
                              "Held metadata runtime or journal changed")
-                        auth.verify_historical(s["OLD_RECORD"],ids["websocket"])
+                        need(authenticate()==auth_binding,"Historical activation receipt or consumed marker changed")
                         running={**{n:ids[n] for n in t.DATA},**new}
                         allowed=set();addresses=set()
                         for service,cid in running.items():
@@ -352,7 +410,13 @@ def main():
                         out=t.command(t.D+("exec","-i",ids["db"],"sh","-c",
                             'export MYSQL_PWD="$(cat /run/secrets/mariadb-root-password)"; exec mariadb --protocol=socket -uroot --binary-mode -N'),sql.encode())
                         need(out=="OFF\n0\n0\n0","Unexpected database activity")
-                    guard()
+                    def verify_cutover():
+                        guard()
+                        result=verify_held_cutover_files(a=a,bs=bs,record=record,target=s["OLD_RECORD"],
+                                                        backup=backup,cutover=cutover)
+                        guard()
+                        return result
+                    verify_cutover()
                     protected=evidence["protected-sha256"].decode().strip()
                     schema=evidence["schema-sha256"].decode().strip()
                     metadata=json.loads(evidence["metadata-recovery.json"])
@@ -377,8 +441,11 @@ def main():
                             schema=snapshot(schema_only=True),expected_protected=protected,expected_schema=schema)
                     outcome=guarded_metadata_evidence(guard=guard,observe=observe,compare_sql=compare_sql,
                         classify=lambda observed:n["compare_metadata_evidence"](metadata,observed),phase=phase)
+                    verify_cutover()
+                    print("PASS: Historical consumed authorization, local cutover artifacts and current configuration/attachments",flush=True)
                     print("PASS: Protected SQL and complete schema match prewrite evidence",flush=True)
                     print("METADATA OBSERVATION:",outcome,flush=True)
+                    print("NOTE: Historical NAS receipt only; current physical NAS readback not established",flush=True)
                     print("HOLD: Observation only; actual writer boundary and supported recovery require review",flush=True)
             if (work/"successor.json").is_file():
                 new={name:t.trusted_file(work/(name+".id")).decode().strip() for name in t.APPS}
