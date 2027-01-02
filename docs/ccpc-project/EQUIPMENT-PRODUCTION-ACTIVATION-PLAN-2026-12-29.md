@@ -73,3 +73,7 @@ The actual disposable Docker recovery run [53237725413](https://github.com/ccpce
 | Missing, unknown, out-of-order evidence | HOLD; preserve journal and current state. |
 
 This is an operator decision aid and testable evidence classifier, not a live recovery executable. Production activation remains held pending reviewed state-specific execution and successor-aware backup/import arrangements. Do not repeat the already accepted synthetic Docker lifecycle absent a material change.
+
+### Metadata interruption evidence
+
+The scoped activation runner now retains a root-private read-back verified metadata-recovery.json before any metadata or patch attempt. The native baseline computes exact SHA-256 fingerprints of all rows of DocType, DocPerm and Custom DocPerm, plus the complete pre-existing Patch Log, and independently projects only the three allowed import flag changes. The read-only native observation (held ingress, running exact candidate backend) compares current metadata and all other patch records against these fingerprints; reports original, metadata committed without patch, metadata committed with one unskipped target patch, or unreconciled. No flag/patch modification is performed by observation. An observed matching patch row is evidence of database state, not proof of authentic execution by itself. This does not replace the protected full SQL, writer boundary, receipt authenticity, or state-specific recovery review. No new live execution authority.

@@ -35,7 +35,7 @@ class ActivationReview(unittest.TestCase):
             compile(data,path,"exec")
 
     def test_native_phases_compile_and_are_separate(self):
-        for name in ("METADATA","PATCH","VERIFY"):
+        for name in ("METADATA","PATCH","VERIFY","OBSERVE"):
             compile(getattr(native,name),name,"exec")
         self.assertIn('PASS: Native metadata baseline read only',native.METADATA)
         self.assertNotIn('patch_handler.run_single(patchmodule=PATCH)',native.METADATA)
@@ -246,6 +246,41 @@ class ActivationReview(unittest.TestCase):
             (names(seq[:seq.index("SUCCESSOR_RECORDED")+1]),base|{"backend.id","websocket.id","frontend.id","cutover-checkpoint.json","protected-sha256"}),
         ]:
             self.assertEqual(recovery.classify(journal,files)["category"],"HOLD_UNRECONCILED")
+
+    def test_metadata_recovery_evidence(self):
+        scope={"hashlib":hashlib,"json":json,"normalize":lambda x:json.loads(json.dumps(x)),
+               "PATCH":"synthetic.patch","DT":"Equipment Registry",
+               "need":lambda ok,msg: None if ok else (_ for _ in ()).throw(RuntimeError(msg))}
+        exec(native.RECOVERY_HELPERS,scope)
+        snapshot={"DocType":[{"name":"Equipment Registry","allow_import":0}],
+                  "DocPerm":[{"name":"std","import":0},{"name":"other","import":0}],
+                  "Custom DocPerm":[{"name":"custom","import":0}],
+                  "Patch Log":[{"name":"previous","patch":"prior.patch","skipped":0}]}
+        baseline=scope["recovery_expected"](snapshot,"std","custom")
+        compare=native.compare_metadata_evidence
+        self.assertEqual(compare(baseline,scope["recovery_state"](snapshot)),"ORIGINAL_METADATA")
+        snapshot["DocType"][0]["allow_import"]=1
+        self.assertEqual(compare(baseline,scope["recovery_state"](snapshot)),"UNRECONCILED")
+        snapshot["DocPerm"][0]["import"]=snapshot["Custom DocPerm"][0]["import"]=1
+        self.assertEqual(compare(baseline,scope["recovery_state"](snapshot)),"METADATA_COMMITTED_PATCH_ABSENT")
+        snapshot["Patch Log"].append({"name":"new","patch":"synthetic.patch","skipped":0})
+        self.assertEqual(compare(baseline,scope["recovery_state"](snapshot)),"METADATA_COMMITTED_PATCH_PRESENT")
+        snapshot["Patch Log"][-1]["skipped"]=1
+        self.assertEqual(compare(baseline,scope["recovery_state"](snapshot)),"UNRECONCILED")
+        snapshot["Patch Log"][-1]["skipped"]=0
+        snapshot["DocPerm"][1]["import"]=1
+        self.assertEqual(compare(baseline,scope["recovery_state"](snapshot)),"UNRECONCILED")
+        self.assertEqual(compare(baseline,{}),"UNRECONCILED")
+
+    def test_metadata_observation_read_only_and_evidence_before_writes(self):
+        self.assertIn("SET SESSION TRANSACTION READ ONLY",native.OBSERVE)
+        self.assertNotIn("db.commit(",native.OBSERVE)
+        self.assertNotIn("db.set_value(",native.OBSERVE)
+        self.assertNotIn("run_single(",native.OBSERVE)
+        source=Path(execute.__file__).read_text()
+        self.assertLess(source.index('write("metadata-recovery.json"'),source.index('mark("METADATA_APPLY_ATTEMPTED")'))
+        self.assertIn('n["compare_metadata_evidence"]',source)
+        self.assertIn("protected SQL and actual writer boundary still require review",source)
 
 if __name__=="__main__":
     unittest.main()

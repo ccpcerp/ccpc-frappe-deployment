@@ -3,6 +3,61 @@ Caller must establish exact candidate, exclusive ingress hold and recoverable ch
 Separate metadata and patch calls permit durable attempt records before either commit.
 """
 
+
+# This source is shared by the prewrite native check and independent read-only
+# observation. Only fingerprints, counts and a known patch status leave Frappe.
+RECOVERY_HELPERS=r"""
+def recovery_hash(rows):
+    return hashlib.sha256(json.dumps(normalize(rows),sort_keys=True,
+        ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+
+def recovery_state(snapshot):
+    metadata={t:recovery_hash(snapshot[t]) for t in ("DocType","DocPerm","Custom DocPerm")}
+    logs=snapshot["Patch Log"]
+    target=[r for r in logs if r["patch"]==PATCH]
+    return {"metadata":metadata,
+            "other_patch_log":recovery_hash([r for r in logs if r["patch"]!=PATCH]),
+            "target_patch_count":len(target),
+            "target_patch_unskipped":sum(r.get("skipped")==0 for r in target)}
+
+def recovery_expected(snapshot,standard,custom):
+    expected=normalize(snapshot)
+    for t,name,key in (("DocType",DT,"allow_import"),("DocPerm",standard,"import"),
+                       ("Custom DocPerm",custom,"import")):
+        rows=[r for r in expected[t] if r["name"]==name]
+        need(len(rows)==1 and rows[0].get(key)==0,"Unexpected recovery baseline flag")
+        rows[0][key]=1
+    return {"before":recovery_state(snapshot),"after_metadata":recovery_state(expected)}
+"""
+
+def compare_metadata_evidence(baseline, observed):
+    """Pure comparison; the result does not authorize recovery or establish SQL parity."""
+    import re
+    def state_valid(s):
+        return (type(s) is dict and set(s)=={"metadata","other_patch_log","target_patch_count","target_patch_unskipped"}
+                and type(s["metadata"]) is dict and set(s["metadata"])=={"DocType","DocPerm","Custom DocPerm"}
+                and all(type(v) is str and re.fullmatch("[0-9a-f]{64}",v)
+                        for v in (*s["metadata"].values(),s["other_patch_log"]))
+                and all(type(s[k]) is int and s[k]>=0 for k in ("target_patch_count","target_patch_unskipped"))
+                and s["target_patch_unskipped"]<=s["target_patch_count"])
+    if type(baseline) is not dict or set(baseline)!={"before","after_metadata"}:
+        return "UNRECONCILED"
+    before,after=baseline["before"],baseline["after_metadata"]
+    if not all(state_valid(x) for x in (before,after,observed)):
+        return "UNRECONCILED"
+    if (before["target_patch_count"] or after["target_patch_count"]
+        or before["other_patch_log"]!=after["other_patch_log"]
+        or any(before["metadata"][k]==after["metadata"][k] for k in before["metadata"])):
+        return "UNRECONCILED"
+    if observed==before:
+        return "ORIGINAL_METADATA"
+    if observed==after:
+        return "METADATA_COMMITTED_PATCH_ABSENT"
+    patched=dict(after,target_patch_count=1,target_patch_unskipped=1)
+    if observed==patched:
+        return "METADATA_COMMITTED_PATCH_PRESENT"
+    return "UNRECONCILED"
+
 METADATA=r"""
 import hashlib
 import inspect
@@ -29,6 +84,7 @@ def fail(*a,**kw):
     raise RuntimeError("Unexpected Department repair mutation")
 def normalize(x):
     return json.loads(json.dumps(x,default=str,sort_keys=True))
+""" + RECOVERY_HELPERS + r"""
 
 frappe.init(site="ccpcerp.local",sites_path=".")
 try:
@@ -123,6 +179,7 @@ try:
     print("PASS: Native public permission API baseline for %d named users including %d managers"%(len(rights),manager_count),flush=True)
     need(sys.argv[3] in ("check","apply"),"Wrong activation mode")
     if sys.argv[3]=="check":
+        print("RECOVERY_METADATA_BASELINE: "+json.dumps(recovery_expected(initial,sm.name,cm.name),sort_keys=True),flush=True)
         print("PASS: Native metadata baseline read only",flush=True)
         sys.exit(0)
     transaction_mode(False)
@@ -359,6 +416,46 @@ try:
 except Exception as e:
     print("STOP: "+(str(e) if type(e) is RuntimeError else type(e).__name__),flush=True)
     raise
+finally:
+    if getattr(frappe.local,"db",None):
+        frappe.db.rollback()
+    frappe.destroy()
+"""
+
+
+OBSERVE=r"""
+import hashlib
+import json
+import socket
+import sys
+from pathlib import Path
+import frappe
+DT="Equipment Registry"
+PATCH="ccpcerp.patches.v1_0.create_department_accounting_dimension"
+def need(ok,msg):
+    if not ok:
+        raise RuntimeError(msg)
+def normalize(x):
+    return json.loads(json.dumps(x,default=str,sort_keys=True))
+""" + RECOVERY_HELPERS + r"""
+frappe.init(site="ccpcerp.local",sites_path=".")
+try:
+    c=frappe.conf
+    need(c.db_name==sys.argv[1] and c.db_host=="phase1-db" and socket.gethostbyname(c.db_host)==sys.argv[2]
+         and c.redis_cache=="redis://phase1-cache:6379" and c.redis_queue==c.redis_socketio=="redis://phase1-queue:6379"
+         and c.pause_scheduler==c.disable_scheduler==1 and not any(v for k,v in c.items() if k.startswith("ccpc_intercompany_")),"Wrong production configuration")
+    source=Path("../apps/ccpcerp/ccpcerp/ccpc_erp/doctype/equipment_registry/equipment_registry.json").read_bytes()
+    need(hashlib.sha1(b"blob "+str(len(source)).encode()+b"\0"+source).hexdigest()=="b9ff26b8de5f665b97db552f58f0e72e2dee6ce8","Wrong candidate source")
+    frappe.connect()
+    frappe.set_user("Administrator")
+    db=frappe.db
+    db.rollback()
+    db.sql("SET SESSION TRANSACTION READ ONLY")
+    db.rollback()
+    need(db.sql("SELECT @@session.tx_read_only")[0][0]==1 and db.sql("SELECT DATABASE()")[0][0]==c.db_name,"Read-only admission missing")
+    snapshot={t:normalize(db.sql("SELECT * FROM "+chr(96)+"tab"+t+chr(96)+" ORDER BY name",as_dict=True))
+              for t in ("DocType","DocPerm","Custom DocPerm","Patch Log")}
+    print("RECOVERY_METADATA_OBSERVED: "+json.dumps(recovery_state(snapshot),sort_keys=True),flush=True)
 finally:
     if getattr(frappe.local,"db",None):
         frappe.db.rollback()

@@ -17,7 +17,7 @@ import sys
 PINS={"admission":"5106dfdf8c4009177c96c17df0dd6c726c2fb14c",
       "successor":"c524acd017f294fb925aa69e2cb0d633fcf8c10c",
       "runtime":"db37c9ae00afc119d031f157c0640a0852ef4ce2",
-      "native":"dc9294de26390e374588933cdf05fb39797adf8d"}
+      "native":"5e41ccb4f890650ece9a1d5126491ecaa05f73d2"}
 BASELINE="a3df13c68fcea944cfb4841d18ed2c15455ea541e55a8f1e3e98388a8265b1bb"
 ACTIVATION="a9f2c30d6b0847e3a1c54e729d8b6f10"
 SCOPE="Equipment Registry scoped activation 2026-12-29; owner approval and local exclusive maintenance confirmation"
@@ -48,7 +48,7 @@ def main():
     need(os.geteuid()==0 and os.environ.get("SUDO_USER")=="ccpcadmin" and sys.flags.isolated and sys.dont_write_bytecode,"Wrong operator/mode")
     os.umask(0o077)
     a,s,r,n=(pinned(getattr(args,k),v) for k,v in PINS.items())
-    for probe in ("METADATA","PATCH","VERIFY"):
+    for probe in ("METADATA","PATCH","VERIFY","OBSERVE"):
         compile(n[probe],"<native-"+probe+">","exec")
     lib,old,epoch,env,m=a["prepare"](args.final,args.recovered,args.review,args.launcher)
     t=m["active_target"];sc=m["service_control"];local=m["capture_local"];mg=m["manual_gates"]
@@ -77,7 +77,22 @@ def main():
                     o=s["container"](t,cid)
                     s["replacement"](t,name,o,base,cid,o["State"]["Running"])
                     print("CANDIDATE",name,"RUNNING" if o["State"]["Running"] else "STOPPED",flush=True)
-            print("INGRESS:",t.prop(t.SOCKET,"ActiveState"),flush=True)
+            ingress=t.prop(t.SOCKET,"ActiveState")
+            print("INGRESS:",ingress,flush=True)
+            if (work/"metadata-recovery.json").is_file() and ingress=="inactive" and (work/"backend.id").is_file():
+                cid=t.trusted_file(work/"backend.id").decode().strip()
+                if s["container"](t,cid)["State"]["Running"]:
+                    dbip=s["container"](t,ids["db"])["NetworkSettings"]["Networks"][t.NET]["IPAddress"]
+                    q=subprocess.run(t.D+("exec","-i","--user","1000:1000","--workdir",t.BENCH+"/sites",
+                        cid,t.BENCH+"/env/bin/python","-B","-c",n["OBSERVE"],record["database"],dbip),
+                        capture_output=True,timeout=120)
+                    need(q.returncode==0,"Read-only metadata observation stopped")
+                    lines=[x for x in q.stdout.decode().splitlines() if x.startswith("RECOVERY_METADATA_OBSERVED: ")]
+                    need(len(lines)==1,"Unexpected metadata observation evidence")
+                    observed=json.loads(lines[0].split(": ",1)[1])
+                    need(t.prop(t.SOCKET,"ActiveState")=="inactive","Ingress changed during observation")
+                    print("METADATA OBSERVATION:",n["compare_metadata_evidence"](read("metadata-recovery.json"),observed),flush=True)
+                    print("HOLD: Metadata comparison only; protected SQL and actual writer boundary still require review",flush=True)
             if (work/"successor.json").is_file():
                 new={name:t.trusted_file(work/(name+".id")).decode().strip() for name in t.APPS}
                 successor=s["probe"](t,sc,record,base,new,t.prop(t.SOCKET,"ActiveState"))
@@ -223,7 +238,15 @@ def main():
                         print(line,flush=True)
                 need(q.returncode==0 and expected.encode() in q.stdout.splitlines(),"Native phase stopped; private log retained")
                 quiet()
-            probe("metadata-check",n["METADATA"],"PASS: Native metadata baseline read only","check")
+                return q.stdout
+            evidence=probe("metadata-check",n["METADATA"],"PASS: Native metadata baseline read only","check")
+            lines=[x for x in evidence.decode().splitlines() if x.startswith("RECOVERY_METADATA_BASELINE: ")]
+            need(len(lines)==1,"Missing prewrite recovery evidence")
+            baseline=json.loads(lines[0].split(": ",1)[1])
+            need(n["compare_metadata_evidence"](baseline,baseline.get("before"))=="ORIGINAL_METADATA",
+                 "Malformed prewrite recovery evidence")
+            write("metadata-recovery.json",local.encode(baseline))
+            need(read("metadata-recovery.json")==baseline,"Recovery evidence readback differs")
             need(dump()==initial,"Read-only metadata check changed SQL")
             protected=dump(CHANGED)
             write("protected-sha256",(hashlib.sha256(protected).hexdigest()+"\n").encode())
