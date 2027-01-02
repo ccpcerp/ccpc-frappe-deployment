@@ -11,7 +11,7 @@ from test_operational_assignment_native import (
     connect, fixture, activate, capture, reject, need, install, USERS, UNIT, LEDGER, PROTECTED,
 )
 
-PIN = "f88212d02a6632183a9f68f1cfe3d09f0b465e7f"
+PIN = "84a37b0d3b93e33b17f43ea167beb63215942221"
 SCHEDULE = "CCPC Aircon Schedule"
 OCCURRENCE = "CCPC Aircon Occurrence"
 PERFORMER = "ci-aircon-performer@example.invalid"
@@ -22,6 +22,8 @@ DESTINATION = "Synthetic staff house"
 def run():
     from ccpcerp.ccpc_erp import aircon_service as service, aircon_asset_state as state
     from ccpcerp.ccpc_erp import operational_assignment_service as movement
+    from ccpcerp.ccpc_erp import aircon_api as api
+    import json
 
     company,eq=fixture()
     dept=frappe.db.get_value("Equipment Registry",eq[0],"department")
@@ -34,14 +36,12 @@ def run():
         doc=frappe.get_doc("Equipment Registry",position)
         doc.aircon_room=room
         doc.save()
-    if not frappe.db.exists("Role",service.PERFORMER):
-        frappe.get_doc(dict(doctype="Role",role_name=service.PERFORMER,desk_access=1)).insert()
-    # Existing native Equipment Registry read is independently required.
-    # This synthetic actor has the existing supervisor read role as well;
-    # dedicated least-privilege performer access is a separate review.
+    need(frappe.db.exists("Role",service.PERFORMER),"Install hook did not create aircon role")
+    need(not frappe.db.exists("Has Role",{"parenttype":"User","role":service.PERFORMER}),"Automatic user-role assignment")
+    # Dedicated performer only, without supervisor or general DocType grants.
     frappe.get_doc(dict(doctype="User",email=PERFORMER,first_name="Synthetic aircon reviewer",
         enabled=1,user_type="System User",send_welcome_email=0,
-        roles=[dict(role=service.PERFORMER),dict(role=service.PLANNER)])).insert()
+        roles=[dict(role=service.PERFORMER)])).insert()
     frappe.get_doc("User",USERS[0]).add_roles(service.PLANNER)
     for kind,values in (("Company",[company]),("Department",[dept,other_dept])):
         for value in values:
@@ -90,7 +90,13 @@ def run():
     rejected(lambda:configure(units[0],eq[0],assignments[units[0]],DESTINATION),
              frappe.PermissionError,"outside selected physical location")
     rejected(lambda:configure(motor,eq[3],assignments[motor]),frappe.ValidationError,"Select an Aircon")
-    first=configure(units[0],eq[0],assignments[units[0]])
+    rejected(lambda:api.list_scopes(),frappe.PermissionError,"interface is disabled")
+    frappe.conf.ccpc_aircon_ui_review_scopes=[[company,LOCATION],[company,DESTINATION]]
+    details=dict(equipment=eq[0],operational_asset=units[0],assignment=assignments[units[0]],
+        first_due=(day-timedelta(days=12)).isoformat(),
+        earliest_completion=(day-timedelta(days=15)).isoformat(),
+        interval_count=7,interval_unit="Days",recurrence_mode="Completion Based")
+    first=api.setup_schedule(company,LOCATION,json.dumps(details))
     second=configure(units[1],eq[1],assignments[units[1]],interval=14)
     need(first==state.schedule_key(units[0]) and second==state.schedule_key(units[1]),
          "Schedule not keyed to unit")
@@ -147,7 +153,28 @@ def run():
     frappe.set_user(USERS[0])
     need(capture(protected)==before,"Worklist changed business records or grants")
     frappe.db.rollback()
+    frappe.set_user(PERFORMER)
+    need(service.PLANNER not in frappe.get_roles() and "System Manager" not in frappe.get_roles(),
+         "Synthetic performer has elevated role")
+    for dt in ("Equipment Registry",UNIT,LEDGER,SCHEDULE,OCCURRENCE,"Work Request","Job Order","GL Entry"):
+        need(not frappe.has_permission(dt,ptype="read",user=PERFORMER,throw=False),
+             "Unexpected generic performer read: "+dt)
+        need(not frappe.has_permission(dt,ptype="write",user=PERFORMER,throw=False),
+             "Unexpected generic performer write: "+dt)
+    scopes=api.list_scopes()
+    need({(s["company"],s["physical_location"]) for s in scopes}
+         =={(company,LOCATION),(company,DESTINATION)},"Incorrect API scope list")
+    api_report=api.get_worklist(company,json.dumps([LOCATION]),day.isoformat())
+    need({row["operational_asset"] for row in api_report["rows"]}==set(units),"Performer API projection failed")
+    need("J.O. ACCEPTANCE CHECKLIST" in api.print_worklist(company,[LOCATION],day.isoformat()),
+         "Performer API printing failed")
+    rejected(lambda:api.get_worklist(company,["Unapproved location"],day.isoformat()),
+             frappe.PermissionError,"interface location is disabled")
+    rejected(lambda:api.setup_schedule(company,LOCATION,details),frappe.PermissionError,"Missing explicit aircon role")
+    frappe.set_user(USERS[0])
+    frappe.db.rollback()
     print("CCPC_AC_NATIVE_WORKLIST_PASS",flush=True)
+    print("CCPC_AC_NATIVE_API_ROLE_PASS",flush=True)
     def selection(schedule,position,assignment,completed):
         doc=frappe.get_doc(SCHEDULE,schedule)
         return dict(schedule=schedule,equipment=position,assignment=assignment,
@@ -174,7 +201,7 @@ def run():
         rejected(lambda:complete([a,b]),RuntimeError,"second completion failure")
     need(counter[0]==2,"Failure did not reach second occurrence")
     print("CCPC_AC_NATIVE_ROLLBACK_PASS",flush=True)
-    results=complete([a,b])
+    results=api.save_completions(company,LOCATION,json.dumps([a,b]),"CI-PAPER")
     need(len(results)==2 and frappe.db.count(OCCURRENCE)==2,"Wrong completion count")
     first_doc=frappe.get_doc(SCHEDULE,first)
     second_doc=frappe.get_doc(SCHEDULE,second)
@@ -220,7 +247,7 @@ def run():
     rejected(lambda:complete([current]),frappe.PermissionError,"outside selected physical location")
     rejected(lambda:complete([dict(current,completed_on=(day-timedelta(days=5)).isoformat())],DESTINATION),
              ValueError,"ambiguous")
-    done=complete([current],DESTINATION)[0]
+    done=api.save_completions(company,DESTINATION,json.dumps([current]),"CI-PAPER")[0]
     latest=frappe.get_doc(OCCURRENCE,done["occurrence"])
     need(latest.operational_asset==units[0] and latest.equipment==eq[2]
          and latest.equipment_asset_assignment==new and latest.physical_location==DESTINATION and latest.room=="Bedroom",
