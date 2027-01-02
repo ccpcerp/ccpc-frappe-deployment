@@ -11,7 +11,7 @@ from test_operational_assignment_native import (
     connect, fixture, activate, capture, reject, need, install, USERS, UNIT, LEDGER, PROTECTED,
 )
 
-PIN = "749d8b433a41cd9d8323dce169a75616733e81a9"
+PIN = "10ac886bc375fd53687420777686ea0b7e89da37"
 SCHEDULE = "CCPC Aircon Schedule"
 OCCURRENCE = "CCPC Aircon Occurrence"
 PERFORMER = "ci-aircon-performer@example.invalid"
@@ -101,8 +101,28 @@ def run():
         first_due=(day-timedelta(days=12)).isoformat(),
         earliest_completion=(day-timedelta(days=15)).isoformat(),
         interval_count=7,interval_unit="Days",recurrence_mode="Completion Based")
+    need(frappe.db.exists("Page","ccpc-aircon"),"Aircon Desk Page missing after schema sync")
+    page=frappe.get_doc("Page","ccpc-aircon")
+    need({r.role for r in page.roles}=={service.PLANNER,service.PERFORMER},"Incorrect Desk Page roles")
+    stable=capture(tracked)
+    candidates=api.list_setup_candidates(company,LOCATION)
+    need({r["operational_asset"] for r in candidates}==set(units)
+         and all(r["assignment"]==assignments[r["operational_asset"]] for r in candidates)
+         and {r["room"] for r in candidates}=={"Conference Room","Office"},
+         "Incorrect initial setup candidates")
+    need(not api.list_setup_candidates(company,DESTINATION),"Unexpected destination candidates")
+    frappe.set_user(PERFORMER)
+    rejected(lambda:api.list_setup_candidates(company,LOCATION),frappe.PermissionError,"Missing explicit aircon role")
+    frappe.set_user(SUPERVISOR)
+    rejected(lambda:api.list_setup_candidates(company,"Unapproved location"),frappe.PermissionError,"interface location is disabled")
+    need(capture(tracked)==stable,"Candidate listing changed maintenance records")
     first=api.setup_schedule(company,LOCATION,json.dumps(details))
+    remaining=api.list_setup_candidates(company,LOCATION)
+    need(len(remaining)==1 and remaining[0]["operational_asset"]==units[1],"Configured unit remained a candidate")
     second=configure(units[1],eq[1],assignments[units[1]],interval=14)
+    need(not api.list_setup_candidates(company,LOCATION),"Scheduled units remain selectable")
+    frappe.set_user(USERS[0])
+    print("CCPC_AC_NATIVE_DESK_SETUP_PASS",flush=True)
     need(first==state.schedule_key(units[0]) and second==state.schedule_key(units[1]),
          "Schedule not keyed to unit")
     rejected(lambda:configure(units[0],eq[0],assignments[units[0]]),
