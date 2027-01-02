@@ -139,3 +139,70 @@ def review(*, a,s,lib,old,epoch,env,m,work,manifest,csv,import_native,recovery):
     return {"successor":"MATCH","cutover_checkpoint":"VERIFIED_LOCAL_AND_RECORDED_NAS_RECEIPT",
             "native_manifest_check":"PASS","existing_equipment":2,"new_equipment":111,
             "current_backup_freshness":"NOT_ESTABLISHED","import_authorized":False}
+
+
+def validate_fresh_checkpoint(*, successor_id, cutover, local, nas,
+                              held_since, observed_at, backup_state, live_state):
+    """Pure receipt/fingerprint gate, NOT capture or a writer-hold verifier.
+
+    Inputs must come from independently verified local and NAS readbacks and
+    canonical state observations under the same continuously held writer
+    barrier. No receipt or matching digest alone establishes that barrier.
+    """
+    def aware(value):
+        need(type(value) is str,"Invalid checkpoint time")
+        try:
+            result=datetime.fromisoformat(value)
+        except ValueError as exc:
+            raise RuntimeError("Invalid checkpoint time") from exc
+        need(result.utcoffset() is not None,"Checkpoint timezone missing")
+        return result
+
+    def receipt(value):
+        need(type(value) is dict and set(value)=={"manifest","target","run_id","class","captured_at"}
+             and hex64(value["manifest"]) and hex64(value["target"])
+             and type(value["run_id"]) is str and RUN.fullmatch(value["run_id"])
+             and value["class"]=="pre-upgrade","Invalid checkpoint receipt")
+        return aware(value["captured_at"])
+
+    previous=receipt(cutover)
+    captured=receipt(local)
+    receipt(nas)
+    need(hex64(successor_id) and cutover["target"]!=successor_id
+         and local["target"]==successor_id and nas==local,
+         "Wrong successor checkpoint or NAS receipt")
+    need(local["run_id"]!=cutover["run_id"] and local["manifest"]!=cutover["manifest"],
+         "Historical checkpoint reused")
+    need(previous<captured and aware(held_since)<=captured<=aware(observed_at),
+         "Checkpoint outside current held interval")
+    keys={"normalized_sql","configuration","public_files","private_files"}
+    for value in (backup_state,live_state):
+        need(type(value) is dict and set(value)==keys and all(hex64(v) for v in value.values()),
+             "Incomplete checkpoint fingerprints")
+    need(backup_state==live_state,"Checkpoint differs from observed held state")
+    return {"checkpoint_evidence":"MATCH","import_authorized":False}
+
+
+def classify_import_observation(*, before, observed, final_verified, writer_hold_verified):
+    """Review an interrupted import without permitting retry or rollback.
+
+    The original baseline must have been durably saved before any attempt.
+    observed is a fresh native check-mode baseline, or None if unavailable.
+    final_verified means independent native verify mode completed successfully
+    with the original baseline. Probe failures are not evidence of no commit.
+    """
+    def valid(value):
+        return (type(value) is dict and set(value)=={"equipment","follows","schema","queues"}
+                and type(value["equipment"]) is list and len(value["equipment"])==2
+                and type(value["follows"]) is list
+                and all(hex64(x) for x in value["equipment"]+value["follows"]+
+                        [value["schema"],value["queues"]]))
+    if writer_hold_verified is not True or not valid(before) or type(final_verified) is not bool:
+        state="HOLD_UNRECONCILED"
+    elif final_verified and observed is None:
+        state="FINAL_BATCH_VERIFIED"
+    elif not final_verified and valid(observed) and observed==before:
+        state="ORIGINAL_BASELINE_MATCH"
+    else:
+        state="HOLD_UNRECONCILED"
+    return {"category":state,"retry_authorized":False,"restore_authorized":False}

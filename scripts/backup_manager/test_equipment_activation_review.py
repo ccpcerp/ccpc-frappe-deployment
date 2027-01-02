@@ -326,5 +326,52 @@ class ActivationReview(unittest.TestCase):
         self.assertIn('"import_authorized":False',source)
         self.assertIn('"current_backup_freshness":"NOT_ESTABLISHED"',source)
 
+
+    def test_fresh_successor_checkpoint_evidence(self):
+        old={"manifest":"1"*64,"target":"2"*64,"run_id":"3"*32,
+             "class":"pre-upgrade","captured_at":"2026-12-29T08:22:23+00:00"}
+        fresh=dict(old,manifest="4"*64,target="5"*64,run_id="6"*32,
+                   captured_at="2027-01-02T04:02:00+00:00")
+        state={k:"7"*64 for k in ("normalized_sql","configuration","public_files","private_files")}
+        args=dict(successor_id=fresh["target"],cutover=old,local=fresh,nas=dict(fresh),
+                  held_since="2027-01-02T04:01:00+00:00",observed_at="2027-01-02T04:03:00+00:00",
+                  backup_state=state,live_state=dict(state))
+        check=successor_review.validate_fresh_checkpoint
+        self.assertEqual(check(**args),{"checkpoint_evidence":"MATCH","import_authorized":False})
+        for changes in (
+            {"local":old,"nas":old},
+            {"nas":dict(fresh,manifest="8"*64)},
+            {"local":dict(fresh,target=old["target"]),"nas":dict(fresh,target=old["target"])},
+            {"local":dict(fresh,run_id=old["run_id"]),"nas":dict(fresh,run_id=old["run_id"])},
+            {"held_since":"2027-01-02T04:02:01+00:00"},
+            {"observed_at":"2027-01-02T04:01:59+00:00"},
+            {"observed_at":"2027-01-02T04:03:00"},
+            {"live_state":dict(state,normalized_sql="8"*64)},
+            {"live_state":dict(state,private_files="8"*64)},
+            {"live_state":dict(state,configuration="8"*64)},
+            {"backup_state":{"normalized_sql":"7"*64}},
+        ):
+            with self.subTest(changes=changes),self.assertRaises(RuntimeError):
+                check(**dict(args,**changes))
+
+    def test_interrupted_import_observation_never_authorizes_retry(self):
+        before={"equipment":["1"*64,"2"*64],"follows":["3"*64],"schema":"4"*64,"queues":"5"*64}
+        check=successor_review.classify_import_observation
+        for observed,verified,held,expected in (
+            (dict(before),False,True,"ORIGINAL_BASELINE_MATCH"),
+            (None,True,True,"FINAL_BATCH_VERIFIED"),
+            (None,False,True,"HOLD_UNRECONCILED"),
+            (dict(before),True,True,"HOLD_UNRECONCILED"),
+            (dict(before,queues="6"*64),False,True,"HOLD_UNRECONCILED"),
+            (dict(before),False,False,"HOLD_UNRECONCILED"),
+            (None,True,False,"HOLD_UNRECONCILED"),
+        ):
+            with self.subTest(expected=expected,verified=verified,held=held):
+                self.assertEqual(check(before=before,observed=observed,final_verified=verified,
+                                       writer_hold_verified=held),
+                                 {"category":expected,"retry_authorized":False,"restore_authorized":False})
+        self.assertEqual(check(before={},observed=None,final_verified=True,writer_hold_verified=True)["category"],
+                         "HOLD_UNRECONCILED")
+
 if __name__=="__main__":
     unittest.main()
