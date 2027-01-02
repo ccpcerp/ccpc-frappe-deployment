@@ -575,6 +575,13 @@ def review_recovered_original(*, a,s,m,lib,old,epoch,env,work,receipt_sha256,ass
     operator coordination. No reopen, restart, import or restoration.
     A missing receipt after an interruption is an explicit HOLD.
     """
+    result,_,_,_=_prepare_recovered_original(a=a,s=s,m=m,lib=lib,old=old,
+        epoch=epoch,env=env,work=work,receipt_sha256=receipt_sha256,
+        assert_coordination=assert_coordination)
+    return result
+
+
+def _prepare_recovered_original(*, a,s,m,lib,old,epoch,env,work,receipt_sha256,assert_coordination):
     import gzip
     import hashlib
     import json
@@ -634,7 +641,8 @@ def review_recovered_original(*, a,s,m,lib,old,epoch,env,work,receipt_sha256,ass
     expected,stopped=completed_recovery_sequence(candidate,initial)
     expected_files=set(expected)|{n+".exit" for n in stopped}|{"recovered-binding.json"}
     caddy=mg.caddy_guard()
-    def guard():
+    def guard(ingress="inactive",quiet=True):
+        need(ingress in ("inactive","active"),"Invalid recovered ingress state")
         assert_coordination()
         need(authenticate_activation_receipt(m=m,work=work,record=record,
             target_id=s["OLD_RECORD"],receipt_sha256=receipt_sha256)==auth_binding,
@@ -654,7 +662,7 @@ def review_recovered_original(*, a,s,m,lib,old,epoch,env,work,receipt_sha256,ass
             need(raw in (b"0\n",b"137\n",b"143\n"),"Recovery exit evidence differs")
             exits[n]=int(raw)
         validate_completed_recovery_files(candidate,initial,expected,exits)
-        need(mg.caddy_guard()==caddy and t.probe((),"inactive")==record,"Recovered target changed")
+        need(mg.caddy_guard()==caddy and t.probe((),ingress)==record,"Recovered target changed")
         actual=completed_recovery_binding(s=s,t=t,record=record,base=base,original=original,
             candidate=candidate,initial_running=initial,activation_names=names,cutover=receipt,
             authorization=auth_binding)
@@ -662,6 +670,9 @@ def review_recovered_original(*, a,s,m,lib,old,epoch,env,work,receipt_sha256,ass
              "Recovered identity or stop receipt changed")
         for n in APPS:
             m["verified_lifecycle"].snapshot(original[n],n,record)
+        if not quiet:
+            assert_coordination()
+            return
         mg.quiet_snapshot(record)
         query=("SELECT @@event_scheduler; SELECT COUNT(*) FROM information_schema.EVENTS WHERE STATUS='ENABLED'; "
                "SELECT COUNT(*) FROM information_schema.INNODB_TRX; "
@@ -670,15 +681,18 @@ def review_recovered_original(*, a,s,m,lib,old,epoch,env,work,receipt_sha256,ass
             'export MYSQL_PWD="$(cat /run/secrets/mariadb-root-password)"; exec mariadb --protocol=socket -uroot --binary-mode -N'),query.encode())
         need(out=="OFF\n0\n0\n0","Unexpected database activity")
         assert_coordination()
-    guard()
-    q=subprocess.run(m["capture_local"].dump_command(record["services"]["db"]["id"],record["database"]),
-                     capture_output=True,timeout=900)
-    need(q.returncode==0 and a["normalized"](q.stdout)==sql
-         and all(a["files_match"](record,backup).values()),"Recovered database or files differ")
-    guard()
-    need(bs.verify(backup,s["OLD_RECORD"],receipt["manifest"])==receipt,"Cutover backup changed")
-    return {"state":"ORIGINAL_READY_HELD","checkpoint":"MATCH","public_reopen_authorized":False,
+    def verify_held():
+        guard()
+        q=subprocess.run(m["capture_local"].dump_command(record["services"]["db"]["id"],record["database"]),
+                         capture_output=True,timeout=900)
+        need(q.returncode==0 and a["normalized"](q.stdout)==sql
+             and all(a["files_match"](record,backup).values()),"Recovered database or files differ")
+        guard()
+        need(bs.verify(backup,s["OLD_RECORD"],receipt["manifest"])==receipt,"Cutover backup changed")
+    verify_held()
+    result={"state":"ORIGINAL_READY_HELD","checkpoint":"MATCH","public_reopen_authorized":False,
             "database_restore_authorized":False}
+    return result,record,guard,verify_held
 
 
 def validate_consumed_activation(receipt, consumed, *, receipt_sha256, run_id, container_id):
@@ -742,3 +756,106 @@ def authenticate_activation_receipt(*, m,work,record,target_id,receipt_sha256):
         run_id=work.name,container_id=cid)
     return {"receipt_sha256":receipt_sha256,
             "consumed_sha256":hashlib.sha256(marker).hexdigest()}
+
+
+def recovered_public_sequence(*, verify_held, confirm, open_ingress, verify_public,
+                              confirm_login, verify_identity, hold_on_failure, mark):
+    """Reviewed public-admission sequence; no implicit authorization or retry.
+
+    This coordinator is tested with synthetic callbacks. Its production
+    adapter must authenticate every receipt and current writer coordination.
+    A failed open or login returns to verified ingress hold if possible.
+    """
+    verify_held()
+    confirm()
+    verify_held()
+    mark("RECOVERED_PUBLIC_ADMISSION_ATTEMPTED")
+    mark("REOPEN_ATTEMPTED")
+    try:
+        open_ingress()
+        verify_public()
+        mark("HTTPS_PASS")
+        confirm_login()
+        verify_identity()
+        mark("NAMED_LOGIN_CONFIRMED")
+        mark("RECOVERED_PUBLIC_RESUMED")
+    except BaseException:
+        # Once reopening is attempted, including a partial/uncertain open,
+        # re-establish the existing verified route hold. Never restart apps.
+        try:
+            hold_on_failure()
+        except Exception as exc:
+            raise RuntimeError("Recovered public admission failed; ingress hold unverified") from exc
+        raise
+    return {"state":"RECOVERED_PUBLIC_RESUMED","database_restore_authorized":False,
+            "import_authorized":False}
+
+
+def resume_recovered_original_public(*, a,s,m,lib,old,epoch,env,work,receipt_sha256,assert_coordination):
+    """Separately confirmed prewrite original recovery public admission.
+
+    Review library, no CLI. Caller must hold the shared maintenance lock,
+    authenticate pinned modules and supply genuine current coordination.
+    The owner-approved candidate stop policy is not public reopen approval.
+    No candidate activation, data import, database restore or automatic
+    retry. A completed prewrite recovery and exact held checkpoint are
+    prerequisites; no post-metadata recovery is admitted here.
+    """
+    import os
+    import json
+    t=m["active_target"];sc=m["service_control"];mg=m["manual_gates"]
+    directory=work/"recovered-public-admission"
+    def need(ok,msg):
+        if not ok:
+            raise RuntimeError(msg)
+    need(not os.path.lexists(directory),"Prior public admission attempt; reconcile instead")
+    _,record,guard,verify_held=_prepare_recovered_original(a=a,s=s,m=m,lib=lib,old=old,
+        epoch=epoch,env=env,work=work,receipt_sha256=receipt_sha256,
+        assert_coordination=assert_coordination)
+    class Gates:
+        def writers_held(self,observed):
+            need(observed==record,"Recovered gate target differs")
+            guard()
+        def public_verified(self,observed):
+            need(observed==record,"Recovered public gate target differs")
+            guard("active",False)
+            mg.public_ping(env["HOST"])
+            guard("active",False)
+    adapter=sc.ServiceControl(record,Gates())
+    journal=None
+    def mark(phase):
+        nonlocal journal
+        if journal is None:
+            need(phase=="RECOVERED_PUBLIC_ADMISSION_ATTEMPTED"
+                 and not os.path.lexists(directory),"Prior public admission attempt")
+            journal=m["hold_resume"].Journal(directory)
+        journal.mark(phase)
+    def check_held_ready():
+        verify_held()
+        adapter.assert_ready(adapter.ids)
+        # An internal health ping is not a named-user acceptance and must
+        # not alter the prewrite checkpoint.
+        verify_held()
+    def confirm():
+        env["confirm"]("APPROVE RECOVERED ORIGINAL PUBLIC RESUME "+work.name+
+            "; EXACT ORIGINAL APPLICATION ONLY; NO IMPORT OR DB RESTORE; "+
+            "NO OTHER USERS OR WRITERS UNTIL NAMED LOGIN ACCEPTED")
+    def open_ingress():
+        guard()
+        adapter.open_ingress()
+    def verify_public():
+        adapter.assert_public(adapter.ids)
+        _,_,addresses=mg.live_inventory(record)
+        mg.settle_proxy(addresses,lambda:guard("active",False))
+        guard("active")
+    def confirm_login():
+        env["confirm"]("CONFIRM NAMED USER LOGIN PASSED ON RECOVERED ORIGINAL "+
+            work.name+"; ORIGINAL EQUIPMENT READ VERIFIED; CLOSE TEST BROWSER TABS")
+    def verify_identity():
+        # The intentional login can legitimately change session rows.
+        # Do not claim continued full SQL parity after opening or login.
+        guard("active",False)
+    result=recovered_public_sequence(verify_held=check_held_ready,confirm=confirm,
+        open_ingress=open_ingress,verify_public=verify_public,confirm_login=confirm_login,
+        verify_identity=verify_identity,hold_on_failure=adapter.hold_on_failure,mark=mark)
+    return result

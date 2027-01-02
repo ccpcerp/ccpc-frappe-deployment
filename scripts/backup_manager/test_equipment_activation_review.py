@@ -548,5 +548,40 @@ class ActivationReview(unittest.TestCase):
             with self.subTest(changes=changes),self.assertRaises(RuntimeError):
                 check(receipt,dict(marker,**changes),**args)
 
+
+    def test_recovered_public_sequence_failure_and_approval_boundaries(self):
+        names=["held","confirm","held","RECOVERED_PUBLIC_ADMISSION_ATTEMPTED",
+               "REOPEN_ATTEMPTED","open","https","HTTPS_PASS","login","identity",
+               "NAMED_LOGIN_CONFIRMED","RECOVERED_PUBLIC_RESUMED"]
+        def exercise(fail=None,hold_fails=False):
+            events=[]
+            def event(name):
+                events.append(name)
+                if name==fail or (name=="hold" and hold_fails):
+                    raise RuntimeError(name)
+            kwargs=dict(verify_held=lambda:event("held"),confirm=lambda:event("confirm"),
+                open_ingress=lambda:event("open"),verify_public=lambda:event("https"),
+                confirm_login=lambda:event("login"),verify_identity=lambda:event("identity"),
+                hold_on_failure=lambda:event("hold"),mark=event)
+            if fail is None:
+                result=recovery.recovered_public_sequence(**kwargs)
+                self.assertEqual(result,{"state":"RECOVERED_PUBLIC_RESUMED",
+                    "database_restore_authorized":False,"import_authorized":False})
+                self.assertEqual(events,names)
+            else:
+                with self.assertRaises(RuntimeError) as error:
+                    recovery.recovered_public_sequence(**kwargs)
+                i=names.index(fail)
+                self.assertEqual(events,names[:i+1]+(["hold"] if i>=5 else []))
+                if hold_fails:
+                    self.assertIn("ingress hold unverified",str(error.exception))
+        exercise()
+        for fail in ("held","confirm","RECOVERED_PUBLIC_ADMISSION_ATTEMPTED",
+                     "REOPEN_ATTEMPTED","open","https","HTTPS_PASS","login",
+                     "identity","NAMED_LOGIN_CONFIRMED","RECOVERED_PUBLIC_RESUMED"):
+            with self.subTest(fail=fail):
+                exercise(fail)
+        exercise("https",True)
+
 if __name__=="__main__":
     unittest.main()
