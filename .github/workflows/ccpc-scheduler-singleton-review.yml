@@ -1,0 +1,44 @@
+name: CCPC scheduler cross-container singleton review
+on:
+  push:
+    branches: [review/production-background-processing-2026-12-11]
+    paths:
+      - .github/workflows/ccpc-scheduler-singleton-review.yml
+      - scripts/background_manager/scheduler_lock.py
+      - scripts/background_manager/scheduler_lock_fixture.py
+      - scripts/background_manager/test_scheduler_docker.py
+permissions:
+  contents: read
+concurrency:
+  group: ccpc-scheduler-singleton-review
+  cancel-in-progress: false
+jobs:
+  singleton:
+    if: github.repository == 'ccpcerp/ccpc-frappe-deployment'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify hosted scope and prepare immutable fixture
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REF" = refs/heads/review/production-background-processing-2026-12-11
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+          root="$RUNNER_TEMP/ccpc-singleton-lock"
+          test ! -e "$root"
+          sudo install -d -o root -g root -m 0755 "$root"
+          sudo install -o root -g root -m 0444 /dev/null "$root/scheduler.lock"
+          echo "CCPC_LOCK_DIR=$root" >> "$GITHUB_ENV"
+          docker pull python:3.14-slim
+          docker image inspect python:3.14-slim --format '{{.Id}} {{json .RepoDigests}}'
+          echo "CCPC_LOCK_IMAGE=$(docker image inspect python:3.14-slim --format '{{.Id}}')" >> "$GITHUB_ENV"
+      - name: Real cross-container lock claim and lifetime
+        working-directory: scripts/background_manager
+        run: python3 -B -m unittest -v test_scheduler_docker
+      - name: Record limits
+        if: always()
+        run: echo 'Linux flock and direct-exec fixture only; not the actual Frappe scheduler process or production lock enrollment. No server or production data.' >> "$GITHUB_STEP_SUMMARY"

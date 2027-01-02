@@ -1,0 +1,43 @@
+name: CCPC seed storage boundary review
+on:
+  push:
+    branches: [review/production-background-processing-2026-12-11]
+    paths: [.github/workflows/ccpc-seed-storage-boundary-review.yml]
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify fail-closed storage boundary without publishing anything
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request
+          repo='ccpcerp/ccpc-frappe-deployment'
+          request=urllib.request.Request('https://api.github.com/repos/'+repo,
+              headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'})
+          with urllib.request.urlopen(request,timeout=30) as response:
+              actual=json.load(response)
+          def eligible(record,access_review,retention_review,publication_approval):
+              return (type(record) is dict and record.get('full_name')==repo
+                      and record.get('visibility')=='private' and record.get('private') is True
+                      and access_review is True and retention_review is True
+                      and publication_approval is True)
+          if actual.get('full_name')!=repo or actual.get('visibility')!='public' or actual.get('private') is not False:
+              raise RuntimeError('Repository boundary changed; review required')
+          if eligible(actual,True,True,True):
+              raise RuntimeError('Public database storage admitted')
+          fixture=dict(full_name=repo,visibility='private',private=True)
+          if not eligible(fixture,True,True,True):
+              raise RuntimeError('Policy positive fixture failed')
+          for record in (None,{},dict(fixture,visibility='internal'),dict(fixture,private=False),dict(fixture,full_name='invalid/fixture')):
+              if eligible(record,True,True,True):
+                  raise RuntimeError('Invalid storage boundary admitted')
+          for flags in ((False,True,True),(True,False,True),(True,True,False),(None,True,True)):
+              if eligible(fixture,*flags):
+                  raise RuntimeError('Missing review admitted')
+          print('PASS: actual public repository blocks database publication; private policy fixtures only')
+          PY

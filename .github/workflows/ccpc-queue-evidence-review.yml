@@ -1,0 +1,48 @@
+name: CCPC queue evidence review
+on:
+  push:
+    branches: [review/production-background-processing-2026-12-11]
+    paths:
+      - .github/workflows/ccpc-queue-evidence-review.yml
+      - scripts/background_manager/queue_evidence.py
+      - scripts/background_manager/test_queue_evidence.py
+      - scripts/background_manager/contract.py
+      - scripts/background_manager/rq_fixture.py
+permissions:
+  contents: read
+concurrency:
+  group: ccpc-queue-evidence-review
+  cancel-in-progress: false
+jobs:
+  evidence:
+    if: github.repository == 'ccpcerp/ccpc-frappe-deployment'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s --health-timeout 2s --health-retries 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify exact hosted scope
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REF" = refs/heads/review/production-background-processing-2026-12-11
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+      - name: Install pinned dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ccpc-evidence"
+          "$RUNNER_TEMP/ccpc-evidence/bin/python" -m pip install --timeout 20 --retries 2 'rq==2.6.1' 'redis==7.1.0'
+      - name: Actual queue evidence and unchanged capture gate
+        working-directory: scripts/background_manager
+        env:
+          CCPC_CI_REDIS_PORT: ${{ job.services.redis.ports[6379] }}
+        run: '"$RUNNER_TEMP/ccpc-evidence/bin/python" -B -m unittest -v test_queue_evidence'

@@ -1,0 +1,42 @@
+name: CCPC billing schema readiness
+on:
+  push:
+    branches: [review/production-background-processing-2026-12-11]
+    paths:
+      - .github/workflows/ccpc-billing-schema-readiness.yml
+      - scripts/development/operator/ccpc_billing_schema_readiness.py
+      - scripts/development/operator/test_billing_schema_readiness_mariadb.py
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      CI_BILLING_DB_PASSWORD: synthetic-ci-billing-only
+    services:
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_ROOT_PASSWORD: synthetic-ci-root-only
+          MARIADB_DATABASE: ci_billing_schema
+          MARIADB_USER: ci_billing
+          MARIADB_PASSWORD: synthetic-ci-billing-only
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install disposable test client
+        run: python -m pip install --disable-pip-version-check PyMySQL==1.1.2
+      - name: Verify read-only screening and native DDL collision behavior
+        run: python scripts/development/operator/test_billing_schema_readiness_mariadb.py

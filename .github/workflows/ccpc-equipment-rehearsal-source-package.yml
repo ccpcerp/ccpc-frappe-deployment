@@ -1,0 +1,80 @@
+name: Equipment rehearsal source package
+on:
+  push:
+    branches:
+      - review/production-background-processing-2026-12-11
+    paths:
+      - .github/workflows/ccpc-equipment-rehearsal-source-package.yml
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 76af85c72f26ea8197b3a9c4527b81848f5e7cfd
+          persist-credentials: false
+      - name: Assemble reviewed source only; verify bytes without executing source
+        shell: bash
+        run: |
+          python3 -I -B - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import zipfile
+          assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+          assert os.environ.get("GITHUB_ACTIONS") == "true"
+          inventory = json.loads("[{\"role\":\"Executor\",\"path\":\"scripts/backup_manager/equipment_activation_execute.py\",\"blob\":\"172a585015ea83a2bcf4e069bcc96cd8cbe25e35\",\"bytes\":35193},{\"role\":\"Admission\",\"path\":\"scripts/backup_manager/equipment_activation_admission.py\",\"blob\":\"5106dfdf8c4009177c96c17df0dd6c726c2fb14c\",\"bytes\":9619},{\"role\":\"Successor\",\"path\":\"scripts/backup_manager/equipment_successor_identity.py\",\"blob\":\"c524acd017f294fb925aa69e2cb0d633fcf8c10c\",\"bytes\":10591},{\"role\":\"Runtime\",\"path\":\"scripts/backup_manager/equipment_activation_runtime.py\",\"blob\":\"db37c9ae00afc119d031f157c0640a0852ef4ce2\",\"bytes\":9824},{\"role\":\"Native metadata/patch probes\",\"path\":\"scripts/backup_manager/equipment_activation_native.py\",\"blob\":\"5e41ccb4f890650ece9a1d5126491ecaa05f73d2\",\"bytes\":26124},{\"role\":\"Recovery library\",\"path\":\"scripts/backup_manager/equipment_activation_recovery_review.py\",\"blob\":\"f335b1a4c3a2a25fa337e9e9a0feda721051ee9b\",\"bytes\":48467},{\"role\":\"Final backup library\",\"path\":\"scripts/backup_manager/equipment_final_predeployment_backup.py\",\"blob\":\"1076c1d3a1f98efeb542b97b2e773d46feda20e0\",\"bytes\":7526},{\"role\":\"Recovered epoch\",\"path\":\"scripts/backup_manager/equipment_backup_recovered_epoch.py\",\"blob\":\"c55c4c505be1b846c948c54d3abed1fd3b091569\",\"bytes\":7921},{\"role\":\"Epoch review\",\"path\":\"scripts/backup_manager/equipment_backup_epoch_review.py\",\"blob\":\"f75f9ac9724236afaba12b872ca342d0daed287f\",\"bytes\":4305},{\"role\":\"Launcher\",\"path\":\"scripts/backup_manager/equipment_pre_release_capture_launcher.py\",\"blob\":\"b088ce599f3291879292b3d5b1e7bf042681bbda\",\"bytes\":35862},{\"role\":\"Embedded backup modules\",\"path\":\"scripts/backup_manager/first_capture_bundle.py\",\"blob\":\"f3029ee076daf6879491ac9d7051b401c3c696f1\",\"bytes\":111275},{\"role\":\"Manifest validation\",\"path\":\"scripts/development/operator/ccpc_equipment_production_release_review.py\",\"blob\":\"af930db90ae194a2e90506eb9f589bbb4e69732a\",\"bytes\":21824},{\"role\":\"Read-only preflight\",\"path\":\"scripts/backup_manager/equipment_activation_preflight.py\",\"blob\":\"84ebcb79fab5aefb37f7bc68b2639a04f99969fe\",\"bytes\":3003},{\"role\":\"Successor review (library only)\",\"path\":\"scripts/backup_manager/equipment_activation_successor_review.py\",\"blob\":\"52c4776f004c9233e2446efdb0c494dc4801e877\",\"bytes\":13988},{\"role\":\"Native import (library only; not an approved runner)\",\"path\":\"scripts/backup_manager/equipment_activation_import_native.py\",\"blob\":\"42f90f5f775422cd7356a3ea7b51954391f5b030\",\"bytes\":13280}]")
+          root = Path.cwd()
+          out = Path(os.environ["RUNNER_TEMP"]) / "ccpc-equipment-rehearsal-source.zip"
+          assert not out.exists()
+          items = {}
+          for row in inventory:
+              p = root / row["path"]
+              assert p.is_file() and not p.is_symlink() and p.resolve() == p
+              assert p.suffix == ".py"
+              raw = p.read_bytes()
+              assert len(raw) == row["bytes"]
+              assert hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest() == row["blob"]
+              items[row["path"]] = raw
+          assert len(items) == 15
+          manifest = {
+              "scope": "reviewed source only; private rehearsal review; no live execution authorization",
+              "source_commit": "08a37c28f1a5ce91cc6d74030ea8eb7826f18fb6",
+              "manifest_commit": "76af85c72f26ea8197b3a9c4527b81848f5e7cfd",
+              "files": [dict(row, sha256=hashlib.sha256(items[row["path"]]).hexdigest()) for row in inventory]
+          }
+          items["SOURCE-INVENTORY.json"] = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
+          items["REHEARSAL-ONLY.txt"] = (
+              "Reviewed source only. No private CSV, database, credentials, certificates, host configuration, or authorization receipts.\n"
+              "Do not run on PRODUCTION. No executable import workflow is supplied.\n"
+              "The archive is for isolated private review and rehearsal preparation.\n"
+              "Read SOURCE-INVENTORY.json and the project activation plan.\n"
+          ).encode()
+          items["REVIEWED-SOURCE-MANIFEST.md"] = (root / "docs/ccpc-project/EQUIPMENT-REVIEWED-SOURCE-MANIFEST-2027-01-02.md").read_bytes()
+          with zipfile.ZipFile(out, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+              for name, raw in sorted(items.items()):
+                  entry = zipfile.ZipInfo(name, (2027, 1, 2, 0, 0, 0))
+                  entry.compress_type = zipfile.ZIP_DEFLATED
+                  entry.external_attr = 0o100600 << 16
+                  z.writestr(entry, raw)
+          with zipfile.ZipFile(out, "r") as z:
+              assert z.testzip() is None
+              assert len(z.namelist()) == len(items) and set(z.namelist()) == set(items)
+              for name, raw in items.items():
+                  assert z.read(name) == raw
+          print("PASS: 15 reviewed source blob identities and byte lengths")
+          print("PASS: Source-only archive exact readback; no source executed")
+          print("ARCHIVE SHA256:", hashlib.sha256(out.read_bytes()).hexdigest())
+          print("ARCHIVE BYTES:", out.stat().st_size)
+          PY
+      - name: Retain verified rehearsal source package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ccpc-equipment-rehearsal-source-08a37c2
+          path: ${{ runner.temp }}/ccpc-equipment-rehearsal-source.zip
+          if-no-files-found: error
+          retention-days: 3
