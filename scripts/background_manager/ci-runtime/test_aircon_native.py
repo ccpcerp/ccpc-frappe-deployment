@@ -11,7 +11,7 @@ from test_operational_assignment_native import (
     connect, fixture, activate, capture, reject, need, install, USERS, UNIT, LEDGER, PROTECTED,
 )
 
-PIN = "2ebaa5571eb6e5d65dc00f5bda670d117d19648e"
+PIN = "a97ebb0ef5baf06f3ee13615a9fbe9b462b1142a"
 SCHEDULE = "CCPC Aircon Schedule"
 OCCURRENCE = "CCPC Aircon Occurrence"
 PERFORMER = "ci-aircon-performer@example.invalid"
@@ -93,6 +93,50 @@ def run():
              frappe.ValidationError,"already has a cleaning schedule")
     frappe.db.commit()
     print("CCPC_AC_NATIVE_SETUP_PASS",flush=True)
+    from ccpcerp.ccpc_erp.aircon_print import render_worklist
+    def report(location=LOCATION,through=day):
+        return service.due_worklist(company=company,physical_location=location,through=through.isoformat())
+    def printed(report):
+        return render_worklist(report["rows"],company=company,through=report["through"],
+            locations=[report["physical_location"]],printed_at=report["printed_at"])
+    before_read=capture(tracked)
+    rows=report()["rows"]
+    need({r["operational_asset"] for r in rows}==set(units)
+         and {r["department"] for r in rows}=={dept,other_dept},
+         "Building worklist lost units across departments")
+    need(all(r["equipment_asset_assignment"]==assignments[r["operational_asset"]]
+             for r in rows),"Wrong worklist installation evidence")
+    html=printed(report())
+    need(all(u in html and assignments[u] in html for u in units)
+         and "Area In-Charge / Date" in html and "Cycle: 1" in html
+         and "Outstanding aircon units: 2" in html,"Printed evidence missing")
+    need(not report(DESTINATION)["rows"] and not report(through=day-timedelta(days=13))["rows"],
+         "Location or due cutoff leaked units")
+    rejected(lambda:report("Unapproved location"),frappe.PermissionError,"location is not enabled")
+    frappe.set_user(USERS[1])
+    rejected(lambda:report(),frappe.PermissionError,"location is not enabled")
+    frappe.set_user(USERS[0])
+    need(capture(tracked)==before_read,"Worklist generated persisted records")
+    frappe.db.rollback()
+    # Verify an omitted administrative department grant restricts membership,
+    # without persisting the fixture permission change.
+    frappe.set_user("Administrator")
+    grant=frappe.db.get_value("User Permission",{"user":PERFORMER,"allow":"Department",
+        "for_value":other_dept,"apply_to_all_doctypes":1},"name")
+    need(grant,"Missing synthetic department grant")
+    frappe.db.savepoint("ac_scope")
+    frappe.delete_doc("User Permission",grant)
+    frappe.clear_cache(user=PERFORMER)
+    frappe.set_user(PERFORMER)
+    scoped=report()["rows"]
+    need(len(scoped)==1 and scoped[0]["operational_asset"]==units[0],
+         "Worklist exposed unit outside exact department grant")
+    frappe.db.rollback(save_point="ac_scope")
+    frappe.clear_cache(user=PERFORMER)
+    frappe.set_user(USERS[0])
+    need(capture(protected)==before,"Worklist changed business records or grants")
+    frappe.db.rollback()
+    print("CCPC_AC_NATIVE_WORKLIST_PASS",flush=True)
     def selection(schedule,position,assignment,completed):
         doc=frappe.get_doc(SCHEDULE,schedule)
         return dict(schedule=schedule,equipment=position,assignment=assignment,
@@ -146,6 +190,18 @@ def run():
          "Movement rewrote aircon recurrence or history")
     frappe.set_user(PERFORMER)
     rejected(lambda:complete([stale]),frappe.ValidationError,"installation changed")
+    before_read=capture(tracked)
+    moved=report(DESTINATION)["rows"]
+    need(len(moved)==1 and moved[0]["operational_asset"]==units[0]
+         and moved[0]["equipment_asset_assignment"]==new and moved[0]["equipment"]==eq[2]
+         and moved[0]["next_due"]==(day-timedelta(days=3)).isoformat(),
+         "Transferred worklist identity or due date incorrect")
+    need(not report()["rows"],"Old building still lists moved or not-due unit")
+    html=printed(report(DESTINATION))
+    need(new in html and assignments[units[0]] not in html and "Cycle: 2" in html,
+         "Transferred printout retained stale evidence")
+    need(capture(tracked)==before_read,"Transferred worklist changed persisted rows")
+    print("CCPC_AC_NATIVE_WORKLIST_TRANSFER_PASS",flush=True)
     current=selection(first,eq[2],new,day-timedelta(days=2))
     rejected(lambda:complete([current]),frappe.PermissionError,"outside selected physical location")
     rejected(lambda:complete([dict(current,completed_on=(day-timedelta(days=5)).isoformat())],DESTINATION),
