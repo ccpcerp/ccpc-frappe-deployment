@@ -11,10 +11,11 @@ from test_operational_assignment_native import (
     connect, fixture, activate, capture, reject, need, install, USERS, UNIT, LEDGER, PROTECTED,
 )
 
-PIN = "84a37b0d3b93e33b17f43ea167beb63215942221"
+PIN = "749d8b433a41cd9d8323dce169a75616733e81a9"
 SCHEDULE = "CCPC Aircon Schedule"
 OCCURRENCE = "CCPC Aircon Occurrence"
 PERFORMER = "ci-aircon-performer@example.invalid"
+SUPERVISOR = "ci-pmg-supervisor@example.invalid"
 LOCATION = "Synthetic building"
 DESTINATION = "Synthetic staff house"
 
@@ -42,13 +43,17 @@ def run():
     frappe.get_doc(dict(doctype="User",email=PERFORMER,first_name="Synthetic aircon reviewer",
         enabled=1,user_type="System User",send_welcome_email=0,
         roles=[dict(role=service.PERFORMER)])).insert()
+    frappe.get_doc(dict(doctype="User",email=SUPERVISOR,first_name="Synthetic PMG supervisor",
+        enabled=1,user_type="System User",send_welcome_email=0,
+        roles=[dict(role=service.PLANNER)])).insert()
     frappe.get_doc("User",USERS[0]).add_roles(service.PLANNER)
     for kind,values in (("Company",[company]),("Department",[dept,other_dept])):
         for value in values:
-            frappe.get_doc(dict(doctype="User Permission",user=PERFORMER,allow=kind,
-                for_value=value,apply_to_all_doctypes=1)).insert()
+            for actor in (PERFORMER,SUPERVISOR):
+                frappe.get_doc(dict(doctype="User Permission",user=actor,allow=kind,
+                    for_value=value,apply_to_all_doctypes=1)).insert()
     frappe.db.commit()
-    for actor in (PERFORMER,USERS[0]):
+    for actor in (PERFORMER,SUPERVISOR,USERS[0]):
         frappe.clear_cache(user=actor)
     activate(company)
     units=["CI-AIRCON-UNIT-A","CI-AIRCON-UNIT-B"]
@@ -85,7 +90,7 @@ def run():
     rejected(lambda:configure(units[0],eq[0],assignments[units[0]]),
              frappe.PermissionError,"review is disabled")
     frappe.conf.ccpc_aircon_review_enabled=True
-    frappe.conf.ccpc_aircon_review_scopes=[[u,company,loc] for u in (USERS[0],PERFORMER)
+    frappe.conf.ccpc_aircon_review_scopes=[[u,company,loc] for u in (USERS[0],PERFORMER,SUPERVISOR)
                                           for loc in (LOCATION,DESTINATION)]
     rejected(lambda:configure(units[0],eq[0],assignments[units[0]],DESTINATION),
              frappe.PermissionError,"outside selected physical location")
@@ -185,7 +190,8 @@ def run():
                                          rows=rows,paper_reference="CI-PAPER")
     a=selection(first,eq[0],assignments[units[0]],day-timedelta(days=10))
     b=selection(second,eq[1],assignments[units[1]],day-timedelta(days=10))
-    rejected(lambda:complete([a]),frappe.PermissionError,"Missing explicit aircon role")
+    frappe.set_user(USERS[1])
+    rejected(lambda:complete([a]),frappe.PermissionError,"location is not enabled")
     frappe.set_user(PERFORMER)
     rejected(lambda:complete([a],DESTINATION),frappe.PermissionError,"outside selected physical location")
     rejected(lambda:complete([a,dict(b,sequence=2)]),ValueError,"Inactive or stale")
@@ -247,10 +253,15 @@ def run():
     rejected(lambda:complete([current]),frappe.PermissionError,"outside selected physical location")
     rejected(lambda:complete([dict(current,completed_on=(day-timedelta(days=5)).isoformat())],DESTINATION),
              ValueError,"ambiguous")
+    frappe.set_user(SUPERVISOR)
+    need(service.PLANNER in frappe.get_roles() and service.PERFORMER not in frappe.get_roles()
+         and "System Manager" not in frappe.get_roles(),"Supervisor must have no technician or manager role")
+    need(len(api.get_worklist(company,[DESTINATION],day.isoformat())["rows"])==1,"Supervisor cannot read worklist")
     done=api.save_completions(company,DESTINATION,json.dumps([current]),"CI-PAPER")[0]
     latest=frappe.get_doc(OCCURRENCE,done["occurrence"])
     need(latest.operational_asset==units[0] and latest.equipment==eq[2]
-         and latest.equipment_asset_assignment==new and latest.physical_location==DESTINATION and latest.room=="Bedroom",
+         and latest.equipment_asset_assignment==new and latest.physical_location==DESTINATION and latest.room=="Bedroom"
+         and latest.performed_by==SUPERVISOR and latest.recorded_by==SUPERVISOR,
          "Transferred unit history incorrect")
     need(str(frappe.get_doc(SCHEDULE,first).next_due)==(day+timedelta(days=5)).isoformat()
          and frappe.db.count(SCHEDULE)==2 and frappe.db.count(OCCURRENCE)==3,"Transfer reset schedule")
@@ -269,6 +280,30 @@ def run():
     need(capture(protected)==before and frappe.db.count("Asset")==0,
          "Aircon maintenance changed protected records or invented financial Asset")
     print("CCPC_AC_NATIVE_PROTECTED_PASS",flush=True)
+    # Exercise the actual existing lubrication API with the same supervisor-only user.
+    from ccpcerp.ccpc_erp import pm_service as pm, pm_api
+    frappe.conf.ccpc_pm_review_enabled=True
+    frappe.conf.ccpc_pm_ui_review_scopes=[[company,dept]]
+    need(pm.PERFORMER not in frappe.get_roles(),"Supervisor must not inherit technician role assignment")
+    stable=capture(tuple(t for t in protected if t not in ("CCPC PM Schedule","CCPC PM Occurrence")))
+    pm_day=pm._today()
+    key=pm.create_schedule(company=company,department=dept,equipment=eq[0],category="Greasing",
+        maintenance_point="Synthetic bearing",task_description="Synthetic lubrication",
+        instruction_reference="Synthetic instruction",first_due=pm_day.isoformat(),
+        earliest_completion=pm_day.isoformat(),recurrence_mode="Completion Based",
+        interval_count=30,interval_unit="Days",lubricant_specification="Synthetic specification")
+    rows=pm_api.get_worklist(company,dept,"Greasing",pm_day.isoformat())["rows"]
+    need(len(rows)==1 and rows[0]["schedule"]==key,"Supervisor lubrication worklist missing")
+    row=dict(schedule=key,sequence=1,revision=1,due=pm_day.isoformat(),completed_on=pm_day.isoformat())
+    completed=pm_api.save_completions(company,dept,"Greasing",json.dumps([row]))[0]
+    event=frappe.get_doc("CCPC PM Occurrence",completed["occurrence"])
+    need(event.performed_by==SUPERVISOR and event.recorded_by==SUPERVISOR
+         and str(event.next_due_at_completion)==(pm_day+timedelta(days=30)).isoformat(),
+         "Supervisor lubrication completion audit or next date incorrect")
+    need(capture(tuple(t for t in protected if t not in ("CCPC PM Schedule","CCPC PM Occurrence")))==stable,
+         "Supervisor completion modified protected business records")
+    frappe.db.commit()
+    print("CCPC_AC_NATIVE_SUPERVISOR_PASS",flush=True)
     print("CCPC_AC_NATIVE_PASS",flush=True)
 
 
