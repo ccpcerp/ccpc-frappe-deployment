@@ -9,6 +9,7 @@ on:
       - scripts/backup_manager/equipment_successor_identity.py
       - scripts/backup_manager/test_equipment_activation_review.py
       - scripts/backup_manager/test_equipment_activation_docker.py
+      - scripts/backup_manager/test_equipment_activation_checkpoint_actual.py
 permissions:
   contents: read
 jobs:
@@ -26,3 +27,7 @@ jobs:
       - name: Actual disposable Docker replacement configuration proof
         working-directory: scripts/backup_manager
         run: python3 -B test_equipment_activation_docker.py
+
+      - name: Actual successor-targeted checkpoint artifact comparison
+        working-directory: scripts/backup_manager
+        run: python3 -B test_equipment_activation_checkpoint_actual.py

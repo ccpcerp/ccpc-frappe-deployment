@@ -1,0 +1,115 @@
+"""Hosted-only successor checkpoint artifact integration using synthetic data.
+
+Actual MariaDB and local independent directories; no live ERPNext, NAS mount,
+production host, physical writer barrier or live recovery orchestration.
+"""
+import os
+import re
+import json
+import socket
+import shutil
+import subprocess
+import tempfile
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+import backup_set
+import capture_local
+import equipment_activation_admission as admission
+import equipment_activation_successor_review as review
+from fixture_db_ready import await_fixture
+
+BASE=("docker","--host","unix:///var/run/docker.sock")
+OLD="1"*64
+NEW="2"*64
+
+
+def call(*args,timeout=30,check=True):
+    return subprocess.run(args,capture_output=True,timeout=timeout,check=check)
+
+
+def reject(action):
+    try:
+        action()
+    except (RuntimeError,ValueError):
+        return
+    raise AssertionError("Unacceptable checkpoint admitted")
+
+
+def main():
+    assert os.environ.get("GITHUB_ACTIONS")=="true"
+    assert os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
+    assert socket.gethostname().split(".")[0] not in ("ccpcerp-prod","ccpcerpserver","ccpc-recovery")
+    name="ci-successor-checkpoint-"+uuid.uuid4().hex[:12]
+    cid=call(*BASE,"run","-d","--restart=no","--network","none","--name",name,
+             "--label","ccpc.fixture="+name,"--tmpfs","/var/lib/mysql",
+             "-e","MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1","mariadb:11.8",timeout=120).stdout.decode().strip()
+    assert re.fullmatch("[0-9a-f]{64}",cid)
+    def guard():
+        obj=json.loads(call(*BASE,"inspect",cid).stdout)[0]
+        assert obj["Id"]==cid and obj["Name"]=="/"+name
+        assert obj["Config"]["Labels"]["ccpc.fixture"]==name
+        assert obj["HostConfig"]["NetworkMode"]=="none" and not obj["HostConfig"].get("PortBindings")
+        assert all(m["Type"]=="tmpfs" for m in obj["Mounts"])
+        assert obj["State"]["Running"]
+    client=BASE+("exec","-i",cid,"mariadb","--protocol=socket","-uroot","--skip-reconnect",
+                 "--batch","--skip-column-names","--unbuffered")
+    def sql(statement,check=True):
+        return call(*client,"-e",statement,check=check)
+    try:
+        guard()
+        await_fixture(call,BASE,cid,sql)
+        # Synthetic empty root password only, to exercise the same dump command.
+        call(*BASE,"exec",cid,"sh","-c","mkdir -p /run/secrets; : > /run/secrets/mariadb-root-password")
+        sql("CREATE DATABASE ccpc_fixture; CREATE TABLE ccpc_fixture.proof (id INT PRIMARY KEY); INSERT INTO ccpc_fixture.proof VALUES(1)")
+        with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
+            root=Path(folder)
+            site=root/"ccpcerp.local"
+            for kind in ("public","private"):
+                dest=site/kind/"files";dest.mkdir(parents=True)
+                (dest/"proof.txt").write_text("fixture "+kind)
+            (site/"site_config.json").write_text('{"encryption_key":"fixture-only"}')
+            (root/"common_site_config.json").write_text("{}")
+            sets=root/"sets";sets.mkdir(mode=0o700)
+            copies=root/"copies";copies.mkdir(mode=0o700)
+            def capture(target):
+                return capture_local.produce(sets,site,target,"pre-upgrade",
+                    {"target":target,"fixture":True},guard,
+                    lambda path: capture_local.native_dump(cid,"ccpc_fixture",path,root/(target+".log")),
+                    backup_set.verify)
+            _,old=capture(OLD)
+            sql("INSERT INTO ccpc_fixture.proof VALUES(2)")
+            held_since=datetime.now(timezone.utc).isoformat()
+            path,new=capture(NEW)
+            remote=copies/path.name;shutil.copytree(path,remote)
+            live=call(*capture_local.dump_command(cid,"ccpc_fixture")).stdout
+            assert sql("SELECT COUNT(*) FROM ccpc_fixture.proof").stdout.strip()==b"2"
+            args=dict(a=vars(admission),bs=backup_set,successor_id=NEW,cutover=old,
+                      local_path=path,nas_path=remote,site=site,live_sql=live,
+                      held_since=held_since,observed_at=datetime.now(timezone.utc).isoformat(),
+                      assert_held=guard)
+            verify=review.verify_checkpoint_artifacts
+            assert verify(**args)=={"checkpoint_evidence":"MATCH","import_authorized":False}
+            print("PASS: Actual successor-targeted MariaDB dump and verified independent filesystem copies, configuration and attachments",flush=True)
+            reject(lambda:verify(**dict(args,local_path=path,nas_path=path)))
+            reject(lambda:verify(**dict(args,successor_id=OLD)))
+            for file in (site/"public/files/proof.txt",site/"private/files/proof.txt",site/"site_config.json"):
+                before=file.read_bytes()
+                file.write_bytes(b'{"changed":true}' if file.suffix==".json" else b"changed")
+                reject(lambda:verify(**args))
+                file.write_bytes(before)
+            sql("INSERT INTO ccpc_fixture.proof VALUES(3)")
+            drift=call(*capture_local.dump_command(cid,"ccpc_fixture")).stdout
+            reject(lambda:verify(**dict(args,live_sql=drift)))
+            with (remote/"database.sql.gz").open("ab") as out:
+                out.write(b"corrupt")
+            reject(lambda:verify(**args))
+            print("PASS: Actual SQL, configuration, public/private attachment drift, wrong target, same-directory and corrupt-copy rejection",flush=True)
+    finally:
+        guard()
+        call(*BASE,"rm","-f","-v",cid,timeout=60)
+
+
+if __name__=="__main__":
+    main()

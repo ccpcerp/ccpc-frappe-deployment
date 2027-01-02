@@ -206,3 +206,44 @@ def classify_import_observation(*, before, observed, final_verified, writer_hold
     else:
         state="HOLD_UNRECONCILED"
     return {"category":state,"retry_authorized":False,"restore_authorized":False}
+
+
+def verify_checkpoint_artifacts(*, a, bs, successor_id, cutover, local_path, nas_path,
+                                site, live_sql, held_since, observed_at, assert_held):
+    """Read-only artifact comparison; caller supplies trusted paths, actual
+    held SQL and independent continuous writer/identity guard. No capture,
+    NAS mount, service actions, or permission to import.
+    """
+    import hashlib
+    from pathlib import Path
+    def digest(obj):
+        return hashlib.sha256(json.dumps(obj,sort_keys=True,allow_nan=False,
+                                         separators=(",",":")).encode()).hexdigest()
+    def sql_hash(raw):
+        return hashlib.sha256(a["normalized"](raw)).hexdigest()
+    local_path,nas_path,site=map(Path,(local_path,nas_path,site))
+    assert_held()
+    local=bs.verify_pair(local_path,nas_path,successor_id)
+    def backup_state(path):
+        with gzip.open(path/"database.sql.gz","rb") as f:
+            sql=sql_hash(f.read(a["MAX_SQL"]+1))
+        return {"normalized_sql":sql,
+                "configuration":digest(json.loads((path/"site-config.json").read_bytes())),
+                **{kind+"_files":digest(a["archived"](path/(kind+"-files.tar")))
+                   for kind in ("public","private")}}
+    saved=backup_state(local_path)
+    need(backup_state(nas_path)==saved,"Independent checkpoint content differs")
+    assert_held()
+    live={"normalized_sql":sql_hash(live_sql),
+          "configuration":digest({"common":json.loads((site.parent/"common_site_config.json").read_bytes()),
+                                  "site":json.loads((site/"site_config.json").read_bytes())}),
+          **{kind+"_files":digest(a["attachments"](site/kind/"files"))
+             for kind in ("public","private")}}
+    need(bs.verify_pair(local_path,nas_path,successor_id)==local,
+         "Checkpoint receipts changed during observation")
+    assert_held()
+    # The independently verified pair has already been compared, not merely
+    # supplied as two matching dictionaries.
+    return validate_fresh_checkpoint(successor_id=successor_id,cutover=cutover,
+        local=local,nas=local,held_since=held_since,observed_at=observed_at,
+        backup_state=saved,live_state=live)
