@@ -12,6 +12,7 @@ import equipment_activation_import_native as import_native
 import equipment_activation_runtime as runtime
 import equipment_successor_identity as successor
 import equipment_activation_recovery_review as recovery
+import equipment_activation_successor_review as successor_review
 
 class ActivationReview(unittest.TestCase):
     def fixture(self):
@@ -281,6 +282,49 @@ class ActivationReview(unittest.TestCase):
         self.assertLess(source.index('write("metadata-recovery.json"'),source.index('mark("METADATA_APPLY_ATTEMPTED")'))
         self.assertIn('n["compare_metadata_evidence"]',source)
         self.assertIn("protected SQL and actual writer boundary still require review",source)
+
+    def test_successor_cutover_binding(self):
+        # Synthetic evidence only, no live host or DB.
+        record={k:"retained" for k in ("database","site","network_id","config_sha256","proxy_unit_sha256","proxy_override_sha256","volumes")}
+        record["services"]={n:{"id":n} for n in successor.DATA}
+        base={"predecessor":successor.OLD_RECORD}
+        s={k:getattr(successor,k) for k in ("OLD_RECORD","RELEASE","BACKUP","MANIFEST","APPS","DATA")}
+        s["digest"]=lambda obj: successor_review.BASELINE if obj==base else successor.digest(obj)
+        saved={**{k:record[k] for k in record if k!="services"},
+               "predecessor":successor.OLD_RECORD,"baseline_sha256":successor_review.BASELINE,
+               "release":successor.RELEASE,"backup":successor.BACKUP,"manifest":successor.MANIFEST,
+               "services":{**record["services"],**{n:{"id":n} for n in successor.APPS}}}
+        original={"manifest":"1"*64,"target":successor.OLD_RECORD,"run_id":"2"*32,
+                  "class":"pre-upgrade","captured_at":"2026-12-29T08:22:23+00:00"}
+        cutover={"receipt":original,"normalized_sql":"3"*64}
+        binding={"predecessor":successor.OLD_RECORD,"baseline":successor_review.BASELINE,
+                 "successor":s["digest"](saved),"cutover_checkpoint":original,"post_metadata_sql":"4"*64}
+        validate=successor_review.validate_binding
+        phases=recovery.SEQUENCES[0]
+        self.assertEqual(validate(s,record,base,saved,binding,cutover,phases,original),"EXISTING")
+        new=dict(original,run_id="5"*32,manifest="6"*64,captured_at="2027-01-02T03:00:00+00:00")
+        self.assertEqual(validate(s,record,base,saved,dict(binding,cutover_checkpoint=new),
+            dict(cutover,receipt=new),recovery.SEQUENCES[1],original),"CONDITIONAL")
+        for bad_binding,bad_cutover,bad_phases in [
+            (dict(binding,successor="0"*64),cutover,phases),
+            (dict(binding,post_metadata_sql="bad"),cutover,phases),
+            (binding,dict(cutover,normalized_sql="bad"),phases),
+            (binding,dict(cutover,receipt=new),phases),
+            (dict(binding,cutover_checkpoint=new),dict(cutover,receipt=new),phases),
+            (binding,cutover,phases[:-1]),
+            (binding,cutover,recovery.SEQUENCES[1]),
+        ]:
+            with self.assertRaises(RuntimeError):
+                validate(s,record,base,saved,bad_binding,bad_cutover,bad_phases,original)
+
+    def test_successor_admission_is_review_only(self):
+        source=Path(successor_review.__file__).read_text()
+        self.assertIn('record["database"],"check",dbip',source)
+        self.assertNotIn('record["database"],"apply",dbip',source)
+        self.assertNotIn("db.commit(",source)
+        self.assertNotIn('systemctl',source)
+        self.assertIn('"import_authorized":False',source)
+        self.assertIn('"current_backup_freshness":"NOT_ESTABLISHED"',source)
 
 if __name__=="__main__":
     unittest.main()
