@@ -185,8 +185,10 @@ finally:
                     review_env=dict(child)
                     review_env.pop("CI_DB_ROOT_PASSWORD",None)
                     result=subprocess.run([str(bench/"env/bin/python"),"-B",str(probe)],
-                        cwd=sites,env=review_env,capture_output=True,text=True,timeout=600)
-                    markers=("SETUP","ROLLBACK","COMPLETION","TRANSFER","PROTECTED","WORKLIST","WORKLIST_TRANSFER","ROOM_COMBINED","API_ROLE","SUPERVISOR","DESK_SETUP")
+                        cwd=sites,env=review_env,capture_output=True,text=True,timeout=1200)
+                    markers=("SETUP","ROLLBACK","COMPLETION","TRANSFER","PROTECTED","WORKLIST","WORKLIST_TRANSFER","ROOM_COMBINED","API_ROLE","SUPERVISOR","DESK_SETUP",
+                             "BROWSER_HTTP","BROWSER_PRINT","BROWSER_SELECTION","BROWSER_SUPERVISOR",
+                             "BROWSER_CONFIG_RESTORED","BROWSER_PERSISTENCE")
                     print("\n".join(line for line in result.stdout.splitlines() if line.startswith("CCPC_AC_NATIVE_")),flush=True)
                     if result.returncode:
                         print("Aircon synthetic fixture error:",result.stderr[-3500:],flush=True)

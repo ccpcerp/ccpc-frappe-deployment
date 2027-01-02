@@ -324,6 +324,22 @@ def run():
          "Supervisor completion modified protected business records")
     frappe.db.commit()
     print("CCPC_AC_NATIVE_SUPERVISOR_PASS",flush=True)
+    from test_aircon_browser import review as browser_review
+    browser_protected=capture(protected)
+    old_events=capture((OCCURRENCE,))[OCCURRENCE]
+    frappe.db.rollback()
+    saved=browser_review(company=company,locations=[LOCATION,DESTINATION],worker_user=PERFORMER,
+        planner_user=SUPERVISOR,units=units,today=day,reconnect=connect)
+    need(len(saved)==2 and {r["schedule"] for r in saved}=={first,second},"Unexpected browser save results")
+    for result,actor,interval in zip(saved,(PERFORMER,SUPERVISOR),(7,14)):
+        event=frappe.get_doc(OCCURRENCE,result["occurrence"])
+        need(event.recorded_by==actor and str(event.completed_on)==day.isoformat()
+             and str(event.next_due_at_completion)==(day+timedelta(days=interval)).isoformat(),
+             "Browser audit or recurrence incorrect")
+    need(frappe.db.count(SCHEDULE)==2 and frappe.db.count(OCCURRENCE)==len(old_events)+2
+         and set(old_events)<=set(capture((OCCURRENCE,))[OCCURRENCE])
+         and capture(protected)==browser_protected,"Browser changed protected records")
+    print("CCPC_AC_NATIVE_BROWSER_PERSISTENCE_PASS",flush=True)
     print("CCPC_AC_NATIVE_PASS",flush=True)
 
 

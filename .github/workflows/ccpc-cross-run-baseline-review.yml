@@ -15,6 +15,7 @@ on:
       - scripts/background_manager/ci-runtime/test_operational_assignment_native.py
       - scripts/background_manager/ci-runtime/test_operational_existing_site_upgrade.py
       - scripts/background_manager/ci-runtime/test_aircon_native.py
+      - scripts/background_manager/ci-runtime/test_aircon_browser.py
 permissions:
   contents: read
   actions: read
@@ -353,7 +354,7 @@ jobs:
           node scripts/background_manager/ci-runtime/test_withdrawal_return_dialogs.cjs "$script"
 
       - name: Compile real Frappe, ERPNext and CCPC Desk assets
-        if: env.CCPC_HISTORICAL_DEV_REVIEW != '1' || env.CCPC_PM_NATIVE_REVIEW == '1'
+        if: env.CCPC_HISTORICAL_DEV_REVIEW != '1' || env.CCPC_PM_NATIVE_REVIEW == '1' || env.CCPC_AIRCON_NATIVE_REVIEW == '1'
         timeout-minutes: 12
         shell: bash
         run: |
@@ -363,7 +364,7 @@ jobs:
           test -s sites/assets/assets.json
 
       - name: Install bounded Chromium browser test dependencies
-        if: env.CCPC_HISTORICAL_DEV_REVIEW != '1' || env.CCPC_PM_NATIVE_REVIEW == '1'
+        if: env.CCPC_HISTORICAL_DEV_REVIEW != '1' || env.CCPC_PM_NATIVE_REVIEW == '1' || env.CCPC_AIRCON_NATIVE_REVIEW == '1'
         timeout-minutes: 8
         shell: bash
         run: |
