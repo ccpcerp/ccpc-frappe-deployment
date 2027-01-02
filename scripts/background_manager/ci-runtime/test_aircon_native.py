@@ -11,7 +11,7 @@ from test_operational_assignment_native import (
     connect, fixture, activate, capture, reject, need, install, USERS, UNIT, LEDGER, PROTECTED,
 )
 
-PIN = "a97ebb0ef5baf06f3ee13615a9fbe9b462b1142a"
+PIN = "f88212d02a6632183a9f68f1cfe3d09f0b465e7f"
 SCHEDULE = "CCPC Aircon Schedule"
 OCCURRENCE = "CCPC Aircon Occurrence"
 PERFORMER = "ci-aircon-performer@example.invalid"
@@ -28,7 +28,12 @@ def run():
     other_dept=frappe.db.get_value("Equipment Registry",eq[1],"department")
     destination=frappe.get_doc("Equipment Registry",eq[2])
     destination.physical_location=DESTINATION
+    destination.aircon_room="Bedroom"
     destination.save()
+    for position,room in ((eq[0],"Conference Room"),(eq[1],"Office")):
+        doc=frappe.get_doc("Equipment Registry",position)
+        doc.aircon_room=room
+        doc.save()
     if not frappe.db.exists("Role",service.PERFORMER):
         frappe.get_doc(dict(doctype="Role",role_name=service.PERFORMER,desk_access=1)).insert()
     # Existing native Equipment Registry read is independently required.
@@ -108,7 +113,7 @@ def run():
              for r in rows),"Wrong worklist installation evidence")
     html=printed(report())
     need(all(u in html and assignments[u] in html for u in units)
-         and "Area In-Charge / Date" in html and "Cycle: 1" in html
+         and "Area Incharge" in html and "J.O. ACCEPTANCE CHECKLIST" in html and "CCPC EMD F004" in html and "Cycle: 1" in html
          and "Outstanding aircon units: 2" in html,"Printed evidence missing")
     need(not report(DESTINATION)["rows"] and not report(through=day-timedelta(days=13))["rows"],
          "Location or due cutoff leaked units")
@@ -116,6 +121,12 @@ def run():
     frappe.set_user(USERS[1])
     rejected(lambda:report(),frappe.PermissionError,"location is not enabled")
     frappe.set_user(USERS[0])
+    need({r["room"] for r in rows}=={"Conference Room","Office"}, "Room details missing")
+    need("Conference Room" in html and "Office" in html,"Room details missing from checklist")
+    combined=service.combined_worklist(company=company,locations=[LOCATION,DESTINATION],through=day.isoformat(),room="Conference Room")
+    need(len(combined["rows"])==1 and combined["rows"][0]["operational_asset"]==units[0], "Combined room filter incorrect")
+    rejected(lambda:service.combined_worklist(company=company,locations=[LOCATION,"Unapproved location"],through=day.isoformat()),frappe.PermissionError,"location is not enabled")
+    rejected(lambda:service.combined_worklist(company=company,locations=[LOCATION,LOCATION],through=day.isoformat()),ValueError,"Duplicate physical location")
     need(capture(tracked)==before_read,"Worklist generated persisted records")
     frappe.db.rollback()
     # Verify an omitted administrative department grant restricts membership,
@@ -172,7 +183,7 @@ def run():
     historical=frappe.get_doc(OCCURRENCE,frappe.db.get_value(OCCURRENCE,{"schedule":first},"name"))
     need(historical.operational_asset==units[0] and historical.equipment_asset_assignment==assignments[units[0]]
          and historical.equipment==eq[0] and historical.physical_location==LOCATION
-         and historical.department==dept and historical.recorded_by==PERFORMER,
+         and historical.department==dept and historical.room=="Conference Room" and historical.recorded_by==PERFORMER,
          "Historical completion context mismatch")
     frappe.db.commit()
     rejected(lambda:complete([a]),ValueError,"Inactive or stale")
@@ -194,9 +205,12 @@ def run():
     moved=report(DESTINATION)["rows"]
     need(len(moved)==1 and moved[0]["operational_asset"]==units[0]
          and moved[0]["equipment_asset_assignment"]==new and moved[0]["equipment"]==eq[2]
-         and moved[0]["next_due"]==(day-timedelta(days=3)).isoformat(),
+         and moved[0]["next_due"]==(day-timedelta(days=3)).isoformat() and moved[0]["room"]=="Bedroom",
          "Transferred worklist identity or due date incorrect")
     need(not report()["rows"],"Old building still lists moved or not-due unit")
+    combined=service.combined_worklist(company=company,locations=[LOCATION,DESTINATION],through=(day+timedelta(days=4)).isoformat())
+    need(len(combined["rows"])==2 and {r["physical_location"] for r in combined["rows"]}=={LOCATION,DESTINATION}, "Combined building membership incorrect")
+    need({r["room"] for r in combined["rows"]}=={"Office","Bedroom"},"Combined room details incorrect")
     html=printed(report(DESTINATION))
     need(new in html and assignments[units[0]] not in html and "Cycle: 2" in html,
          "Transferred printout retained stale evidence")
@@ -209,7 +223,7 @@ def run():
     done=complete([current],DESTINATION)[0]
     latest=frappe.get_doc(OCCURRENCE,done["occurrence"])
     need(latest.operational_asset==units[0] and latest.equipment==eq[2]
-         and latest.equipment_asset_assignment==new and latest.physical_location==DESTINATION,
+         and latest.equipment_asset_assignment==new and latest.physical_location==DESTINATION and latest.room=="Bedroom",
          "Transferred unit history incorrect")
     need(str(frappe.get_doc(SCHEDULE,first).next_due)==(day+timedelta(days=5)).isoformat()
          and frappe.db.count(SCHEDULE)==2 and frappe.db.count(OCCURRENCE)==3,"Transfer reset schedule")
@@ -217,6 +231,7 @@ def run():
          in old_evidence[OCCURRENCE],"Previous completion changed")
     frappe.db.commit()
     print("CCPC_AC_NATIVE_TRANSFER_PASS",flush=True)
+    print("CCPC_AC_NATIVE_ROOM_COMBINED_PASS",flush=True)
     def alter():
         doc=frappe.get_doc(OCCURRENCE,historical.name)
         doc.remarks="Changed"
