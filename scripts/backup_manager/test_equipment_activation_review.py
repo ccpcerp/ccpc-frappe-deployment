@@ -530,5 +530,23 @@ class ActivationReview(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             recovery.completed_recovery_sequence(candidates,{"9"*64})
 
+
+    def test_activation_recovery_consumption_binding(self):
+        receipt={"run_id":"1"*32,"container_id":"2"*64,
+                 "approved_at":"2027-01-02T03:00:00+00:00",
+                 "expires_at":"2027-01-02T04:00:00+00:00"}
+        marker={"receipt_sha256":"3"*64,"run_id":"1"*32,"container_id":"2"*64,
+                "attempted_at":"2027-01-02T03:05:00+00:00"}
+        check=recovery.validate_consumed_activation
+        args=dict(receipt_sha256="3"*64,run_id="1"*32,container_id="2"*64)
+        self.assertTrue(check(receipt,marker,**args))
+        for changes in ({"receipt_sha256":"4"*64},{"run_id":"5"*32},
+                        {"container_id":"6"*64},{"attempted_at":"2027-01-02T04:00:00+00:00"},
+                        {"attempted_at":"2027-01-02T02:59:59+00:00"},
+                        {"attempted_at":"2027-01-02T03:05:00"},
+                        {"attempted_at":None},{"extra":True}):
+            with self.subTest(changes=changes),self.assertRaises(RuntimeError):
+                check(receipt,dict(marker,**changes),**args)
+
 if __name__=="__main__":
     unittest.main()

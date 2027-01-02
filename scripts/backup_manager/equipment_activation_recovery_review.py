@@ -164,7 +164,7 @@ def reconcile_prewrite_inventory(*, originals, candidates, fixed, observed, endp
     return running-data
 
 
-def admit_prewrite_recovery(*, a,s,m,lib,old,epoch,env,work,assert_coordination):
+def admit_prewrite_recovery(*, a,s,m,lib,old,epoch,env,work,receipt_sha256,assert_coordination):
     """Concrete read-only admission for the exact held prewrite release.
 
     Caller must authenticate pinned modules and acquire the existing shared
@@ -176,11 +176,11 @@ def admit_prewrite_recovery(*, a,s,m,lib,old,epoch,env,work,assert_coordination)
     continuous writer enforcement.
     """
     admitted,_,_,_,_,_=_prepare_prewrite_recovery(a=a,s=s,m=m,lib=lib,old=old,
-        epoch=epoch,env=env,work=work,assert_coordination=assert_coordination)
+        epoch=epoch,env=env,work=work,receipt_sha256=receipt_sha256,assert_coordination=assert_coordination)
     return admitted
 
 
-def _prepare_prewrite_recovery(*, a,s,m,lib,old,epoch,env,work,assert_coordination):
+def _prepare_prewrite_recovery(*, a,s,m,lib,old,epoch,env,work,receipt_sha256,assert_coordination):
     import gzip
     import hashlib
     import json
@@ -212,6 +212,8 @@ def _prepare_prewrite_recovery(*, a,s,m,lib,old,epoch,env,work,assert_coordinati
          "Predecessor recovery binding differs")
     original={n:base["old_apps"][n]["id"] for n in APPS}
     need(all(original[n]==record["services"][n]["id"] for n in APPS),"Original IDs differ")
+    auth_binding=authenticate_activation_receipt(m=m,work=work,record=record,
+        target_id=s["OLD_RECORD"],receipt_sha256=receipt_sha256)
     candidate={n:t.trusted_file(work/(n+".id")).decode().strip() for n in APPS if n+".id" in files}
     data={record["services"][n]["id"] for n in s["DATA"]}
     cutover=read("cutover-checkpoint.json")
@@ -250,6 +252,9 @@ def _prepare_prewrite_recovery(*, a,s,m,lib,old,epoch,env,work,assert_coordinati
         nonlocal other_networks
         resumed={} if resumed is None else resumed
         assert_coordination()
+        need(authenticate_activation_receipt(m=m,work=work,record=record,
+            target_id=s["OLD_RECORD"],receipt_sha256=receipt_sha256)==auth_binding,
+             "Historical activation authorization changed")
         need(sorted(p.name for p in (work/"journal").iterdir())==names
              and all(t.trusted_file(work/"journal"/n)==b"\n" for n in names)
              and read("predecessor.json")==record and read("baseline.json")==base
@@ -362,7 +367,8 @@ def _prepare_prewrite_recovery(*, a,s,m,lib,old,epoch,env,work,assert_coordinati
         return active
     active=verify()
     admitted={"originals":original,"candidates":candidate,"running":active,
-              "checkpoint":receipt,"checkpoint_state":"MATCH","recovery_authorized":False}
+              "checkpoint":receipt,"checkpoint_state":"MATCH","activation_authorization":auth_binding,
+              "recovery_authorized":False}
     # Private in-memory context, not execution permission or NAS readback.
     return admitted,verify,record,base,names,files
 
@@ -398,7 +404,7 @@ def bounded_candidate_stop(*, docker, name, cid, candidates, running, inspect, r
     return final["State"]["ExitCode"]
 
 
-def execute_prewrite_recovery_held(*, a,s,m,lib,old,epoch,env,work,assert_coordination):
+def execute_prewrite_recovery_held(*, a,s,m,lib,old,epoch,env,work,receipt_sha256,assert_coordination):
     """Review-library adapter for approved emergency prewrite recovery only.
 
     No CLI, public reopen, activation, backup creation, import, database
@@ -413,7 +419,7 @@ def execute_prewrite_recovery_held(*, a,s,m,lib,old,epoch,env,work,assert_coordi
     t=m["active_target"];sc=m["service_control"]
     admitted,verify,record,base,names,files=_prepare_prewrite_recovery(
         a=a,s=s,m=m,lib=lib,old=old,epoch=epoch,env=env,work=work,
-        assert_coordination=assert_coordination)
+        receipt_sha256=receipt_sha256,assert_coordination=assert_coordination)
     original=admitted["originals"];candidate=admitted["candidates"]
     current=set(admitted["running"]);initial_running=set(current)
     resumed={};attempted=set()
@@ -489,7 +495,8 @@ def execute_prewrite_recovery_held(*, a,s,m,lib,old,epoch,env,work,assert_coordi
     need(t.probe((),"inactive")==record,"Recovered original native identity differs")
     binding=completed_recovery_binding(s=s,t=t,record=record,base=base,original=original,
         candidate=candidate,initial_running=initial_running,
-        activation_names=names,cutover=admitted["checkpoint"])
+        activation_names=names,cutover=admitted["checkpoint"],
+        authorization=admitted["activation_authorization"])
     verify(current,resumed)
     local=m["capture_local"]
     local.write(journal_path/"recovered-binding.json",local.encode(binding))
@@ -517,7 +524,7 @@ def completed_recovery_sequence(candidate, initial_running):
     return ["%03d-%s"%(i,p) for i,p in enumerate(phases,1)],set(stopped)
 
 
-def completed_recovery_binding(*, s,t,record,base,original,candidate,initial_running,activation_names,cutover):
+def completed_recovery_binding(*, s,t,record,base,original,candidate,initial_running,activation_names,cutover,authorization):
     """Read-only final identity snapshot. The caller verifies held integrity."""
     import json
     def need(ok,msg):
@@ -544,6 +551,7 @@ def completed_recovery_binding(*, s,t,record,base,original,candidate,initial_run
         need(t.identity(objects[cid],n,cid)==record["services"][n],"Recovered original identity differs")
     return {"schema":1,"predecessor":s["OLD_RECORD"],"baseline":s["digest"](base),
             "activation_journal":s["digest"](activation_names),"cutover":cutover,
+            "activation_authorization":authorization,
             "originals":original,"candidates":candidate,"initial_running":sorted(initial_running),
             "container_fingerprints":{cid:s["fixed"](o) for cid,o in objects.items()},
             "candidate_exits":{n:objects[cid]["State"]["ExitCode"] for n,cid in candidate.items()},
@@ -560,7 +568,7 @@ def validate_completed_recovery_files(candidate, initial_running, markers, exits
     return True
 
 
-def review_recovered_original(*, a,s,m,lib,old,epoch,env,work,assert_coordination):
+def review_recovered_original(*, a,s,m,lib,old,epoch,env,work,receipt_sha256,assert_coordination):
     """Read-only held admission after successful prewrite recovery.
 
     Caller authenticates pinned modules, shared maintenance lock and current
@@ -591,6 +599,8 @@ def review_recovered_original(*, a,s,m,lib,old,epoch,env,work,assert_coordinatio
     need(record==old["configure"](epoch,env,m) and sc.record_id(record)==s["OLD_RECORD"]
          and s["digest"](base)=="a3df13c68fcea944cfb4841d18ed2c15455ea541e55a8f1e3e98388a8265b1bb",
          "Wrong original enrollment")
+    auth_binding=authenticate_activation_receipt(m=m,work=work,record=record,
+        target_id=s["OLD_RECORD"],receipt_sha256=receipt_sha256)
     original={n:base["old_apps"][n]["id"] for n in APPS}
     need(all(original[n]==record["services"][n]["id"] for n in APPS),"Original IDs differ")
     candidate={n:t.trusted_file(work/(n+".id")).decode().strip() for n in APPS if n+".id" in files}
@@ -626,6 +636,9 @@ def review_recovered_original(*, a,s,m,lib,old,epoch,env,work,assert_coordinatio
     caddy=mg.caddy_guard()
     def guard():
         assert_coordination()
+        need(authenticate_activation_receipt(m=m,work=work,record=record,
+            target_id=s["OLD_RECORD"],receipt_sha256=receipt_sha256)==auth_binding,
+             "Historical activation authorization changed")
         need({p.name for p in directory.iterdir()}==expected_files
              and sorted(p.name for p in (work/"journal").iterdir())==names
              and all(t.trusted_file(work/"journal"/n)==b"\n" for n in names)
@@ -643,7 +656,8 @@ def review_recovered_original(*, a,s,m,lib,old,epoch,env,work,assert_coordinatio
         validate_completed_recovery_files(candidate,initial,expected,exits)
         need(mg.caddy_guard()==caddy and t.probe((),"inactive")==record,"Recovered target changed")
         actual=completed_recovery_binding(s=s,t=t,record=record,base=base,original=original,
-            candidate=candidate,initial_running=initial,activation_names=names,cutover=receipt)
+            candidate=candidate,initial_running=initial,activation_names=names,cutover=receipt,
+            authorization=auth_binding)
         need(actual==saved and all(actual["candidate_exits"][n]==v for n,v in exits.items()),
              "Recovered identity or stop receipt changed")
         for n in APPS:
@@ -665,3 +679,66 @@ def review_recovered_original(*, a,s,m,lib,old,epoch,env,work,assert_coordinatio
     need(bs.verify(backup,s["OLD_RECORD"],receipt["manifest"])==receipt,"Cutover backup changed")
     return {"state":"ORIGINAL_READY_HELD","checkpoint":"MATCH","public_reopen_authorized":False,
             "database_restore_authorized":False}
+
+
+def validate_consumed_activation(receipt, consumed, *, receipt_sha256, run_id, container_id):
+    """Check exact consumed marker against independently authenticated receipt."""
+    from datetime import datetime
+    def need(ok,msg):
+        if not ok:
+            raise RuntimeError(msg)
+    need(type(receipt) is dict and type(consumed) is dict
+         and set(consumed)=={"receipt_sha256","run_id","container_id","attempted_at"}
+         and consumed["receipt_sha256"]==receipt_sha256
+         and consumed["run_id"]==receipt["run_id"]==run_id
+         and consumed["container_id"]==receipt["container_id"]==container_id,
+         "Activation consumption marker differs")
+    try:
+        start,end,attempt=(datetime.fromisoformat(v) for v in
+                           (receipt["approved_at"],receipt["expires_at"],consumed["attempted_at"]))
+    except (TypeError,ValueError,KeyError):
+        raise RuntimeError("Invalid activation consumption time") from None
+    need(all(v.utcoffset() is not None for v in (start,end,attempt))
+         and start<=attempt<end,"Activation consumption outside authorized interval")
+    return True
+
+
+def authenticate_activation_receipt(*, m,work,record,target_id,receipt_sha256):
+    """Historical proof only. Never creates or consumes an authorization.
+
+    receipt_sha256 must be supplied from independently retained operator
+    output, never calculated from the receipt to establish its own trust.
+    A prewrite replacement necessarily followed the completed original
+    websocket stop, so the historical consumption marker must exist.
+    """
+    import hashlib
+    import json
+    import os
+    import stat
+    wa=m["websocket_authorization"]
+    t=m["active_target"]
+    cid=record["services"]["websocket"]["id"]
+    auth=wa.WebsocketAuthorization(work,work.name,target_id,cid,receipt_sha256)
+    auth.verify_historical(target_id,cid)
+    def private_bytes(name):
+        p=work/name
+        with os.fdopen(os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as f:
+            st=os.fstat(f.fileno())
+            if not (stat.S_ISREG(st.st_mode) and st.st_uid==os.geteuid()
+                    and stat.S_IMODE(st.st_mode)==0o600 and st.st_nlink==1
+                    and 0<st.st_size<=8192):
+                raise RuntimeError("Untrusted activation evidence")
+            raw=f.read(8193)
+            if len(raw)!=st.st_size:
+                raise RuntimeError("Activation evidence changed during read")
+            return raw
+    raw=private_bytes(wa.RECEIPT)
+    if hashlib.sha256(raw).hexdigest()!=receipt_sha256:
+        raise RuntimeError("Historical authorization digest differs")
+    marker=private_bytes(wa.USED)
+    receipt=json.loads(raw,object_pairs_hook=wa.unique_object)
+    consumed=json.loads(marker,object_pairs_hook=wa.unique_object)
+    validate_consumed_activation(receipt,consumed,receipt_sha256=receipt_sha256,
+        run_id=work.name,container_id=cid)
+    return {"receipt_sha256":receipt_sha256,
+            "consumed_sha256":hashlib.sha256(marker).hexdigest()}
